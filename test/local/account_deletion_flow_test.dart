@@ -25,7 +25,7 @@ void main() {
       f = Fixture();
       await f.start();
       await f.session.finishOnboarding();
-      // 역할 선택에서 미완료 가입자의 삭제 경로도 함께 검증한다.
+      // 역할 선택 단계에서는 삭제 버튼이 노출되지 않는다.
       if (!completed) {
         await f.store.write(f.retailer, '', (s) {
           s.put('accounts', f.retailer, {
@@ -51,11 +51,13 @@ void main() {
     await tester.pumpWidget(AgentUncleApp(services: services));
     await settle(tester);
     if (completed) {
-      await tapButton(tester, '내 프로필');
+      await tapButton(tester, '내 정보');
       expect(find.byType(MyPage), findsOneWidget);
       await tapButton(tester, '회원 탈퇴');
     } else if (!pending) {
-      await tapButton(tester, '가입 정보 삭제');
+      expect(find.byType(RolePage), findsOneWidget);
+      expect(find.text('가입 정보 삭제'), findsNothing);
+      return;
     }
     expect(find.byType(AccountDeletionPage), findsOneWidget);
   }
@@ -77,8 +79,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('삭제 범위 동의와 최종 확인이 필요하고 취소하면 계정을 유지한다', (tester) async {
+  testWidgets('가입 단계에서는 가입 정보 삭제 버튼을 노출하지 않는다', (tester) async {
     await open(tester);
+    expect(find.byType(AccountDeletionPage), findsNothing);
+    expect(find.byType(RolePage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('삭제 범위 동의와 최종 확인이 필요하고 취소하면 계정을 유지한다', (tester) async {
+    await open(tester, completed: true);
     await tapButton(tester, '회원 탈퇴하기');
     expect(find.text('정말 탈퇴할까요?'), findsNothing);
     expect(f.session.current, isNotNull);
@@ -92,7 +101,6 @@ void main() {
     expect(f.session.current, isNull);
     expect(find.byType(LocalLoginPage), findsOneWidget);
     expect(find.byType(AccountDeletionPage), findsNothing);
-    expect(find.byType(RolePage), findsNothing);
     await tester.binding.handlePopRoute();
     await settle(tester);
     expect(find.byType(LocalLoginPage), findsOneWidget);
@@ -100,7 +108,7 @@ void main() {
   });
 
   testWidgets('탈퇴 실패를 표시하고 다시 시도하면 로그인 화면으로 돌아간다', (tester) async {
-    await open(tester);
+    await open(tester, completed: true);
     await agree(tester);
     f.store.failNextWrite = true;
     await tapButton(tester, '회원 탈퇴하기');

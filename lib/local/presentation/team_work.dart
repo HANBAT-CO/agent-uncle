@@ -9,8 +9,102 @@ import '../domain/pickup_progress.dart';
 import '../domain/team_models.dart';
 import 'common.dart';
 
+class _AddColleaguePage extends StatefulWidget {
+  const _AddColleaguePage();
+
+  @override
+  State<_AddColleaguePage> createState() => _AddColleaguePageState();
+}
+
+class _AddColleaguePageState extends State<_AddColleaguePage>
+    with _WorkflowDraftOwner<_AddColleaguePage> {
+  String _query = '';
+  bool _searching = false;
+  bool _searched = false;
+  List<Account> _results = const [];
+
+  Future<void> _searchColleagues() async {
+    final app = AppScope.read(context);
+    setState(() => _searching = true);
+    try {
+      final found = await app.workspace.searchColleagues(
+        query: _query.trim(),
+        limit: 12,
+      );
+      if (!mounted) return;
+      setState(() {
+        _results = found.toList(growable: false);
+        _searched = true;
+      });
+    } catch (e) {
+      if (mounted) await confirm(context, '동료를 찾지 못했어요', e.toString());
+    } finally {
+      if (mounted) setState(() => _searching = false);
+    }
+  }
+
+  Future<void> _connectColleague(String peerId) async {
+    final workspace = AppScope.read(context).workspace;
+    try {
+      await trackDraft(
+        workspace,
+        'team:connect:$peerId',
+      ).submit('wf.connectColleague', {'peerId': peerId});
+    } catch (e) {
+      if (mounted) await confirm(context, '동료 연결을 보내지 못했어요', e.toString());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    return PageFrame(
+      title: '사입 동료 추가',
+      children: [
+        AppSearchField(
+          placeholder: '이름·닉네임·공개 코드로 찾기',
+          onChanged: (value) => setState(() => _query = value),
+        ),
+        ActionButton(
+          _searching ? '찾는 중…' : '동료 찾기',
+          icon: 'search',
+          onPressed: _searchColleagues,
+          enabled: !_searching && _query.trim().isNotEmpty,
+        ),
+        if (_results.isEmpty)
+          Info(
+            _searched
+                ? '검색 결과가 없어요. 이름이나 공개 코드를 확인해 주세요.'
+                : '이름·닉네임·공개 코드로 사입 동료를 찾아 연결해 주세요.',
+          ),
+        for (final peer in _results)
+          FigmaSurface(
+            children: [
+              Item(
+                peer.displayName,
+                subtitle: _colleagueSearchSubtitle(app, peer),
+                leading: const FigmaIcon('person'),
+                trailing: StatusBadge(_colleagueActionLabel(app, peer.id)),
+              ),
+              if (_colleagueActionEnabled(app, peer.id))
+                ActionButton(
+                  '동료 추가',
+                  weak: true,
+                  onPressed: () => _connectColleague(peer.id),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
 class UncleTeamConnections extends StatefulWidget {
-  const UncleTeamConnections({super.key});
+  const UncleTeamConnections({super.key}) : teamManagement = false;
+  const UncleTeamConnections.teamManagement({super.key})
+    : teamManagement = true;
+
+  final bool teamManagement;
 
   @override
   State<UncleTeamConnections> createState() => _UncleTeamConnectionsState();
@@ -18,18 +112,16 @@ class UncleTeamConnections extends StatefulWidget {
 
 class _UncleTeamConnectionsState extends State<UncleTeamConnections>
     with _WorkflowDraftOwner<UncleTeamConnections> {
-  final _search = TextEditingController();
   final _teamNameController = TextEditingController();
   final _teamDescription = TextEditingController();
   final _inviteNote = TextEditingController();
   final _membershipNote = TextEditingController();
 
   bool _restored = false;
-  bool _searching = false;
   int _tabIndex = 0;
+  int _connectionFilter = 0;
   String _selectedInviteeId = '';
   String _selectedMembershipTeamId = '';
-  List<Account> _results = const [];
 
   late _WorkflowDraft _teamDraft;
   late _WorkflowDraft _inviteDraft;
@@ -60,45 +152,11 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
 
   @override
   void dispose() {
-    _search.dispose();
     _teamNameController.dispose();
     _teamDescription.dispose();
     _inviteNote.dispose();
     _membershipNote.dispose();
     super.dispose();
-  }
-
-  Future<void> _searchColleagues() async {
-    final app = AppScope.of(context);
-    setState(() => _searching = true);
-    try {
-      final found = await app.workspace.searchColleagues(
-        query: _search.text.trim(),
-        limit: 12,
-      );
-      if (!mounted) return;
-      setState(() {
-        _results = found.toList(growable: false);
-      });
-    } catch (e) {
-      if (!mounted) return;
-      await confirm(context, '동료를 찾지 못했어요', e.toString());
-    } finally {
-      if (mounted) setState(() => _searching = false);
-    }
-  }
-
-  Future<void> _connectColleague(String peerId) async {
-    final workspace = AppScope.of(context).workspace;
-    try {
-      await trackDraft(
-        workspace,
-        'team:connect:$peerId',
-      ).submit('wf.connectColleague', {'peerId': peerId});
-    } catch (e) {
-      if (!mounted) return;
-      await confirm(context, '동료 연결을 보내지 못했어요', e.toString());
-    }
   }
 
   Future<void> _respondColleague(Record row, String status) async {
@@ -290,34 +348,52 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
         .toList(growable: false);
     final visiblePeerTeams = _knownColleagueTeams(app, userId, accepted);
 
+    if (!widget.teamManagement) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ..._buildColleagueTab(
+            context,
+            accepted: accepted,
+            pending: pending,
+            activeTeam: activeTeam,
+          ),
+          ActionButton(
+            '팀 관리',
+            weak: true,
+            onPressed: () => openPage(
+              context,
+              const PageFrame(
+                title: '팀 관리',
+                children: [UncleTeamConnections.teamManagement()],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TdsTab(
           semanticLabel: '팀 연결 탭',
           items: [
-            TdsTabItem(text: '동료 ${accepted.length}', selected: _tabIndex == 0),
             TdsTabItem(
               text:
                   '초대 ${incomingInvites.where((row) => row.s('status') == 'pending').length + incomingMembership.length}',
-              selected: _tabIndex == 1,
+              selected: _tabIndex == 0,
             ),
             TdsTabItem(
               text: '내 팀 ${activeTeam == null ? 0 : 1}',
-              selected: _tabIndex == 2,
+              selected: _tabIndex == 1,
             ),
           ],
           onChanged: (index) => setState(() => _tabIndex = index),
         ),
         const TdsSpacing(12),
         ...switch (_tabIndex) {
-          0 => _buildColleagueTab(
-            context,
-            accepted: accepted,
-            pending: pending,
-            activeTeam: activeTeam,
-          ),
-          1 => _buildInviteTab(
+          0 => _buildInviteTab(
             context,
             incomingInvites: incomingInvites,
             outgoingInvites: outgoingInvites,
@@ -343,58 +419,94 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
   }) {
     final app = AppScope.of(context);
     final userId = app.session.current!.id;
+    final incoming = pending.where((row) => row.s('toId') == userId).length;
+    final visiblePending = pending.toList()
+      ..sort(
+        (a, b) => (a.s('toId') == userId ? 0 : 1).compareTo(
+          b.s('toId') == userId ? 0 : 1,
+        ),
+      );
     return [
+      const TdsSpacing(16),
       FigmaSurface(
         children: [
-          const Section('동료 검색'),
-          AppSearchField(
-            placeholder: '이름·닉네임·공개 코드로 찾기',
-            onChanged: (value) => _search.text = value,
+          TdsListRow(
+            contents: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TdsText(
+                  '함께하는 사입 동료',
+                  typography: TdsTypography.t6,
+                  color: TdsTheme.of(context).color('grey600'),
+                ),
+                const TdsSpacing(8),
+                TdsText(
+                  '${accepted.length}명',
+                  typography: TdsTypography.t3,
+                  fontWeight: TdsFontWeight.bold,
+                ),
+              ],
+            ),
+            right: TdsButton(
+              size: TdsButtonSize.large,
+              variant: TdsButtonVariant.weak,
+              onPressed: () => openPage(context, const _AddColleaguePage()),
+              child: const Text('사입 동료 추가'),
+            ),
           ),
-          ActionButton(
-            _searching ? '찾는 중…' : '동료 찾기',
-            weak: true,
-            icon: 'search',
-            onPressed: _searchColleagues,
-            enabled: !_searching,
+          QuantityRow(
+            '현재 팀',
+            activeTeam == null ? '미참여' : activeTeam.s('name'),
+            leftRatio: 32,
           ),
-          if (_results.isEmpty)
-            const Info('검색 결과에서 사입 동료를 바로 추가할 수 있어요. 팀 정보는 필요한 범위만 보여 줘요.')
-          else
-            for (final peer in _results)
-              FigmaSurface(
-                margin: 0,
-                children: [
-                  Item(
-                    peer.displayName,
-                    subtitle: _colleagueSearchSubtitle(app, peer),
-                    leading: const FigmaIcon('person'),
-                    trailing: StatusBadge(_colleagueActionLabel(app, peer.id)),
-                  ),
-                  if (_colleagueActionEnabled(app, peer.id))
-                    ActionButton(
-                      '동료 추가',
-                      weak: true,
-                      onPressed: () => _connectColleague(peer.id),
-                    ),
-                ],
-              ),
+          if (incoming > 0) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 24),
+              child: TdsBorder(),
+            ),
+            Item(
+              '확인할 연결 요청',
+              subtitle: '$incoming건',
+              leading: const FigmaIcon('bell', selected: true),
+              onTap: () => setState(() => _connectionFilter = 1),
+            ),
+          ],
         ],
       ),
-      if (pending.isNotEmpty) ...[
-        const Section('응답 대기'),
-        for (final row in pending)
+      const TdsSpacing(12),
+      TdsTab(
+        semanticLabel: '연결 상태',
+        items: [
+          TdsTabItem(
+            text: '연결됨 ${accepted.length}',
+            selected: _connectionFilter == 0,
+          ),
+          TdsTabItem(
+            text: '연결 대기 ${pending.length}',
+            selected: _connectionFilter == 1,
+            redBean: incoming > 0,
+          ),
+          TdsTabItem(text: '전체', selected: _connectionFilter == 2),
+        ],
+        onChanged: (index) => setState(() => _connectionFilter = index),
+      ),
+      const TdsSpacing(12),
+      if (_connectionFilter != 0)
+        for (final row in visiblePending)
           _ConnectionPendingCard(
             row: row,
             incoming: row.s('toId') == userId,
             onAccept: () => _respondColleague(row, 'accepted'),
             onDecline: () => _respondColleague(row, 'declined'),
           ),
-      ],
-      if (accepted.isEmpty)
-        const EmptyState.titleOnly('연결된 동료가 없어요', icon: 'person')
-      else ...[
-        const Section('연결된 동료'),
+      if ((_connectionFilter == 0 && accepted.isEmpty) ||
+          (_connectionFilter == 1 && pending.isEmpty) ||
+          (_connectionFilter == 2 && accepted.isEmpty && pending.isEmpty))
+        EmptyState.titleOnly(
+          _connectionFilter == 1 ? '기다리는 연결 요청이 없어요' : '연결된 동료가 없어요',
+          icon: 'person',
+        ),
+      if (_connectionFilter != 1)
         for (final row in accepted)
           _AcceptedColleagueCard(
             row: row,
@@ -404,7 +516,6 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
               activeTeam,
             ),
           ),
-      ],
     ];
   }
 
@@ -430,7 +541,7 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
     }
     return [
       if (incomingInvites.isNotEmpty) ...[
-        const Section('받은 팀 초대'),
+        Section('받은 팀 초대', count: '${incomingInvites.length}건'),
         for (final row in incomingInvites)
           _InviteCard(
             row: row,
@@ -446,7 +557,7 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
           ),
       ],
       if (incomingMembership.isNotEmpty) ...[
-        const Section('받은 팀 참여 요청'),
+        Section('받은 팀 참여 요청', count: '${incomingMembership.length}건'),
         for (final row in incomingMembership)
           _InviteCard(
             row: row,
@@ -462,7 +573,7 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
           ),
       ],
       if (outgoingInvites.isNotEmpty) ...[
-        const Section('보낸 팀 초대'),
+        Section('보낸 팀 초대', count: '${outgoingInvites.length}건'),
         for (final row in outgoingInvites)
           _InviteCard(
             row: row,
@@ -472,7 +583,7 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
           ),
       ],
       if (outgoingMembership.isNotEmpty) ...[
-        const Section('보낸 팀 참여 요청'),
+        Section('보낸 팀 참여 요청', count: '${outgoingMembership.length}건'),
         for (final row in outgoingMembership)
           _InviteCard(
             row: row,
@@ -577,6 +688,12 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
               ],
             ),
           ),
+          Section(
+            '팀원 목록',
+            count: '${teamMemberIdsOf(activeTeam.data).length}명',
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+            typography: TdsTypography.t6,
+          ),
           for (final memberId in teamMemberIdsOf(activeTeam.data))
             Item(
               _displayName(app, memberId),
@@ -628,38 +745,38 @@ class _UncleTeamConnectionsState extends State<UncleTeamConnections>
         ),
     ];
   }
+}
 
-  String _colleagueSearchSubtitle(AppServices app, Account peer) {
-    final memberships = dataRowsOf(peer.data, 'teamMemberships');
-    if (memberships.isEmpty) return '공개 팀 소속 없음';
-    return memberships
-        .map((row) => textOf(row, 'name'))
-        .where((name) => name.isNotEmpty)
-        .join(' · ');
-  }
+String _colleagueSearchSubtitle(AppServices app, Account peer) {
+  final memberships = dataRowsOf(peer.data, 'teamMemberships');
+  if (memberships.isEmpty) return '공개 팀 소속 없음';
+  return memberships
+      .map((row) => textOf(row, 'name'))
+      .where((name) => name.isNotEmpty)
+      .join(' · ');
+}
 
-  String _colleagueActionLabel(AppServices app, String peerId) {
-    final current = app.session.current!.id;
-    for (final row in app.workspace.records('colleagueConnections')) {
-      if ({row.s('fromId'), row.s('toId')}.contains(current) &&
-          {row.s('fromId'), row.s('toId')}.contains(peerId)) {
-        return colleagueConnectionLabel(row.data);
-      }
+String _colleagueActionLabel(AppServices app, String peerId) {
+  final current = app.session.current!.id;
+  for (final row in app.workspace.records('colleagueConnections')) {
+    if ({row.s('fromId'), row.s('toId')}.contains(current) &&
+        {row.s('fromId'), row.s('toId')}.contains(peerId)) {
+      return colleagueConnectionLabel(row.data);
     }
-    return '연결 전';
   }
+  return '연결 전';
+}
 
-  bool _colleagueActionEnabled(AppServices app, String peerId) {
-    final userId = app.session.current!.id;
-    return !app.workspace
-        .records('colleagueConnections')
-        .any(
-          (row) =>
-              {row.s('fromId'), row.s('toId')}.contains(userId) &&
-              {row.s('fromId'), row.s('toId')}.contains(peerId) &&
-              {'pending', 'accepted'}.contains(row.s('status')),
-        );
-  }
+bool _colleagueActionEnabled(AppServices app, String peerId) {
+  final userId = app.session.current!.id;
+  return !app.workspace
+      .records('colleagueConnections')
+      .any(
+        (row) =>
+            {row.s('fromId'), row.s('toId')}.contains(userId) &&
+            {row.s('fromId'), row.s('toId')}.contains(peerId) &&
+            {'pending', 'accepted'}.contains(row.s('status')),
+      );
 }
 
 class UncleTeamChats extends StatefulWidget {
@@ -2012,10 +2129,6 @@ class _TeamWorkDashboardState extends State<_TeamWorkDashboard>
                 ],
               ),
             ),
-            if (widget.requestIdFilter == null)
-              const Info(
-                '업무 카드를 누르면 요청별 팀 처리 화면으로 이동해 실제 포장·인계·전달을 이어서 처리할 수 있어요.',
-              ),
           ],
         ),
         if (jobs.isEmpty)
@@ -2026,14 +2139,13 @@ class _TeamWorkDashboardState extends State<_TeamWorkDashboard>
             icon: 'store',
           )
         else ...[
-          const Section('진행 업무'),
+          Section('진행 업무', count: '${jobs.length}건'),
           for (final job in jobs)
             FigmaSurface(
               children: [
                 Item(
                   job.s('retailerName', '거래처'),
-                  subtitle:
-                      '${job.s('wholesalerName')} · ${teamJobStatusLabel(job.data)}',
+                  subtitle: job.s('wholesalerName'),
                   leading: const FigmaIcon('store'),
                   trailing: StatusBadge(teamJobStatusLabel(job.data)),
                   onTap: widget.requestIdFilter == null
@@ -2073,7 +2185,7 @@ class _TeamWorkDashboardState extends State<_TeamWorkDashboard>
               ],
             ),
         ],
-        const Section('내가 팀원에게 줄 물건'),
+        Section('내가 팀원에게 줄 물건', count: '${handoffPackages.length}개'),
         if (handoffPackages.isEmpty)
           const EmptyState.titleOnly('줄 물건이 없어요', icon: 'truck')
         else
@@ -2083,7 +2195,7 @@ class _TeamWorkDashboardState extends State<_TeamWorkDashboard>
               subtitle:
                   '${_packageDescription(row)}\n받을 팀원 · ${_displayName(app, row.s('finalAssigneeId'))}',
             ),
-        const Section('내가 받아야 할 인계'),
+        Section('내가 받아야 할 인계', count: '${incomingHandoffs.length}건'),
         if (incomingHandoffs.isEmpty)
           const EmptyState.titleOnly('받을 인계가 없어요', icon: 'truck')
         else
@@ -2105,7 +2217,10 @@ class _TeamWorkDashboardState extends State<_TeamWorkDashboard>
                 if (row.s('note').trim().isNotEmpty) Info(row.s('note')),
               ],
             ),
-        const Section('고객 전달'),
+        Section(
+          '고객 전달',
+          count: '${deliverablePackages.length + awaitingPackages.length}개',
+        ),
         if (deliverablePackages.isEmpty && awaitingPackages.isEmpty)
           const EmptyState.titleOnly('전달할 물건이 없어요', icon: 'truck'),
         for (final row in deliverablePackages)

@@ -3,6 +3,7 @@ import 'package:agent_uncle/local/data/team_commands.dart';
 import 'package:agent_uncle/local/domain/models.dart';
 import 'package:agent_uncle/local/domain/workflow_payload.dart';
 import 'package:agent_uncle/local/presentation/common.dart';
+import 'package:agent_uncle/local/presentation/social.dart';
 import 'package:agent_uncle/local/presentation/team_work.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,6 +121,74 @@ Future<void> _pumpTeamPage(
 }
 
 void main() {
+  testWidgets('거래처와 동료 연결은 동일한 상태 탭을 쓰고 동료 검색 후 요청을 보낸다', (tester) async {
+    final fixture = Fixture();
+    late String incomingId, searchPeer;
+    await tester.runAsync(() async {
+      await fixture.start();
+      final accepted = await _createUncle(fixture, '연결 계정', '연결된 동료');
+      final incoming = await _createUncle(fixture, '요청 계정', '요청한 동료');
+      searchPeer = await _createUncle(fixture, '검색 계정', '새로운 동료');
+      await _connectAccepted(fixture, fixture.uncle, accepted);
+      incomingId = await _runTeam(fixture, incoming, 'connectColleague', {
+        'peerId': fixture.uncle,
+      });
+      await fixture.session.signIn(fixture.uncle);
+    });
+    await _pumpTeamPage(
+      tester,
+      fixture,
+      _framed('연결', const ConnectionsList()),
+    );
+    expect(find.text('거래처 검색'), findsNothing);
+    expect(find.text('소매 거래처 추가'), findsOneWidget);
+    expect(find.text('연결됨 1'), findsOneWidget);
+    await tester.tap(find.text('사입 동료 연결'));
+    await settle(tester);
+    expect(find.text('함께하는 사입 동료'), findsOneWidget);
+    expect(find.text('연결됨 1'), findsOneWidget);
+    expect(find.text('연결 대기 1'), findsOneWidget);
+    expect(find.text('연결된 동료'), findsOneWidget);
+    expect(find.text('요청한 동료'), findsNothing);
+    await tester.tap(find.text('확인할 연결 요청'));
+    await settle(tester);
+    expect(find.text('요청한 동료'), findsOneWidget);
+    expect(find.text('연결된 동료'), findsNothing);
+    await tapButton(tester, '수락');
+    expect(
+      fixture.store.snapshot
+          .get('colleagueConnections', incomingId)!
+          .s('status'),
+      'accepted',
+    );
+    expect(find.text('연결됨 2'), findsOneWidget);
+    await tapButton(tester, '사입 동료 추가');
+    final search = find.descendant(
+      of: find.byType(TdsSearchField),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(search, '새로운 동료');
+    await settle(tester);
+    await tapButton(tester, '동료 찾기');
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Item && widget.title == '새로운 동료',
+      ),
+      findsOneWidget,
+    );
+    await tapButton(tester, '동료 추가');
+    expect(
+      fixture.workspace
+          .records('colleagueConnections')
+          .where(
+            (row) =>
+                row.s('toId') == searchPeer && row.s('status') == 'pending',
+          ),
+      hasLength(1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('연결 화면이 같은 팀 동료와 팀 초대 응답 대기를 구분한다', (tester) async {
     final fixture = Fixture();
     await tester.runAsync(() async {
@@ -161,7 +230,7 @@ void main() {
     expect(find.text('같은 팀 · 동대문 A팀'), findsOneWidget);
     expect(find.text('외부 동료'), findsAtLeastNWidgets(1));
 
-    await tester.tap(find.textContaining('초대').first);
+    await tapButton(tester, '팀 관리');
     await settle(tester);
     expect(find.text('팀 초대 · 응답 대기'), findsOneWidget);
     expect(find.text('응답 대기 초대 대기'), findsOneWidget);

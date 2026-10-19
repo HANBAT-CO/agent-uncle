@@ -1736,7 +1736,7 @@ class MyPage extends StatelessWidget {
                           typography: TdsTypography.t2,
                           fontWeight: TdsFontWeight.bold,
                         ),
-                        if (a.s('contact').isNotEmpty) ...[
+                        if (retailer && a.s('contact').isNotEmpty) ...[
                           const TdsSpacing(4),
                           TdsText(
                             '${a.s('contact')} · 담당자',
@@ -1758,12 +1758,7 @@ class MyPage extends StatelessWidget {
               divider(),
               infoRow('사입 시장', markets.isEmpty ? '등록 전' : markets.join(' · ')),
             ] else ...[
-              infoRow(
-                '도매 픽업 지역',
-                a.s('pickupArea').trim().isEmpty
-                    ? '픽업 구역을 등록해 주세요'
-                    : a.s('pickupArea').trim(),
-              ),
+              infoRow('사입 시장', markets.isEmpty ? '등록 전' : markets.join(' · ')),
               divider(),
               infoRow(
                 '소매 배송 지역',
@@ -1772,16 +1767,22 @@ class MyPage extends StatelessWidget {
                     : a.s('deliveryArea').trim(),
               ),
               divider(),
-              infoRow('업무 상태', a.b('working') ? '업무 중' : '휴무 중'),
-              divider(),
-              infoRow(
-                '요청 마감시간',
-                a.s('deadline').trim().isEmpty
-                    ? '마감시간 등록 전'
-                    : a.s('deadline').trim(),
+              TdsListRow(
+                contents: const TdsListRowTexts(
+                  type: TdsListRowTextType.row1TypeA,
+                  top: Text('업무 상태'),
+                ),
+                right: TdsBadge(
+                  size: TdsBadgeSize.small,
+                  color: a.b('working')
+                      ? TdsBadgeColor.green
+                      : TdsBadgeColor.yellow,
+                  variant: TdsBadgeVariant.weak,
+                  child: Text(a.b('working') ? '업무 중' : '휴무 중'),
+                ),
               ),
             ],
-            divider(),
+            const TdsSpacing(8),
             Inset(
               child: TdsButton(
                 display: TdsButtonDisplay.block,
@@ -1812,6 +1813,10 @@ class MyPage extends StatelessWidget {
                 document.title,
                 onTap: () => openLegalDocument(context, document),
               ),
+          ],
+        ),
+        FigmaSurface(
+          children: [
             Item(
               '사업자 서류',
               leading: const FigmaIcon('document'),

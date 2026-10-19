@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show SystemChrome, SystemUiOverlayStyle;
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
@@ -348,6 +349,11 @@ class AppTheme extends StatelessWidget {
     final theme = AppThemeData(
       colorScheme: inherited.colorScheme,
       platform: inherited.platform,
+    );
+    // WidgetsApp에는 AppBar가 없으므로 시스템 글자색도 실제 앱 테마에 맞춘다.
+    SystemChrome.setSystemUIOverlayStyle(
+      (theme.isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+          .copyWith(systemNavigationBarColor: theme.color('background')),
     );
     return TdsTheme(
       data: theme,

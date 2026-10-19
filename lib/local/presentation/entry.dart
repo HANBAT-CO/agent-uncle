@@ -15,6 +15,7 @@ import 'address_search.dart';
 import 'account_deletion.dart';
 import 'common.dart';
 import 'home.dart';
+import 'payment_management.dart';
 import 'profile_avatar.dart';
 import 'profile_time_field.dart';
 import 'region_selection.dart';
@@ -1617,6 +1618,17 @@ class MyPage extends StatelessWidget {
                 onPressed: editProfile,
                 child: const Text('프로필 수정'),
               ),
+            ),
+          ],
+        ),
+        const Section('결제'),
+        FigmaSurface(
+          children: [
+            Item(
+              '결제 관리',
+              leading: const FigmaIcon('document'),
+              subtitle: retailer ? '청구서 · 결제 수단 · 송금 내역' : '청구서 · 입금 내역',
+              onTap: () => openPage(context, const PaymentManagementPage()),
             ),
           ],
         ),

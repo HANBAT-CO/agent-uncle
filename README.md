@@ -26,6 +26,7 @@ flutter run --target lib/main.dart --dart-define=LOCAL_MODE=true
 가입 연락처 중복 확인, 주소 검색, 공개 코드·거래처 검색과 사진 첨부는 [QA 기능 연동 안내](docs/partner-directory.md)에 정리했습니다.
 추가 업무 흐름은 [청구·회수](docs/billing.md), [사입 동료·팀 업무](docs/team-work.md),
 [즐겨찾기·업데이트 안내](docs/convenience.md)에 정리했습니다.
+[결제 관리·향후 카드 결제 연결](docs/payments.md)은 내 정보의 결제 관리와 미연동 결제 서비스 경계를 설명합니다.
 [업무 확장 마이그레이션](docs/supabase.md#픽업청구팀-업무-확장)은 2026-10-16 운영 DB에 반영했습니다.
 화면 배치와 TDS 컴포넌트 대응은 [Figma 적용 안내](docs/figma-layout.md)에 정리했습니다.
 UI는 `tds_mobile_flutter` 컴포넌트만 사용합니다. 규칙과 검사 방법은 [TDS UI 정책](docs/tds-ui-policy.md),

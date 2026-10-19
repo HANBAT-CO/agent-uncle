@@ -4,8 +4,10 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
+import 'billing.dart';
 import 'delivery.dart';
 import 'requests.dart';
+import 'order_history.dart';
 
 enum UncleOrderFilter {
   all,
@@ -17,7 +19,7 @@ enum UncleOrderFilter {
   backorder,
   recheck,
   issues,
-  received,
+  delivered,
   completed,
 }
 
@@ -31,18 +33,18 @@ extension UncleOrderFilterInfo on UncleOrderFilter {
     UncleOrderFilter.awaitingReceipt => '수령 대기',
     UncleOrderFilter.backorder => '미송',
     UncleOrderFilter.recheck => '재확인',
-    UncleOrderFilter.issues => '문제·협의',
-    UncleOrderFilter.received => '완료(입금 전)',
+    UncleOrderFilter.issues => '재확인',
+    UncleOrderFilter.delivered => '배송 완료',
     UncleOrderFilter.completed => '입금 완료',
   };
 
   TdsBadgeColor get color => switch (this) {
-    UncleOrderFilter.inProgress => TdsBadgeColor.yellow,
+    UncleOrderFilter.incoming => TdsBadgeColor.yellow,
+    UncleOrderFilter.inProgress => TdsBadgeColor.green,
     UncleOrderFilter.awaitingDelivery => TdsBadgeColor.green,
     UncleOrderFilter.awaitingReceipt => TdsBadgeColor.teal,
     UncleOrderFilter.recheck || UncleOrderFilter.issues => TdsBadgeColor.red,
     UncleOrderFilter.all ||
-    UncleOrderFilter.received ||
     UncleOrderFilter.completed => TdsBadgeColor.elephant,
     _ => TdsBadgeColor.blue,
   };
@@ -55,22 +57,25 @@ extension UncleOrderFilterInfo on UncleOrderFilter {
     UncleOrderFilter.awaitingDelivery => '지금 전달할 물품이 없어요',
     UncleOrderFilter.awaitingReceipt => '수령을 기다리는 물품이 없어요',
     UncleOrderFilter.backorder => '남아 있는 미송이 없어요',
-    UncleOrderFilter.recheck => '오늘 다시 확인할 미송이 없어요',
-    UncleOrderFilter.issues => '확인할 문제나 협의가 없어요',
-    UncleOrderFilter.received => '수령 완료 후 입금을 기다리는 사입이 없어요',
+    UncleOrderFilter.recheck || UncleOrderFilter.issues => '다시 확인할 사입이 없어요',
+    UncleOrderFilter.delivered => '배송 완료한 사입이 아직 없어요',
     UncleOrderFilter.completed => '입금 완료한 사입이 아직 없어요',
   };
 }
 
-/// 홈의 수치와 내역 목록에 같은 조건을 적용한다.
-/// 부분 확보·전달 요청은 남아 있는 각 단계에서 함께 표시한다.
+bool uncleNeedsRecheck(RequestRecord request) =>
+    request.overdue ||
+    request.needsReply ||
+    request.n('held') > 0 ||
+    request.n('openIssues') > 0 ||
+    request.s('proposalId').isNotEmpty;
+
+/// 홈과 목록에서 같은 재확인 조건을 사용하며 일반 진행 목록과 분리한다.
 bool uncleMatchesOrderFilter(RequestRecord request, UncleOrderFilter filter) {
   if (filter == UncleOrderFilter.all) return true;
+  if (filter == UncleOrderFilter.delivered) return request.receiptComplete;
   if (filter == UncleOrderFilter.completed) {
-    return request.paymentComplete;
-  }
-  if (filter == UncleOrderFilter.received) {
-    return request.receiptComplete && !request.paymentComplete;
+    return request.receiptComplete && request.b('paymentConfirmed');
   }
   if (request.receiptComplete ||
       ['cancelled', 'rejected'].contains(request.s('status'))) {
@@ -79,16 +84,14 @@ bool uncleMatchesOrderFilter(RequestRecord request, UncleOrderFilter filter) {
   return switch (filter) {
     UncleOrderFilter.incoming => request.s('status') == 'pending',
     UncleOrderFilter.awaitingReply => request.needsReply,
-    UncleOrderFilter.inProgress => [
-      'accepted',
-      'completed',
-    ].contains(request.s('status')),
+    UncleOrderFilter.inProgress =>
+      ['accepted', 'completed'].contains(request.s('status')) &&
+          !uncleNeedsRecheck(request),
     UncleOrderFilter.awaitingDelivery => request.available > 0,
     UncleOrderFilter.awaitingReceipt => request.delivered > request.received,
     UncleOrderFilter.backorder => request.backorder > 0,
-    UncleOrderFilter.recheck => request.overdue,
-    UncleOrderFilter.issues =>
-      request.n('openIssues') > 0 || request.s('proposalId').isNotEmpty,
+    UncleOrderFilter.recheck ||
+    UncleOrderFilter.issues => uncleNeedsRecheck(request),
     _ => false,
   };
 }
@@ -101,6 +104,7 @@ List<RequestRecord> filterUncleOrders(
     .toList();
 
 int uncleOrderPriority(RequestRecord request) {
+  if (request.awaitingCompletionConfirmation) return -1;
   if (request.receiptComplete ||
       ['cancelled', 'rejected'].contains(request.s('status'))) {
     return 7;
@@ -114,6 +118,13 @@ int uncleOrderPriority(RequestRecord request) {
   if (request.needsReply) return 5;
   if (request.delivered > request.received && request.remaining == 0) return 6;
   return 4;
+}
+
+int compareUncleOrders(RequestRecord a, RequestRecord b) {
+  final priority = uncleOrderPriority(a).compareTo(uncleOrderPriority(b));
+  return priority != 0
+      ? priority
+      : b.s('createdAt').compareTo(a.s('createdAt'));
 }
 
 class UncleOrdersSection extends StatefulWidget {
@@ -130,7 +141,8 @@ class UncleOrdersSection extends StatefulWidget {
 
 class UncleOrdersSectionState extends State<UncleOrdersSection> {
   late UncleOrderFilter filter = widget.initialFilter;
-  String query = '', group = '거래처별';
+  String query = '';
+  bool byWholesaler = false;
   final _headingKey = GlobalKey();
 
   void showFilter(UncleOrderFilter value) {
@@ -159,178 +171,128 @@ class UncleOrdersSectionState extends State<UncleOrdersSection> {
         .records('requests')
         .map((record) => RequestRecord(record.id, record.data));
     final search = query.trim().toLowerCase();
-    final rows =
-        filterUncleOrders(all, filter).where((request) {
-          final peer = app.workspace.profile(request.s('retailerId'));
-          return [
-            request.s('product'),
-            request.s('option'),
-            request.s('wholesaler'),
-            request.s('location'),
-            peer?.name ?? '',
-            peer?.displayName ?? '',
-            for (final entry in requestWholesalers(request.data)) ...[
-              textOf(entry, 'wholesaler'),
-              textOf(entry, 'location'),
-            ],
-          ].join(' ').toLowerCase().contains(search);
-        }).toList()..sort((a, b) {
-          final priority = uncleOrderPriority(
-            a,
-          ).compareTo(uncleOrderPriority(b));
-          return priority != 0
-              ? priority
-              : b.s('createdAt').compareTo(a.s('createdAt'));
-        });
-    final groups = <String, List<RequestRecord>>{};
-    for (final request in rows) {
-      final key = group == '도매처별'
-          ? request.s('wholesaler')
-          : request.s('retailerId');
-      groups.putIfAbsent(key, () => []).add(request);
-    }
-    final available = filterUncleOrders(
-      all,
-      UncleOrderFilter.awaitingDelivery,
-    ).fold<int>(0, (sum, request) => sum + request.available);
+    final matching = all.where((request) {
+      final peer = app.workspace.profile(request.s('retailerId'));
+      return [
+        peer?.name ?? '',
+        peer?.displayName ?? '',
+        for (final entry in orderHistoryWholesalers(request)) ...[
+          textOf(entry, 'wholesaler'),
+          textOf(entry, 'location'),
+        ],
+      ].join(' ').toLowerCase().contains(search);
+    }).toList()..sort(compareUncleOrders);
+    final rows = filterUncleOrders(matching, filter);
+    final filters = [
+      UncleOrderFilter.all,
+      UncleOrderFilter.incoming,
+      UncleOrderFilter.inProgress,
+      UncleOrderFilter.recheck,
+      UncleOrderFilter.delivered,
+      UncleOrderFilter.completed,
+    ];
+    final selectedFilter = filter == UncleOrderFilter.issues
+        ? UncleOrderFilter.recheck
+        : filter;
+    if (!filters.contains(selectedFilter)) filters.add(selectedFilter);
+    final available = filterUncleOrders(all, UncleOrderFilter.awaitingDelivery);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Section(
-          '사입 내역',
-          key: _headingKey,
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-          typography: TdsTypography.t4,
-          fontWeight: TdsFontWeight.bold,
-        ),
         AppSearchField(
+          key: _headingKey,
           placeholder: '도매처·거래처 검색',
           value: query,
           onChanged: (value) => setState(() => query = value),
         ),
-        Choices(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          options: [
-            for (final value in const [
-              UncleOrderFilter.all,
-              UncleOrderFilter.incoming,
-              UncleOrderFilter.inProgress,
-              UncleOrderFilter.received,
-              UncleOrderFilter.completed,
-            ])
-              value.label,
-            if (![
-              UncleOrderFilter.all,
-              UncleOrderFilter.incoming,
-              UncleOrderFilter.inProgress,
-              UncleOrderFilter.received,
-              UncleOrderFilter.completed,
-            ].contains(filter))
-              filter.label,
-          ],
-          value: filter.label,
-          onChanged: (value) => setState(() {
-            filter = UncleOrderFilter.values.firstWhere(
-              (item) => item.label == value,
-            );
-          }),
-        ),
-        FigmaSurface(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          children: [
-            Item(
-              '전달 가능 $available장',
-              verticalPadding: TdsListRowVerticalPadding.small,
-              leading: const FigmaIcon('bag'),
-              onTap: () => openPage(
-                context,
-                const PageFrame(title: '상품 전달', children: [DeliveryList()]),
+        OrderHistoryFilters(
+          compact: true,
+          selectedIndex: filters.indexOf(selectedFilter),
+          items: [
+            for (final candidate in filters)
+              (
+                label: candidate.label,
+                count: filterUncleOrders(matching, candidate).length,
               ),
-            ),
           ],
+          onChanged: (index) => setState(() => filter = filters[index]),
         ),
-        Choices(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          options: const ['거래처별', '도매처별'],
-          value: group,
-          onChanged: (value) => setState(() => group = value),
+        OrderHistoryGroupingPicker(
+          peerLabel: '거래처별',
+          byWholesaler: byWholesaler,
+          onChanged: (value) => setState(() => byWholesaler = value),
         ),
+        if (available.isNotEmpty)
+          FigmaSurface(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            children: [
+              Item(
+                '전달 가능',
+                trailing: TdsText(
+                  '${available.length}',
+                  typography: TdsTypography.t7,
+                  textAlign: TextAlign.right,
+                ),
+                verticalPadding: TdsListRowVerticalPadding.small,
+                leading: const FigmaIcon('bag'),
+                onTap: () => openPage(
+                  context,
+                  const PageFrame(title: '상품 전달', children: [DeliveryList()]),
+                ),
+              ),
+            ],
+          ),
         if (rows.isEmpty)
           EmptyState.titleOnly(
             search.isEmpty ? filter.emptyTitle : '검색 결과가 없어요',
           )
-        else ...[
-          Section(
-            '${filter.label} ${rows.length}건',
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
-          ),
-          for (final entry in groups.entries) ...[
-            Section(
-              '${group == '도매처별' ? (entry.key.isEmpty ? '도매처 미지정' : entry.key) : app.workspace.profile(entry.key)?.name ?? '거래처'} · ${entry.value.length}건',
-              padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+        else
+          OrderHistoryList(
+            requests: rows,
+            role: AppRole.uncle,
+            byWholesaler: byWholesaler,
+            badgesFor: _badgesFor,
+            onOpen: (request) => openPage(
+              context,
+              request.receiptComplete &&
+                      (isWholesalerOnlyRequest(request.data) ||
+                          request.list('paymentInvoiceIds').isNotEmpty)
+                  ? OrderInvoicePage(requestId: request.id)
+                  : RequestDetailPage(request.id),
             ),
-            for (final request in entry.value)
-              _UncleOrderCard(
-                request,
-                key: ValueKey('uncle-order-${request.id}'),
-              ),
-          ],
-        ],
+          ),
       ],
     );
   }
-}
 
-class _UncleOrderCard extends StatelessWidget {
-  const _UncleOrderCard(this.request, {super.key});
-  final RequestRecord request;
-
-  @override
-  Widget build(BuildContext context) {
-    final badges = [
-      for (final filter in UncleOrderFilter.values)
-        if (filter != UncleOrderFilter.all &&
-            uncleMatchesOrderFilter(request, filter))
-          filter,
+  List<OrderHistoryBadge> _badgesFor(RequestRecord request) {
+    if (request.s('status') == 'cancelled') {
+      return [(color: TdsBadgeColor.elephant, label: '취소 종료')];
+    }
+    if (request.s('status') == 'rejected') {
+      return [(color: TdsBadgeColor.red, label: '거절')];
+    }
+    if (uncleMatchesOrderFilter(request, UncleOrderFilter.completed)) {
+      return [(color: TdsBadgeColor.blue, label: '입금 완료')];
+    }
+    if (request.receiptComplete) {
+      return [
+        (color: TdsBadgeColor.teal, label: '배송 완료'),
+        if (request.paymentComplete)
+          (color: TdsBadgeColor.elephant, label: request.paymentLabel),
+      ];
+    }
+    return [
+      if (request.s('status') == 'pending')
+        (color: TdsBadgeColor.yellow, label: '사입 요청')
+      else if (uncleNeedsRecheck(request))
+        (color: TdsBadgeColor.red, label: '재확인')
+      else
+        (color: TdsBadgeColor.green, label: '사입 중'),
+      if (request.available > 0) (color: TdsBadgeColor.green, label: '전달 대기'),
+      if (request.backorder > 0) (color: TdsBadgeColor.blue, label: '미송'),
+      if (request.s('proposalId').isNotEmpty)
+        (color: TdsBadgeColor.elephant, label: '협의 중'),
     ];
-    return FigmaSurface(
-      children: [
-        Item(
-          isWholesalerOnlyRequest(request.data)
-              ? requestTitle(request.data)
-              : '${requestTitle(request.data)} · ${request.s('option')}',
-          subtitle: isWholesalerOnlyRequest(request.data)
-              ? '도매처 ${requestWholesalers(request.data).length}곳'
-              : '${request.s('wholesaler')} · 요청 ${request.quantity}장',
-          leading: FigmaIcon(
-            isWholesalerOnlyRequest(request.data) ? 'store' : 'shirt',
-          ),
-          onTap: () => openPage(context, RequestDetailPage(request.id)),
-        ),
-        Inset(
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final badge in badges)
-                TdsBadge(
-                  size: TdsBadgeSize.xsmall,
-                  color: badge.color,
-                  variant: TdsBadgeVariant.weak,
-                  child: Text(badge.label),
-                ),
-              if (badges.isEmpty) StatusBadge(request.statusLabel),
-              if (request.paymentComplete) StatusBadge(request.paymentLabel),
-            ],
-          ),
-        ),
-        if (!isWholesalerOnlyRequest(request.data))
-          Info(
-            '확보 ${request.acquired} · ${request.b('resultShared') ? '미송 ${request.backorder}' : '미확인 ${request.remaining}'} · 전달 ${request.delivered} · 수령 ${request.received}',
-          ),
-        if (!request.ended && request.s('recheck').isNotEmpty)
-          Info('${request.s('recheck')} 재확인'),
-      ],
-    );
   }
 }

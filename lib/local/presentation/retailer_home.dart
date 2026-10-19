@@ -3,25 +3,17 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
+import 'billing_summary.dart';
 import '../domain/models.dart';
 import 'common.dart';
-import 'billing.dart';
-import 'pickup_progress.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
 import 'retailer_orders.dart';
 
-class RetailerDashboard extends StatefulWidget {
-  const RetailerDashboard({required this.onTab, super.key});
+class RetailerDashboard extends StatelessWidget {
+  const RetailerDashboard({required this.onOpenOrders, super.key});
 
-  final ValueChanged<int> onTab;
-
-  @override
-  State<RetailerDashboard> createState() => _RetailerDashboardState();
-}
-
-class _RetailerDashboardState extends State<RetailerDashboard> {
-  final _ordersKey = GlobalKey<RetailerOrdersSectionState>();
+  final ValueChanged<RetailerOrderFilter> onOpenOrders;
 
   @override
   Widget build(BuildContext context) {
@@ -31,9 +23,6 @@ class _RetailerDashboardState extends State<RetailerDashboard> {
         .records('requests')
         .map((record) => RequestRecord(record.id, record.data))
         .toList();
-
-    void showOrders(RetailerOrderFilter filter) =>
-        _ordersKey.currentState?.showFilter(filter);
 
     Widget statusRow(RetailerHomeStatus status) => TdsListRow(
       semanticLabel: status.label,
@@ -48,25 +37,19 @@ class _RetailerDashboardState extends State<RetailerDashboard> {
         ),
       ),
       contents: TdsText(
-        '${retailerHomeCount(requests, status, now: now)}건',
-        typography: TdsTypography.t4,
+        '${retailerHomeCount(requests, status, now: now)}',
+        textAlign: TextAlign.right,
+        typography: TdsTypography.t3,
         fontWeight: TdsFontWeight.bold,
       ),
-      onPressed: () => showOrders(status.filter),
+      onPressed: () => onOpenOrders(status.filter),
     );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Inset(
-          child: TdsButton(
-            display: TdsButtonDisplay.block,
-            onPressed: () => widget.onTab(AppTab.business.index),
-            child: const Text('주문 넣기'),
-          ),
-        ),
         FigmaSurface(
-          margin: 12,
+          margin: 16,
           padding: const EdgeInsets.symmetric(vertical: 8),
           style: FigmaSurfaceStyle.glass,
           grouped: true,
@@ -86,15 +69,11 @@ class _RetailerDashboardState extends State<RetailerDashboard> {
             statusRow(RetailerHomeStatus.inProgress),
             statusRow(RetailerHomeStatus.received),
             statusRow(RetailerHomeStatus.completed),
+            const TdsBorder(),
+            statusRow(RetailerHomeStatus.recheck),
           ],
         ),
-        RetailerOrdersSection(key: _ordersKey),
-        const RetailerPickupSummary(),
-        ActionButton(
-          '받은 청구서',
-          weak: true,
-          onPressed: () => openPage(context, const InvoiceListPage()),
-        ),
+        const BillingHistorySection(),
         const WorkflowSyncNotice(),
         const UpdateNotice(),
       ],

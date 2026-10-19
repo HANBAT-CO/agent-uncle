@@ -5,11 +5,13 @@ import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
 import 'requests.dart';
+import 'order_history.dart';
 
 enum RetailerOrderFilter {
   all,
   pendingConfirmation,
   inProgress,
+  recheck,
   received,
   completed,
 }
@@ -17,16 +19,18 @@ enum RetailerOrderFilter {
 extension RetailerOrderFilterLabel on RetailerOrderFilter {
   String get label => switch (this) {
     RetailerOrderFilter.all => '전체 내역',
-    RetailerOrderFilter.pendingConfirmation => '대기',
-    RetailerOrderFilter.inProgress => '진행 중',
-    RetailerOrderFilter.received => '수령(입금 전)',
+    RetailerOrderFilter.pendingConfirmation => '사입 대기',
+    RetailerOrderFilter.inProgress => '사입 중',
+    RetailerOrderFilter.recheck => '재확인',
+    RetailerOrderFilter.received => '수령 완료',
     RetailerOrderFilter.completed => '입금 완료',
   };
 
   String get emptyTitle => switch (this) {
     RetailerOrderFilter.all => '아직 사입 요청이 없어요',
-    RetailerOrderFilter.pendingConfirmation => '대기 중인 요청이 없어요',
-    RetailerOrderFilter.inProgress => '진행 중인 요청이 없어요',
+    RetailerOrderFilter.pendingConfirmation => '사입 대기 요청이 없어요',
+    RetailerOrderFilter.inProgress => '사입 중인 요청이 없어요',
+    RetailerOrderFilter.recheck => '재확인할 요청이 없어요',
     RetailerOrderFilter.received => '수령 후 입금할 요청이 없어요',
     RetailerOrderFilter.completed => '입금 완료한 요청이 아직 없어요',
   };
@@ -35,14 +39,21 @@ extension RetailerOrderFilterLabel on RetailerOrderFilter {
 RetailerOrderFilter retailerOrderFilterFromLabel(String label) =>
     RetailerOrderFilter.values.firstWhere((filter) => filter.label == label);
 
-enum RetailerHomeStatus { pendingConfirmation, inProgress, received, completed }
+enum RetailerHomeStatus {
+  pendingConfirmation,
+  inProgress,
+  received,
+  completed,
+  recheck,
+}
 
 extension RetailerHomeStatusInfo on RetailerHomeStatus {
   String get label => switch (this) {
-    RetailerHomeStatus.pendingConfirmation => '대기',
-    RetailerHomeStatus.inProgress => '진행 중',
-    RetailerHomeStatus.received => '수령(입금 전)',
+    RetailerHomeStatus.pendingConfirmation => '사입 대기',
+    RetailerHomeStatus.inProgress => '사입 중',
+    RetailerHomeStatus.received => '수령 완료',
     RetailerHomeStatus.completed => '입금 완료',
+    RetailerHomeStatus.recheck => '재확인',
   };
 
   TdsBadgeColor get badgeColor => switch (this) {
@@ -50,6 +61,7 @@ extension RetailerHomeStatusInfo on RetailerHomeStatus {
     RetailerHomeStatus.inProgress => TdsBadgeColor.green,
     RetailerHomeStatus.received => TdsBadgeColor.elephant,
     RetailerHomeStatus.completed => TdsBadgeColor.blue,
+    RetailerHomeStatus.recheck => TdsBadgeColor.red,
   };
 
   RetailerOrderFilter get filter => switch (this) {
@@ -58,6 +70,7 @@ extension RetailerHomeStatusInfo on RetailerHomeStatus {
     RetailerHomeStatus.inProgress => RetailerOrderFilter.inProgress,
     RetailerHomeStatus.received => RetailerOrderFilter.received,
     RetailerHomeStatus.completed => RetailerOrderFilter.completed,
+    RetailerHomeStatus.recheck => RetailerOrderFilter.recheck,
   };
 }
 
@@ -79,6 +92,14 @@ bool retailerNeedsReply(RequestRecord request) =>
 bool retailerHasBackorder(RequestRecord request) =>
     !retailerIsClosedWithoutCompletion(request) && request.backorder > 0;
 
+bool retailerNeedsRecheck(RequestRecord request) =>
+    !retailerIsClosedWithoutCompletion(request) &&
+    (request.overdue ||
+        request.needsReply ||
+        request.n('held') > 0 ||
+        request.n('openIssues') > 0 ||
+        request.s('proposalId').isNotEmpty);
+
 bool retailerIsClosedWithoutCompletion(RequestRecord request) {
   final status = request.s('status');
   return status == 'cancelled' || status == 'rejected';
@@ -93,6 +114,7 @@ bool retailerIsReceived(RequestRecord request, {DateTime? now}) =>
 bool retailerIsInProgress(RequestRecord request, {DateTime? now}) {
   if (retailerIsClosedWithoutCompletion(request) ||
       retailerHasPendingConfirmation(request) ||
+      retailerNeedsRecheck(request) ||
       retailerIsReceived(request, now: now) ||
       retailerIsCompleted(request, now: now)) {
     return false;
@@ -110,6 +132,7 @@ bool retailerMatchesOrderFilter(
     request,
   ),
   RetailerOrderFilter.inProgress => retailerIsInProgress(request, now: now),
+  RetailerOrderFilter.recheck => retailerNeedsRecheck(request),
   RetailerOrderFilter.received => retailerIsReceived(request, now: now),
   RetailerOrderFilter.completed => retailerIsCompleted(request, now: now),
 };
@@ -129,9 +152,10 @@ int retailerHomeCount(
 }) => filterRetailerOrders(requests, status.filter, now: now).length;
 
 int retailerOrderPriority(RequestRecord request, {DateTime? now}) {
+  if (request.awaitingCompletionConfirmation) return -1;
   if (retailerHasPendingConfirmation(request)) return 0;
-  if (retailerIsReceived(request, now: now)) return 1;
-  if (retailerNeedsReply(request)) return 2;
+  if (retailerNeedsRecheck(request)) return 1;
+  if (retailerIsReceived(request, now: now)) return 2;
   if (retailerHasBackorder(request)) return 3;
   if (retailerIsAwaitingDelivery(request)) return 4;
   if (retailerIsInProgress(request, now: now)) return 5;
@@ -167,12 +191,14 @@ class RetailerOrdersSectionState extends State<RetailerOrdersSection> {
     RetailerOrderFilter.all,
     RetailerOrderFilter.pendingConfirmation,
     RetailerOrderFilter.inProgress,
+    RetailerOrderFilter.recheck,
     RetailerOrderFilter.received,
     RetailerOrderFilter.completed,
   ];
 
   late RetailerOrderFilter filter = widget.initialFilter;
   String query = '';
+  bool byWholesaler = false;
   final _headingKey = GlobalKey();
 
   void showFilter(RetailerOrderFilter value) {
@@ -213,68 +239,75 @@ class RetailerOrdersSectionState extends State<RetailerOrdersSection> {
           ..sort((a, b) => compareRetailerOrders(a, b, now: now));
 
     final search = query.trim().toLowerCase();
-    final rows =
-        filterRetailerOrders(all, filter, now: now)
-            .where((request) => _searchText(app, request).contains(search))
-            .toList(growable: false)
-          ..sort((a, b) => compareRetailerOrders(a, b, now: now));
+    final matching = all
+        .where((request) => _searchText(app, request).contains(search))
+        .toList(growable: false);
+    final rows = filterRetailerOrders(matching, filter, now: now);
     final drafts = app.workspace.records('drafts').length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Section(
-          '사입 내역',
-          key: _headingKey,
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-          typography: TdsTypography.t4,
-          fontWeight: TdsFontWeight.bold,
-        ),
         AppSearchField(
+          key: _headingKey,
           placeholder: '도매처·사입삼촌 검색',
           value: query,
           onChanged: (value) => setState(() => query = value),
         ),
-        TdsTab(
-          semanticLabel: '사입 내역 필터',
-          fluid: true,
-          size: TdsTabSize.small,
+        OrderHistoryFilters(
+          compact: true,
+          selectedIndex: _filters.indexOf(filter),
           items: [
             for (final candidate in _filters)
-              TdsTabItem(text: candidate.label, selected: filter == candidate),
+              (
+                label: candidate.label,
+                count: filterRetailerOrders(
+                  matching,
+                  candidate,
+                  now: now,
+                ).length,
+              ),
           ],
           onChanged: (index) => setState(() => filter = _filters[index]),
         ),
-        FigmaSurface(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          children: [
-            Item(
-              '임시저장 $drafts건',
-              verticalPadding: TdsListRowVerticalPadding.small,
-              leading: const FigmaIcon('clock'),
-              onTap: () => openPage(
-                context,
-                const PageFrame(title: '요청 작성', children: [RequestHub()]),
-              ),
-            ),
-          ],
+        OrderHistoryGroupingPicker(
+          peerLabel: '사입삼촌별',
+          byWholesaler: byWholesaler,
+          onChanged: (value) => setState(() => byWholesaler = value),
         ),
+        if (drafts > 0)
+          FigmaSurface(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            children: [
+              Item(
+                '임시저장',
+                trailing: TdsText(
+                  '$drafts',
+                  typography: TdsTypography.t7,
+                  textAlign: TextAlign.right,
+                ),
+                verticalPadding: TdsListRowVerticalPadding.small,
+                leading: const FigmaIcon('clock'),
+                onTap: () => openPage(
+                  context,
+                  const PageFrame(title: '요청 작성', children: [RequestHub()]),
+                ),
+              ),
+            ],
+          ),
         if (rows.isEmpty && search.isNotEmpty)
           const EmptyState.titleOnly('검색 결과가 없어요')
         else if (rows.isEmpty)
           EmptyState.titleOnly(filter.emptyTitle)
-        else ...[
-          Section(
-            '${filter.label} ${rows.length}건',
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+        else
+          OrderHistoryList(
+            requests: rows,
+            role: AppRole.retailer,
+            byWholesaler: byWholesaler,
+            badgesFor: (request) => _badgesFor(request, now),
+            onOpen: (request) =>
+                openPage(context, RequestDetailPage(request.id)),
           ),
-          for (final request in rows)
-            _RetailerOrderCard(
-              request: request,
-              now: now,
-              onTap: () => openPage(context, RequestDetailPage(request.id)),
-            ),
-        ],
       ],
     );
   }
@@ -282,81 +315,15 @@ class RetailerOrdersSectionState extends State<RetailerOrdersSection> {
   String _searchText(AppServices app, RequestRecord request) {
     final peer = app.workspace.profile(request.s('uncleId'));
     return [
-      requestTitle(request.data),
-      request.s('option'),
-      for (final wholesaler in requestWholesalers(request.data)) ...[
+      for (final wholesaler in orderHistoryWholesalers(request)) ...[
         textOf(wholesaler, 'wholesaler'),
         textOf(wholesaler, 'location'),
       ],
       peer?.name ?? '',
+      peer?.displayName ?? '',
+      request.stageLabelFor(AppRole.retailer),
       request.statusLabel,
     ].join(' ').toLowerCase();
-  }
-}
-
-class _RetailerOrderCard extends StatelessWidget {
-  const _RetailerOrderCard({
-    required this.request,
-    required this.now,
-    required this.onTap,
-  });
-
-  final RequestRecord request;
-  final DateTime now;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final app = AppScope.of(context);
-    final uncle = app.workspace.profile(request.s('uncleId'));
-    final wholesalerOnly = isWholesalerOnlyRequest(request.data);
-    return FigmaSurface(
-      children: [
-        TdsListRow(
-          left: FigmaIcon(wholesalerOnly ? 'store' : 'shirt'),
-          contents: TdsListRowTexts(
-            type: TdsListRowTextType.row2TypeA,
-            top: Text(_titleText()),
-            bottom: Text(_subtitleText(uncle?.name ?? '사입삼촌')),
-          ),
-          onPressed: onTap,
-          withArrow: true,
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final badge in _badgesFor(request, now))
-                TdsBadge(
-                  size: TdsBadgeSize.xsmall,
-                  color: badge.color,
-                  variant: TdsBadgeVariant.weak,
-                  child: Text(badge.label),
-                ),
-            ],
-          ),
-        ),
-        if (!wholesalerOnly)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4),
-            child: TdsText(
-              '확보 ${request.acquired} · ${request.b('resultShared') ? '미송 ${request.backorder}' : '미확인 ${request.remaining}'} · 전달 ${request.delivered} · 수령 ${request.received}',
-              typography: TdsTypography.t7,
-            ),
-          ),
-        if (request.s('recheck').isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
-            child: TdsText(
-              '${request.s('recheck')} 재확인',
-              typography: TdsTypography.t7,
-              color: TdsTheme.of(context).color('grey600'),
-            ),
-          ),
-      ],
-    );
   }
 
   List<({TdsBadgeColor color, String label})> _badgesFor(
@@ -377,20 +344,20 @@ class _RetailerOrderCard extends StatelessWidget {
     }
     final badges = <({TdsBadgeColor color, String label})>[];
     if (retailerHasPendingConfirmation(request)) {
-      badges.add((color: TdsBadgeColor.blue, label: '대기'));
+      badges.add((color: TdsBadgeColor.yellow, label: '사입 대기'));
     }
     if (retailerIsReceived(request, now: now)) {
-      badges.add((color: TdsBadgeColor.teal, label: '수령(입금 전)'));
+      badges.add((color: TdsBadgeColor.teal, label: '수령 완료'));
     } else {
+      if (retailerNeedsRecheck(request)) {
+        badges.add((color: TdsBadgeColor.red, label: '재확인'));
+      }
       if (retailerIsAwaitingDelivery(request)) {
         badges.add((color: TdsBadgeColor.green, label: '전달 대기'));
       }
       if (retailerIsInProgress(request, now: now)) {
-        badges.add((color: TdsBadgeColor.yellow, label: '진행 중'));
+        badges.add((color: TdsBadgeColor.green, label: '사입 중'));
       }
-    }
-    if (retailerNeedsReply(request)) {
-      badges.add((color: TdsBadgeColor.red, label: '답변 필요'));
     }
     if (retailerHasBackorder(request)) {
       badges.add((color: TdsBadgeColor.blue, label: '미송'));
@@ -401,42 +368,5 @@ class _RetailerOrderCard extends StatelessWidget {
     return badges.isEmpty
         ? [(color: TdsBadgeColor.yellow, label: request.statusLabel)]
         : badges;
-  }
-
-  String _titleText() {
-    final title = requestTitle(request.data);
-    final option = request.s('option').trim();
-    if (isWholesalerOnlyRequest(request.data) || option.isEmpty) return title;
-    return '$title · $option';
-  }
-
-  String _subtitleText(String uncleName) {
-    final wholesalerSummary = _wholesalerSummary();
-    final parts = <String>[uncleName];
-    if (wholesalerSummary.isNotEmpty) {
-      parts.add(wholesalerSummary);
-    }
-    if (!isWholesalerOnlyRequest(request.data)) {
-      parts.add('요청 ${request.quantity}장');
-    }
-    return parts.join(' · ');
-  }
-
-  String _wholesalerSummary() {
-    final labels = requestWholesalers(request.data)
-        .map((entry) {
-          final wholesaler = textOf(entry, 'wholesaler').trim();
-          final location = textOf(entry, 'location').trim();
-          if (wholesaler.isEmpty && location.isEmpty) return '';
-          if (wholesaler.isEmpty) return location;
-          if (location.isEmpty) return wholesaler;
-          return '$wholesaler · $location';
-        })
-        .where((label) => label.isNotEmpty)
-        .toList(growable: false);
-    if (labels.isEmpty) return '';
-    return labels.length == 1
-        ? labels.first
-        : '${labels.first} 외 ${labels.length - 1}곳';
   }
 }

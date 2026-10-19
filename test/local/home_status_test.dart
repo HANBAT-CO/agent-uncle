@@ -1,7 +1,8 @@
 import 'package:agent_uncle/local/app_services.dart';
 import 'package:agent_uncle/local/domain/models.dart';
-import 'package:agent_uncle/local/presentation/common.dart';
 import 'package:agent_uncle/local/presentation/home.dart';
+import 'package:agent_uncle/local/presentation/common.dart';
+import 'package:agent_uncle/local/presentation/uncle_home.dart';
 import 'package:agent_uncle/local/presentation/uncle_orders.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,7 +14,7 @@ import '../support/request_workflow.dart';
 import 'workspace_test.dart' show Fixture;
 
 void main() {
-  testWidgets('삼촌 홈 상태를 누르면 같은 화면의 해당 내역으로 스크롤한다', (tester) async {
+  testWidgets('삼촌 홈 상태를 누르면 업무 탭의 해당 필터로 이동한다', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(375, 812);
     addTearDown(tester.view.reset);
@@ -65,41 +66,28 @@ void main() {
       workspace: fixture.workspace,
       attachments: fixture.attachments,
     );
-    final tabs = <int>[];
     await tester.pumpWidget(
-      AppScope(
-        services: services,
-        child: branded(
-          PageFrame(
-            title: '홈',
-            back: false,
-            children: [BackdropGroup(child: Dashboard(onTab: tabs.add))],
-          ),
-        ),
-      ),
+      AppScope(services: services, child: branded(const HomeShell())),
     );
     await settle(tester);
-    await tester.tap(find.text('업무 시작하기'));
-    await settle(tester);
-    expect(tabs, [AppTab.business.index]);
-    tabs.clear();
-    expect(find.text('보기'), findsNothing);
-    expect(find.byType(UncleOrdersSection), findsOneWidget);
+    expect(find.text('업무 시작하기'), findsNothing);
+    expect(find.text('사입 업무 시작하기'), findsNothing);
+    expect(find.text('청구, 회수 현황'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('uncle-status-awaitingReply')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('uncle-status-awaitingDelivery')),
+      findsNothing,
+    );
 
     final cases = <UncleOrderFilter, (String, Set<String>)>{
-      UncleOrderFilter.awaitingReply: ('1건', {'delivery'}),
-      UncleOrderFilter.incoming: ('1건', {'pending'}),
-      UncleOrderFilter.inProgress: (
-        '4건',
-        {'sourcing', 'delivery', 'receipt', 'recheck'},
-      ),
-      UncleOrderFilter.awaitingDelivery: (
-        '4장',
-        {'delivery', 'receipt', 'recheck'},
-      ),
-      UncleOrderFilter.received: ('1건', {'completed'}),
-      UncleOrderFilter.completed: ('0건', {}),
-      UncleOrderFilter.recheck: ('1건', {'recheck'}),
+      UncleOrderFilter.incoming: ('1', {'pending'}),
+      UncleOrderFilter.inProgress: ('2', {'sourcing', 'receipt'}),
+      UncleOrderFilter.delivered: ('1', {'completed'}),
+      UncleOrderFilter.completed: ('0', {}),
+      UncleOrderFilter.recheck: ('2', {'delivery', 'recheck'}),
     };
     for (final entry in cases.entries) {
       final status = find.byKey(ValueKey('uncle-status-${entry.key.name}'));
@@ -107,15 +95,46 @@ void main() {
         find.descendant(of: status, matching: find.text(entry.value.$1)),
         findsOneWidget,
       );
+      expect(
+        tester
+            .widget<TdsText>(
+              find.descendant(
+                of: status,
+                matching: find.byWidgetPredicate(
+                  (w) => w is TdsText && w.data == entry.value.$1,
+                ),
+              ),
+            )
+            .textAlign,
+        TextAlign.right,
+      );
       await tester.ensureVisible(status);
       await tester.tap(status);
       await settle(tester);
-      expect(find.byType(PageFrame), findsOneWidget);
       expect(find.byType(TdsTopNavigationBackButton), findsNothing);
-      expect(find.text('사입 내역').hitTestable(), findsOneWidget);
+      expect(find.byType(UncleWorkTab), findsOneWidget);
       expect(
-        Scrollable.of(tester.element(find.text('사입 내역'))).position.pixels,
-        greaterThan(0),
+        find.byWidgetPredicate((w) => w is TdsChipItem && w.text == '재확인'),
+        findsOneWidget,
+      );
+      expect(find.widgetWithText(TdsChipItem, '문제·협의'), findsNothing);
+      expect(
+        tester
+            .state<UncleOrdersSectionState>(find.byType(UncleOrdersSection))
+            .filter,
+        entry.key,
+      );
+      expect(find.text('사입 내역'), findsNothing);
+      expect(find.byType(AppSearchField).hitTestable(), findsOneWidget);
+      expect(
+        find.widgetWithText(TdsChipItem, entry.key.label).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<TdsLiquidTabBar>(find.byType(TdsLiquidTabBar))
+            .selectedIndex,
+        AppRole.uncle.tabOrder.indexOf(AppTab.business),
       );
       for (final order in ids.entries) {
         expect(
@@ -124,17 +143,24 @@ void main() {
           reason: '${entry.key.name}: ${order.key}',
         );
       }
-      expect(tabs, isEmpty);
+      await tester.tap(find.widgetWithText(TdsTextButton, '홈'));
+      await settle(tester);
     }
 
+    await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
+    await settle(tester);
     await tester.ensureVisible(find.widgetWithText(TdsChipItem, '전체 내역'));
     await tester.tap(find.widgetWithText(TdsChipItem, '전체 내역'));
     await settle(tester);
-    expect(find.text('전체 내역 6건'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Section && w.title == '전체 내역' && w.count == '6',
+      ),
+      findsNothing,
+    );
     for (final id in ids.values) {
       expect(find.byKey(ValueKey('uncle-order-$id')), findsOneWidget);
     }
-    expect(tabs, isEmpty);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     services.dispose();

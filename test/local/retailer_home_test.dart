@@ -1,8 +1,7 @@
 import 'package:agent_uncle/local/app_services.dart';
-import 'package:agent_uncle/local/domain/models.dart';
-import 'package:agent_uncle/local/presentation/common.dart';
-import 'package:agent_uncle/local/presentation/retailer_home.dart';
+import 'package:agent_uncle/local/presentation/home.dart';
 import 'package:agent_uncle/local/presentation/retailer_orders.dart';
+import 'package:agent_uncle/local/presentation/retailer_purchase.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +19,7 @@ import '../support/request_workflow.dart'
 import 'workspace_test.dart' show Fixture;
 
 void main() {
-  testWidgets('소매업자 홈 상태를 누르면 검색을 초기화하고 같은 화면의 내역으로 스크롤한다', (tester) async {
+  testWidgets('소매업자 홈 상태는 업무 탭 필터로 이동하고 검색을 초기화한다', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(375, 812);
     addTearDown(tester.view.reset);
@@ -28,12 +27,14 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/Paperlogy-7Bold.ttf'));
     await font.load();
     final fixture = Fixture();
+    late String pending, sourcing, delivery, receipt;
+    Finder card(String id) => find.byKey(ValueKey('retailer-order-$id'));
     await tester.runAsync(() async {
       await fixture.start();
-      await createRetailerRequest(fixture, product: '대기 셔츠');
-      final sourcing = await createRetailerRequest(fixture, product: '진행 바지');
-      final delivery = await createRetailerRequest(fixture, product: '전달 원피스');
-      final receipt = await createRetailerRequest(fixture, product: '수령 재킷');
+      pending = await createRetailerRequest(fixture, product: '대기 셔츠');
+      sourcing = await createRetailerRequest(fixture, product: '진행 바지');
+      delivery = await createRetailerRequest(fixture, product: '전달 원피스');
+      receipt = await createRetailerRequest(fixture, product: '수령 재킷');
       await acceptRequest(fixture, sourcing);
       await acceptRequest(fixture, delivery);
       await shareResult(fixture, delivery, acquired: 2, backorder: 1);
@@ -48,30 +49,19 @@ void main() {
       workspace: fixture.workspace,
       attachments: fixture.attachments,
     );
-    var selectedTab = -1;
 
     await tester.pumpWidget(
-      AppScope(
-        services: services,
-        child: branded(
-          PageFrame(
-            title: '홈',
-            back: false,
-            children: [
-              RetailerDashboard(onTab: (index) => selectedTab = index),
-            ],
-          ),
-        ),
-      ),
+      AppScope(services: services, child: branded(const HomeShell())),
     );
     await settle(tester);
 
-    expect(find.text('주문 넣기'), findsOneWidget);
+    expect(find.text('주문 넣기'), findsNothing);
     expect(find.text('내 사입 현황'), findsOneWidget);
-    expect(find.widgetWithText(TdsListRow, '대기'), findsOneWidget);
-    expect(find.widgetWithText(TdsListRow, '진행 중'), findsOneWidget);
-    expect(find.widgetWithText(TdsListRow, '수령(입금 전)'), findsOneWidget);
-    for (final label in ['대기', '진행 중', '수령(입금 전)', '입금 완료']) {
+    expect(find.widgetWithText(TdsListRow, '사입 대기'), findsOneWidget);
+    expect(find.widgetWithText(TdsListRow, '사입 중'), findsOneWidget);
+    expect(find.widgetWithText(TdsListRow, '수령 완료'), findsOneWidget);
+    expect(find.widgetWithText(TdsListRow, '재확인'), findsOneWidget);
+    for (final label in ['사입 대기', '사입 중', '수령 완료', '입금 완료', '재확인']) {
       final chip = find.widgetWithText(TdsChipItem, label);
       final text = find.descendant(of: chip, matching: find.text(label));
       final center = tester.getCenter(chip);
@@ -80,67 +70,64 @@ void main() {
       expect(labelCenter.dy, closeTo(center.dy, .1), reason: '$label 세로 정렬');
       expect(
         DefaultTextStyle.of(tester.element(text)).style.fontSize,
-        greaterThan(15),
+        TdsTheme.of(tester.element(text)).platform.size(TdsTypography.t6),
       );
     }
+    expect(find.byType(RetailerOrdersSection), findsNothing);
+    expect(find.text('청구, 입금 현황'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TdsListRow, '사입 대기'));
+    await settle(tester);
+    expect(find.byType(RetailerPurchaseTab), findsOneWidget);
+    expect(find.text('사입 내역'), findsNothing);
     expect(find.byType(RetailerOrdersSection), findsOneWidget);
-    expect(find.text('전체 내역 4건'), findsOneWidget);
-    expect(find.text('사입 내역 전체 보기'), findsNothing);
-    expect(find.text('최근 요청'), findsNothing);
-    expect(find.text('새 사입 요청하기'), findsNothing);
-    expect(find.text('함께하는 사입삼촌'), findsNothing);
-    expect(find.text('거래처 연결하기'), findsNothing);
-    expect(find.text('보기'), findsNothing);
-
-    await tester.tap(find.widgetWithText(TdsButton, '주문 넣기'));
-    await settle(tester);
-    expect(selectedTab, AppTab.business.index);
-
-    await tester.tap(find.widgetWithText(TdsListRow, '대기'));
-    await settle(tester);
-    expect(find.text('사입 내역'), findsOneWidget);
-    expect(find.textContaining('대기 셔츠'), findsOneWidget);
-    expect(find.textContaining('진행 바지'), findsNothing);
-    expect(find.textContaining('전달 원피스'), findsNothing);
-    expect(find.byType(PageFrame), findsOneWidget);
-    expect(find.byType(TdsTopNavigationBackButton), findsNothing);
-    expect(find.text('사입 내역').hitTestable(), findsOneWidget);
     expect(
-      Scrollable.of(tester.element(find.text('사입 내역'))).position.pixels,
-      greaterThan(0),
+      tester
+          .widget<TdsLiquidTabBar>(find.byType(TdsLiquidTabBar))
+          .selectedIndex,
+      1,
     );
+    expect(
+      tester
+          .state<RetailerOrdersSectionState>(find.byType(RetailerOrdersSection))
+          .filter,
+      RetailerOrderFilter.pendingConfirmation,
+    );
+    expect(card(pending), findsOneWidget);
+    expect(card(sourcing), findsNothing);
+    expect(card(delivery), findsNothing);
+    expect(card(receipt), findsNothing);
+    expect(find.byType(TdsTopNavigationBackButton), findsNothing);
 
     final search = find.descendant(
       of: find.byType(TdsSearchField),
       matching: find.byType(EditableText),
     );
-    await tester.enterText(search, '없는 상품');
+    await tester.enterText(search, '없는 도매처');
     await settle(tester);
     expect(find.text('검색 결과가 없어요'), findsOneWidget);
-    await tester.ensureVisible(find.widgetWithText(TdsListRow, '대기'));
-    await tester.tap(find.widgetWithText(TdsListRow, '대기'));
+
+    await tester.tap(find.widgetWithText(TdsTextButton, '홈'));
+    await settle(tester);
+    await tester.ensureVisible(find.widgetWithText(TdsListRow, '사입 중'));
+    await tester.tap(find.widgetWithText(TdsListRow, '사입 중'));
     await settle(tester);
     expect(tester.widget<EditableText>(search).controller.text, isEmpty);
-    expect(find.textContaining('대기 셔츠'), findsOneWidget);
+    expect(card(pending), findsNothing);
+    expect(card(sourcing), findsOneWidget);
+    expect(card(delivery), findsNothing);
+    expect(card(receipt), findsNothing);
 
-    await tester.ensureVisible(find.widgetWithText(TdsListRow, '진행 중'));
-    await tester.tap(find.widgetWithText(TdsListRow, '진행 중'));
+    await tester.tap(find.widgetWithText(TdsTextButton, '홈'));
     await settle(tester);
-    expect(find.byType(PageFrame), findsOneWidget);
-    expect(find.textContaining('대기 셔츠'), findsNothing);
-    expect(find.textContaining('진행 바지'), findsOneWidget);
-    expect(find.textContaining('전달 원피스'), findsOneWidget);
-    expect(find.textContaining('수령 재킷'), findsNothing);
-
-    await tester.ensureVisible(find.widgetWithText(TdsListRow, '수령(입금 전)'));
-    await tester.tap(find.widgetWithText(TdsListRow, '수령(입금 전)'));
+    await tester.ensureVisible(find.widgetWithText(TdsListRow, '재확인'));
+    await tester.tap(find.widgetWithText(TdsListRow, '재확인'));
     await settle(tester);
-    expect(find.textContaining('수령 재킷'), findsOneWidget);
-    expect(find.textContaining('대기 셔츠'), findsNothing);
-    expect(find.textContaining('진행 바지'), findsNothing);
-    expect(find.textContaining('전달 원피스'), findsNothing);
+    expect(card(delivery), findsOneWidget);
+    expect(card(pending), findsNothing);
+    expect(card(sourcing), findsNothing);
+    expect(card(receipt), findsNothing);
     expect(find.byType(TdsTopNavigationBackButton), findsNothing);
-    expect(selectedTab, AppTab.business.index);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

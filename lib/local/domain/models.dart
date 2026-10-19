@@ -242,12 +242,12 @@ class RequestRecord extends Record {
     if (s('status') == 'cancelled') return '취소 종료';
     if (paymentComplete) return '입금 완료';
     if (receiptComplete) {
-      return role == AppRole.retailer ? '수령(입금 전)' : '완료(입금 전)';
+      return role == AppRole.retailer ? '수령 완료' : '완료(입금 전)';
     }
     if (s('status') == 'pending') {
-      return role == AppRole.retailer ? '대기' : '사입 요청';
+      return role == AppRole.retailer ? '사입 대기' : '사입 요청';
     }
-    return role == AppRole.retailer ? '진행 중' : '사입 중';
+    return '사입 중';
   }
 
   String get statusLabel {

@@ -10,6 +10,22 @@ import 'app_flow_test.dart' show drainClose, settle;
 import 'brand_surfaces_test.dart' show branded;
 import 'workspace_test.dart' show Fixture;
 
+Future<void> patchRequestRecord(
+  Fixture fixture,
+  String requestId,
+  Data Function(Data current) update,
+) async {
+  await fixture.store.write(fixture.uncle, 'patch-$requestId-${newId()}', (
+    state,
+  ) {
+    final current = Map<String, Object?>.from(
+      state.require('requests', requestId),
+    );
+    state.put('requests', requestId, update(current));
+    return requestId;
+  });
+}
+
 Future<String> createRetailerRequest(
   Fixture fixture, {
   required String product,
@@ -117,6 +133,148 @@ Future<void> chooseWait(Fixture fixture, String requestId) async {
 }
 
 void main() {
+  test('한쪽만 완료한 요청은 소매 진행 목록 최상단을 유지한다', () {
+    RequestRecord order(String id, Data values) => RequestRecord(id, {
+      'status': 'accepted',
+      'quantity': 5,
+      'createdAt': '2026-10-16T0${values['sort'] ?? 0}:00:00.000',
+      ...values,
+    });
+
+    final uncleConfirmed = order('uncle-confirmed', {
+      'purchaseCompletedAt': '2026-10-16T10:00:00.000',
+      'sort': 1,
+    });
+    final retailerConfirmed = order('retailer-confirmed', {
+      'receiptConfirmedAt': '2026-10-16T10:05:00.000',
+      'sort': 2,
+    });
+    final pending = order('pending', {'status': 'pending', 'sort': 3});
+    final normal = order('normal', {'sort': 4});
+
+    final rows = [normal, pending, retailerConfirmed, uncleConfirmed]
+      ..sort((a, b) => compareRetailerOrders(a, b));
+
+    expect(rows.take(2).map((row) => row.id).toSet(), {
+      'uncle-confirmed',
+      'retailer-confirmed',
+    });
+    expect(
+      retailerMatchesOrderFilter(
+        uncleConfirmed,
+        RetailerOrderFilter.inProgress,
+      ),
+      isTrue,
+    );
+    expect(
+      retailerMatchesOrderFilter(
+        retailerConfirmed,
+        RetailerOrderFilter.inProgress,
+      ),
+      isTrue,
+    );
+    expect(
+      retailerMatchesOrderFilter(uncleConfirmed, RetailerOrderFilter.received),
+      isFalse,
+    );
+  });
+
+  testWidgets('소매 목록은 부분 확인 힌트와 배지 색을 유지한다', (tester) async {
+    final fixture = Fixture();
+    late String normal;
+    late String uncleConfirmed;
+    late String retailerConfirmed;
+    await tester.runAsync(() async {
+      await fixture.start();
+      await createRetailerRequest(fixture, product: '대기 셔츠');
+      normal = await createRetailerRequest(fixture, product: '진행 바지');
+      uncleConfirmed = await createRetailerRequest(
+        fixture,
+        product: '삼촌 확인 코트',
+      );
+      retailerConfirmed = await createRetailerRequest(
+        fixture,
+        product: '소매 확인 니트',
+      );
+      await acceptRequest(fixture, normal);
+      await acceptRequest(fixture, uncleConfirmed);
+      await acceptRequest(fixture, retailerConfirmed);
+      await patchRequestRecord(
+        fixture,
+        uncleConfirmed,
+        (current) => {
+          ...current,
+          'purchaseCompletedAt': '2026-10-16T10:00:00.000',
+          'updatedAt': '2026-10-16T10:00:00.000',
+        },
+      );
+      await patchRequestRecord(
+        fixture,
+        retailerConfirmed,
+        (current) => {
+          ...current,
+          'receiptConfirmedAt': '2026-10-16T10:05:00.000',
+          'updatedAt': '2026-10-16T10:05:00.000',
+        },
+      );
+      await fixture.session.signIn(fixture.retailer);
+    });
+
+    final services = AppServices(
+      session: fixture.session,
+      workspace: fixture.workspace,
+      attachments: fixture.attachments,
+    );
+    await tester.pumpWidget(
+      AppScope(
+        services: services,
+        child: branded(
+          const PageFrame(
+            title: '홈',
+            back: false,
+            children: [RetailerOrdersSection()],
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+
+    final pendingBadge = tester.widget<TdsBadge>(
+      find
+          .ancestor(of: find.text('사입 대기'), matching: find.byType(TdsBadge))
+          .first,
+    );
+    final progressBadge = tester.widget<TdsBadge>(
+      find
+          .ancestor(of: find.text('사입 중'), matching: find.byType(TdsBadge))
+          .first,
+    );
+    expect(pendingBadge.color, TdsBadgeColor.yellow);
+    expect(progressBadge.color, TdsBadgeColor.green);
+    expect(find.text('수령 완료를 눌러 주세요'), findsOneWidget);
+    expect(find.text('사입삼촌의 사입 완료를 기다려요'), findsOneWidget);
+    expect(
+      tester
+          .getTopLeft(find.byKey(ValueKey('retailer-order-$uncleConfirmed')))
+          .dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(ValueKey('retailer-order-$normal'))).dy,
+      ),
+    );
+    expect(
+      tester
+          .getTopLeft(find.byKey(ValueKey('retailer-order-$retailerConfirmed')))
+          .dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(ValueKey('retailer-order-$normal'))).dy,
+      ),
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    services.dispose();
+    await drainClose(tester, fixture.store.close());
+  });
+
   test('수령 완료 후에도 입금을 신고하기 전까지 입금 전 단계에 남는다', () async {
     final fixture = Fixture();
     await fixture.start();
@@ -165,7 +323,14 @@ void main() {
         requests,
         RetailerOrderFilter.inProgress,
       ).map((request) => request.id).toSet(),
-      {sourcing, delivery, receipt, backorder},
+      {sourcing, receipt, backorder},
+    );
+    expect(
+      filterRetailerOrders(
+        requests,
+        RetailerOrderFilter.recheck,
+      ).map((request) => request.id),
+      [delivery],
     );
     expect(
       requests
@@ -231,11 +396,13 @@ void main() {
 
   testWidgets('사입 내역 페이지가 필터·검색·초안 허브 이동을 유지한다', (tester) async {
     final fixture = Fixture();
+    late String pending, delivery, receipt;
+    Finder card(String id) => find.byKey(ValueKey('retailer-order-$id'));
     await tester.runAsync(() async {
       await fixture.start();
-      final pending = await createRetailerRequest(fixture, product: '대기 셔츠');
-      final delivery = await createRetailerRequest(fixture, product: '전달 원피스');
-      final receipt = await createRetailerRequest(fixture, product: '수령 재킷');
+      pending = await createRetailerRequest(fixture, product: '대기 셔츠');
+      delivery = await createRetailerRequest(fixture, product: '전달 원피스');
+      receipt = await createRetailerRequest(fixture, product: '수령 재킷');
       await acceptRequest(fixture, delivery);
       await shareResult(fixture, delivery, acquired: 2, backorder: 1);
       await acceptRequest(fixture, receipt);
@@ -276,42 +443,59 @@ void main() {
     );
     await settle(tester);
 
-    expect(find.text('사입 내역'), findsOneWidget);
-    expect(find.textContaining('대기 셔츠'), findsOneWidget);
-    expect(find.text('전달 원피스 · 기본'), findsOneWidget);
-    expect(find.textContaining('수령 재킷'), findsOneWidget);
-
-    await tester.tap(
-      find.descendant(of: find.byType(TdsTab), matching: find.text('수령(입금 전)')),
-    );
-    await settle(tester);
+    expect(find.text('사입 내역'), findsNothing);
+    expect(card(pending), findsOneWidget);
+    expect(card(delivery), findsOneWidget);
+    expect(card(receipt), findsOneWidget);
     expect(find.textContaining('대기 셔츠'), findsNothing);
     expect(find.textContaining('전달 원피스'), findsNothing);
-    expect(find.textContaining('수령 재킷'), findsOneWidget);
-
-    await tester.tap(
-      find.descendant(of: find.byType(TdsTab), matching: find.text('진행 중')),
-    );
-    await settle(tester);
-    expect(find.textContaining('전달 원피스'), findsOneWidget);
     expect(find.textContaining('수령 재킷'), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is TdsChipItem && w.text == '전체 내역'),
+      findsOneWidget,
+    );
+    expect(find.text('전체 내역'), findsOneWidget);
+
+    await tester.ensureVisible(find.widgetWithText(TdsChipItem, '수령 완료'));
+    await tester.tap(find.widgetWithText(TdsChipItem, '수령 완료'));
+    await settle(tester);
+    expect(card(pending), findsNothing);
+    expect(card(delivery), findsNothing);
+    expect(card(receipt), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TdsChipItem, '재확인'));
+    await settle(tester);
+    expect(card(delivery), findsOneWidget);
+    expect(card(receipt), findsNothing);
+
+    await tester.tap(find.widgetWithText(TdsChipItem, '사입 중'));
+    await settle(tester);
+    expect(find.text('사입 중인 요청이 없어요'), findsOneWidget);
+    expect(card(delivery), findsNothing);
+    expect(card(receipt), findsNothing);
+    expect(card(pending), findsNothing);
+
+    await tester.tap(find.widgetWithText(TdsChipItem, '전체 내역'));
+    await settle(tester);
 
     final searchField = find.descendant(
       of: find.byType(TdsSearchField),
       matching: find.byType(EditableText),
     );
-    await tester.enterText(searchField, '전달 원피스');
+    await tester.enterText(searchField, 'A동 2층');
     await settle(tester);
-    expect(find.text('전달 원피스 · 기본'), findsOneWidget);
-    expect(find.textContaining('대기 셔츠'), findsNothing);
+    // 같은 도매처 위치로 요청한 내역은 상태와 관계없이 함께 조회한다.
+    expect(card(delivery), findsOneWidget);
+    expect(card(pending), findsOneWidget);
+    expect(card(receipt), findsOneWidget);
 
-    await tester.enterText(searchField, '없는 상품');
+    await tester.enterText(searchField, '없는 도매처');
     await settle(tester);
     expect(find.text('검색 결과가 없어요'), findsOneWidget);
 
     await tester.enterText(searchField, '');
     await settle(tester);
-    await tester.tap(find.text('임시저장 1건'));
+    await tester.tap(find.text('임시저장'));
     await settle(tester);
     expect(find.text('요청 작성'), findsOneWidget);
     expect(find.text('작성 중'), findsOneWidget);

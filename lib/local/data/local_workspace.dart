@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../domain/chat_content_policy.dart';
 import '../domain/models.dart';
 import '../domain/order_payment.dart';
@@ -424,11 +426,98 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
         q.s('proposalId').isEmpty &&
         q.backorder == 0 &&
         q.received == fulfilled &&
-        q.delivered == fulfilled) {
+        q.delivered == fulfilled &&
+        (fulfilled == 0 ||
+            !isWholesalerOnlyRequest(r) ||
+            (q.unclePurchaseComplete && q.retailerReceiptConfirmed))) {
       r['status'] = fulfilled == 0 ? 'cancelled' : 'completed';
     } else {
       r['status'] = 'accepted';
     }
+  }
+
+  static const Set<String> _completionComparableIgnoredKeys = {
+    'acceptedAt',
+    'purchaseCompletedAt',
+    'receiptConfirmedAt',
+    'receivedAt',
+    'updatedAt',
+    'version',
+  };
+
+  bool _completionComparableEquals(Object? left, Object? right) {
+    if (left is Map && right is Map) {
+      final leftMap = Map<String, Object?>.from(left.cast<Object?, Object?>());
+      final rightMap = Map<String, Object?>.from(right.cast<Object?, Object?>());
+      if (leftMap.length != rightMap.length) return false;
+      for (final entry in leftMap.entries) {
+        if (!rightMap.containsKey(entry.key) ||
+            !_completionComparableEquals(entry.value, rightMap[entry.key])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (left is List && right is List) {
+      if (left.length != right.length) return false;
+      for (var index = 0; index < left.length; index++) {
+        if (!_completionComparableEquals(left[index], right[index])) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (left is List<String> && right is List<String>) {
+      return listEquals(left, right);
+    }
+    return left == right;
+  }
+
+  Data _completionComparableRequest(Data request) {
+    final comparable = <String, Object?>{};
+    for (final entry in request.entries) {
+      if (_completionComparableIgnoredKeys.contains(entry.key)) continue;
+      comparable[entry.key] = entry.value;
+    }
+    return comparable;
+  }
+
+  void _preserveRequestTimestamp(Data before, Data after, String key) {
+    if (textOf(before, key).isNotEmpty && textOf(after, key).isEmpty) {
+      after[key] = before[key];
+    }
+  }
+
+  void _prepareCompletionConfirmation(
+    Data before,
+    Data after, {
+    bool preserveCompletionConfirmation = false,
+  }) {
+    _preserveRequestTimestamp(before, after, 'acceptedAt');
+    _preserveRequestTimestamp(before, after, 'receivedAt');
+    final hadConfirmation =
+        textOf(before, 'purchaseCompletedAt').isNotEmpty ||
+        textOf(before, 'receiptConfirmedAt').isNotEmpty ||
+        textOf(after, 'purchaseCompletedAt').isNotEmpty ||
+        textOf(after, 'receiptConfirmedAt').isNotEmpty;
+    if (!hadConfirmation) return;
+    if (preserveCompletionConfirmation) {
+      _preserveRequestTimestamp(before, after, 'purchaseCompletedAt');
+      _preserveRequestTimestamp(before, after, 'receiptConfirmedAt');
+      return;
+    }
+    final changed = !_completionComparableEquals(
+      _completionComparableRequest(before),
+      _completionComparableRequest(after),
+    );
+    if (changed) {
+      after
+        ..remove('purchaseCompletedAt')
+        ..remove('receiptConfirmedAt');
+      return;
+    }
+    _preserveRequestTimestamp(before, after, 'purchaseCompletedAt');
+    _preserveRequestTimestamp(before, after, 'receiptConfirmedAt');
   }
 
   void _putRequest(
@@ -440,7 +529,19 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
     String title, {
     String kind = 'request',
     String target = '',
+    bool preserveCompletionConfirmation = false,
   }) {
+    _prepareCompletionConfirmation(
+      before,
+      after,
+      preserveCompletionConfirmation: preserveCompletionConfirmation,
+    );
+    if (textOf(before, 'acceptedAt').isEmpty &&
+        textOf(before, 'status') == 'pending' &&
+        textOf(after, 'status') == 'accepted' &&
+        textOf(after, 'acceptedAt').isEmpty) {
+      after['acceptedAt'] = DateTime.now().toIso8601String();
+    }
     _finish(after);
     if (numberOf(after, 'received') > numberOf(before, 'received')) {
       after['receivedAt'] = DateTime.now().toIso8601String();

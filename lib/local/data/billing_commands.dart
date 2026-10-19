@@ -15,6 +15,12 @@ String applyBilling(
 ) {
   final normalized = command.startsWith('wf.') ? command.substring(3) : command;
   switch (normalized) {
+    case 'billing.completeOrderPurchase':
+      return _completeOrderPurchase(s, actor, args);
+    case 'billing.completeOrderReceipt':
+      return _completeOrderReceipt(s, actor, args);
+    case 'billing.issueOrderInvoice':
+      return _issueOrderInvoice(s, actor, args);
     case 'billing.recordFieldPayment':
       return _recordFieldPayment(s, actor, args);
     case 'billing.allocateSupplierPayment':
@@ -82,6 +88,18 @@ int _intArg(Data args, String key, {int min = 0, bool required = true}) {
 }
 
 int? _nullableIntArg(Data args, String key) => nullableNumberOf(args, key);
+
+int _orderFlowInteger(Object? value, String label) {
+  final raw = value is int || value is String ? value.toString() : '';
+  if (!RegExp(r'^[0-9]+$').hasMatch(raw) || raw.length > 10) {
+    throw AppFailure('$label 값을 0 이상의 정수로 입력해 주세요.');
+  }
+  final amount = int.parse(raw);
+  if (amount > 0x7fffffff) {
+    throw AppFailure('$label 금액 또는 버전이 허용 범위를 초과했어요.');
+  }
+  return amount;
+}
 
 String _dateOnlyArg(Data args, String key, {String fallback = ''}) {
   final value = _textArg(args, key, required: false).ifEmpty(() => fallback);
@@ -160,6 +178,620 @@ Data _requireAcceptedRequest(MutableWorkspace s, String requestId) {
     throw const AppFailure('실제로 수락되어 진행 중인 요청만 청구에 연결할 수 있어요.');
   }
   return request;
+}
+
+String _requestOtherParty(Data request, String actor) =>
+    textOf(request, 'retailerId') == actor
+    ? textOf(request, 'uncleId')
+    : textOf(request, 'retailerId');
+
+void _requestNotice(
+  MutableWorkspace s,
+  String owner,
+  String title,
+  String kind,
+  String target, {
+  String requestId = '',
+}) {
+  s.put('notices', newId(), {
+    'ownerId': owner,
+    'title': title,
+    'kind': kind,
+    'targetId': target,
+    'requestId': requestId,
+    'read': false,
+    'createdAt': _now(),
+  });
+}
+
+void _requestEvent(
+  MutableWorkspace s,
+  String requestId,
+  Data before,
+  Data after,
+  String actor,
+  String title, {
+  String kind = 'request',
+  String target = '',
+}) {
+  final now = _now();
+  final eventId = newId();
+  s.put('events', eventId, {
+    'requestId': requestId,
+    'actorId': actor,
+    'title': title,
+    'before': {...before},
+    'after': {...after},
+    'createdAt': now,
+  });
+  s.put('messages', eventId, {
+    'senderId': actor,
+    'recipientId': _requestOtherParty(after, actor),
+    'body': title,
+    'requestId': requestId,
+    'system': true,
+    'status': 'sent',
+    'createdAt': now,
+    'read': false,
+  });
+  _requestNotice(
+    s,
+    _requestOtherParty(after, actor),
+    title,
+    kind,
+    target.isEmpty ? requestId : target,
+    requestId: requestId,
+  );
+}
+
+void _finalizeRequest(Data request) {
+  final row = RequestRecord('', request);
+  if (row.received < 0 ||
+      row.received > row.delivered ||
+      row.delivered > row.acquired ||
+      row.acquiredCancelled < 0 ||
+      row.acquiredCancelled > row.cancelled ||
+      row.acquiredCancelled + row.delivered > row.acquired ||
+      row.n('held') < 0 ||
+      row.n('held') > row.acquired - row.acquiredCancelled - row.delivered ||
+      row.cancelled > row.quantity ||
+      row.quantity - row.cancelled < row.acquired - row.acquiredCancelled) {
+    throw const AppFailure('확보·전달·수령·취소 수량을 다시 확인해 주세요.');
+  }
+  if (row.s('status') == 'rejected' || row.s('status') == 'pending') return;
+  final fulfilled = row.quantity - row.cancelled;
+  if (row.n('openIssues') == 0 &&
+      row.s('proposalId').isEmpty &&
+      row.backorder == 0 &&
+      row.received == fulfilled &&
+      row.delivered == fulfilled &&
+      (fulfilled == 0 ||
+          !isWholesalerOnlyRequest(request) ||
+          (row.unclePurchaseComplete && row.retailerReceiptConfirmed))) {
+    request['status'] = fulfilled == 0 ? 'cancelled' : 'completed';
+  } else {
+    request['status'] = 'accepted';
+  }
+}
+
+const Set<String> _completionComparableIgnoredKeys = {
+  'acceptedAt',
+  'purchaseCompletedAt',
+  'receiptConfirmedAt',
+  'receivedAt',
+  'updatedAt',
+  'version',
+};
+
+bool _completionComparableEquals(Object? left, Object? right) {
+  if (left is Map && right is Map) {
+    final leftMap = Map<String, Object?>.from(left.cast<Object?, Object?>());
+    final rightMap = Map<String, Object?>.from(right.cast<Object?, Object?>());
+    if (leftMap.length != rightMap.length) return false;
+    for (final entry in leftMap.entries) {
+      if (!rightMap.containsKey(entry.key) ||
+          !_completionComparableEquals(entry.value, rightMap[entry.key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (left is List && right is List) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (!_completionComparableEquals(left[index], right[index])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (left is List<String> && right is List<String>) {
+    return listEquals(left, right);
+  }
+  return left == right;
+}
+
+Data _completionComparableRequest(Data request) {
+  final comparable = <String, Object?>{};
+  for (final entry in request.entries) {
+    if (_completionComparableIgnoredKeys.contains(entry.key)) continue;
+    comparable[entry.key] = entry.value;
+  }
+  return comparable;
+}
+
+void _preserveRequestTimestamp(Data before, Data after, String key) {
+  if (textOf(before, key).isNotEmpty && textOf(after, key).isEmpty) {
+    after[key] = before[key];
+  }
+}
+
+void _prepareCompletionConfirmation(
+  Data before,
+  Data after, {
+  bool preserveCompletionConfirmation = false,
+}) {
+  _preserveRequestTimestamp(before, after, 'acceptedAt');
+  _preserveRequestTimestamp(before, after, 'receivedAt');
+  final hadConfirmation =
+      textOf(before, 'purchaseCompletedAt').isNotEmpty ||
+      textOf(before, 'receiptConfirmedAt').isNotEmpty ||
+      textOf(after, 'purchaseCompletedAt').isNotEmpty ||
+      textOf(after, 'receiptConfirmedAt').isNotEmpty;
+  if (!hadConfirmation) return;
+  if (preserveCompletionConfirmation) {
+    _preserveRequestTimestamp(before, after, 'purchaseCompletedAt');
+    _preserveRequestTimestamp(before, after, 'receiptConfirmedAt');
+    return;
+  }
+  final changed = !_completionComparableEquals(
+    _completionComparableRequest(before),
+    _completionComparableRequest(after),
+  );
+  if (changed) {
+    after
+      ..remove('purchaseCompletedAt')
+      ..remove('receiptConfirmedAt');
+    return;
+  }
+  _preserveRequestTimestamp(before, after, 'purchaseCompletedAt');
+  _preserveRequestTimestamp(before, after, 'receiptConfirmedAt');
+}
+
+void _putRequestWithEvent(
+  MutableWorkspace s,
+  String requestId,
+  Data before,
+  Data after,
+  String actor,
+  String title, {
+  String kind = 'request',
+  String target = '',
+  bool preserveCompletionConfirmation = false,
+}) {
+  _prepareCompletionConfirmation(
+    before,
+    after,
+    preserveCompletionConfirmation: preserveCompletionConfirmation,
+  );
+  if (textOf(before, 'acceptedAt').isEmpty &&
+      textOf(before, 'status') == 'pending' &&
+      textOf(after, 'status') == 'accepted' &&
+      textOf(after, 'acceptedAt').isEmpty) {
+    after['acceptedAt'] = _now();
+  }
+  _finalizeRequest(after);
+  if (numberOf(after, 'received') > numberOf(before, 'received')) {
+    after['receivedAt'] = _now();
+  }
+  after['version'] = numberOf(before, 'version') + 1;
+  after['updatedAt'] = _now();
+  s.put('requests', requestId, after);
+  _requestEvent(
+    s,
+    requestId,
+    before,
+    after,
+    actor,
+    title,
+    kind: kind,
+    target: target,
+  );
+}
+
+String _relatedInvoiceIdForRequest(MutableWorkspace s, String requestId) {
+  final snapshot = WorkspaceSnapshot(s.tables);
+  for (final entry in _table(s, 'invoices').entries) {
+    if (invoiceRequestIds(
+      snapshot,
+      Record(entry.key, entry.value),
+    ).contains(requestId)) {
+      return entry.key;
+    }
+  }
+  return '';
+}
+
+List<FieldPaymentRecord> _paymentsForRequest(
+  MutableWorkspace s,
+  String requestId,
+) => _table(s, 'fieldPayments').entries
+    .where((entry) => textOf(entry.value, 'requestId') == requestId)
+    .map((entry) => FieldPaymentRecord(entry.key, entry.value))
+    .toList(growable: false);
+
+void _requireOrderCompletionBlockers(RequestRecord request) {
+  if (request.n('held') > 0) {
+    throw const AppFailure('보류 수량을 먼저 정리해 주세요.');
+  }
+  if (request.n('openIssues') > 0) {
+    throw const AppFailure('열린 문제를 먼저 해결해 주세요.');
+  }
+  if (request.needsReply) {
+    throw const AppFailure('미송 응답을 먼저 처리해 주세요.');
+  }
+  if (request.s('proposalId').isNotEmpty) {
+    throw const AppFailure('진행 중인 변경·취소 협의를 먼저 처리해 주세요.');
+  }
+}
+
+void _finalizeOrderCompletionRecords(
+  MutableWorkspace s,
+  String requestId,
+  Data requestData,
+) {
+  final request = RequestRecord(requestId, requestData);
+  final fulfilled = request.quantity - request.cancelled;
+  final receiptActorId = request.s('retailerId');
+  final deliveries = _table(s, 'deliveries').entries
+      .where((entry) => textOf(entry.value, 'requestId') == requestId)
+      .toList(growable: false);
+  for (final entry in deliveries) {
+    final delivery = entry.value;
+    if (flagOf(delivery, 'receiptRecorded')) continue;
+    final deliveryVersion = numberOf(delivery, 'version');
+    final quantity = numberOf(delivery, 'quantity');
+    s.put('receipts', newId(), {
+      'requestId': requestId,
+      'deliveryId': entry.key,
+      'actorId': receiptActorId,
+      'actual': quantity,
+      'confirmed': quantity,
+      'reason': '',
+      'deliveryVersion': deliveryVersion,
+      'kind': 'confirmation',
+      'createdAt': _now(),
+    });
+    s.put('deliveries', entry.key, {
+      ...delivery,
+      'received': quantity,
+      'actual': quantity,
+      'receiptRecorded': true,
+      'version': deliveryVersion + 1,
+    });
+  }
+
+  final delta = fulfilled - request.delivered;
+  if (delta < 0) {
+    throw const AppFailure('전달·수령 수량을 다시 확인해 주세요.');
+  }
+  if (delta == 0) return;
+  final deliveryId = newId();
+  s.put('deliveries', deliveryId, {
+    'requestId': requestId,
+    'quantity': delta,
+    'received': delta,
+    'actual': delta,
+    'receiptRecorded': true,
+    'product': requestData['product'],
+    'option': requestData['option'],
+    if (requestData.containsKey('requestType'))
+      'requestType': requestData['requestType'],
+    if (requestData.containsKey('wholesalers'))
+      'wholesalers': requestData['wholesalers'],
+    'wholesaler': requestData['wholesaler'],
+    'location': requestData['location'],
+    'address': requestData['address'],
+    'addressDetail': requestData['addressDetail'],
+    'retailerId': requestData['retailerId'],
+    'uncleId': requestData['uncleId'],
+    'createdAt': _now(),
+    'version': 1,
+  });
+  s.put('receipts', newId(), {
+    'requestId': requestId,
+    'deliveryId': deliveryId,
+    'actorId': receiptActorId,
+    'actual': delta,
+    'confirmed': delta,
+    'reason': '',
+    'deliveryVersion': 0,
+    'kind': 'confirmation',
+    'createdAt': _now(),
+  });
+}
+
+String _completeOrderPurchase(MutableWorkspace s, String actor, Data args) {
+  _requireRole(s, actor, AppRole.uncle);
+  final requestId = _textArg(args, 'requestId');
+  final requestVersion = _orderFlowInteger(args['version'], '주문 버전');
+  final before = {..._requireFrom(s, 'requests', requestId)};
+  final request = RequestRecord(requestId, before);
+  if (request.s('uncleId') != actor) {
+    throw const AppFailure('담당 삼촌만 사입 완료를 확인할 수 있어요.');
+  }
+  _checkVersion(before, requestVersion);
+  if (!isWholesalerOnlyRequest(before)) {
+    throw const AppFailure('도매처 주문만 사입 완료를 확인할 수 있어요.');
+  }
+  if (request.s('status') != 'accepted') {
+    throw const AppFailure('진행 중인 주문에서만 사입 완료를 확인할 수 있어요.');
+  }
+  _requireOrderCompletionBlockers(request);
+  final fulfilled = request.quantity - request.cancelled;
+  if (fulfilled <= 0) {
+    throw const AppFailure('사입 완료를 확인할 상품이 없는 주문이에요.');
+  }
+  if (request.delivered > fulfilled || request.received > request.delivered) {
+    throw const AppFailure('전달·수령 수량을 다시 확인해 주세요.');
+  }
+  if (request.unclePurchaseComplete) {
+    throw const AppFailure('이미 사입 완료를 확인한 주문이에요.');
+  }
+
+  final after = {...before, 'purchaseCompletedAt': _now()};
+  if (request.retailerReceiptConfirmed) {
+    _finalizeOrderCompletionRecords(s, requestId, before);
+    after.addAll({
+      'acquired': fulfilled + request.acquiredCancelled,
+      'resultShared': true,
+      'delivered': fulfilled,
+      'received': fulfilled,
+    });
+  }
+  _putRequestWithEvent(
+    s,
+    requestId,
+    before,
+    after,
+    actor,
+    '사입 완료를 확인했어요',
+    kind: 'delivery',
+    preserveCompletionConfirmation: request.retailerReceiptConfirmed,
+  );
+  return requestId;
+}
+
+String _completeOrderReceipt(MutableWorkspace s, String actor, Data args) {
+  _requireRole(s, actor, AppRole.retailer);
+  final requestId = _textArg(args, 'requestId');
+  final requestVersion = _orderFlowInteger(args['version'], '주문 버전');
+  final before = {..._requireFrom(s, 'requests', requestId)};
+  final request = RequestRecord(requestId, before);
+  if (request.s('retailerId') != actor) {
+    throw const AppFailure('본인 주문만 전체 수령 확인할 수 있어요.');
+  }
+  _checkVersion(before, requestVersion);
+  if (!isWholesalerOnlyRequest(before)) {
+    throw const AppFailure('도매처 주문만 전체 수령 확인을 지원해요.');
+  }
+  if (request.s('status') != 'accepted') {
+    throw const AppFailure('진행 중인 주문에서만 수령 완료를 확인할 수 있어요.');
+  }
+  _requireOrderCompletionBlockers(request);
+  final fulfilled = request.quantity - request.cancelled;
+  if (fulfilled <= 0) {
+    throw const AppFailure('수령할 상품이 없는 주문이에요.');
+  }
+  if (request.delivered > fulfilled || request.received > request.delivered) {
+    throw const AppFailure('전달·수령 수량을 다시 확인해 주세요.');
+  }
+  if (request.retailerReceiptConfirmed) {
+    throw const AppFailure('이미 수령 완료를 확인한 주문이에요.');
+  }
+
+  final after = {...before, 'receiptConfirmedAt': _now()};
+  if (request.unclePurchaseComplete) {
+    _finalizeOrderCompletionRecords(s, requestId, before);
+    after.addAll({
+      'acquired': fulfilled + request.acquiredCancelled,
+      'resultShared': true,
+      'delivered': fulfilled,
+      'received': fulfilled,
+    });
+  }
+  _putRequestWithEvent(
+    s,
+    requestId,
+    before,
+    after,
+    actor,
+    '수령 완료를 확인했어요',
+    kind: 'delivery',
+    preserveCompletionConfirmation: request.unclePurchaseComplete,
+  );
+  return requestId;
+}
+
+String _issueOrderInvoice(MutableWorkspace s, String actor, Data args) {
+  _requireRole(s, actor, AppRole.uncle);
+  final requestId = _textArg(args, 'requestId');
+  final requestVersion = _orderFlowInteger(args['version'], '주문 버전');
+  final request = RequestRecord(
+    requestId,
+    _requireAcceptedRequest(s, requestId),
+  );
+  if (request.s('uncleId') != actor) {
+    throw const AppFailure('담당 삼촌만 주문 청구서를 발행할 수 있어요.');
+  }
+  _checkVersion(request.data, requestVersion);
+  if (!isWholesalerOnlyRequest(request.data)) {
+    throw const AppFailure('도매처 주문만 주문 청구서를 발행할 수 있어요.');
+  }
+  if (!request.receiptComplete) {
+    throw const AppFailure('소매업자가 전체 수령 확인한 주문만 청구할 수 있어요.');
+  }
+  final linkedInvoiceId = _relatedInvoiceIdForRequest(s, requestId);
+  if (linkedInvoiceId.isNotEmpty) {
+    throw const AppFailure('이미 이 주문과 연결된 청구서가 있어요. 기존 청구서를 확인해 주세요.');
+  }
+
+  final deliveryFeeAmount = _orderFlowInteger(args['deliveryFeeAmount'], '배송비');
+  final goodsValue = args.containsKey('goods') ? args['goods'] : <Data>[];
+  final paymentIdsValue = args.containsKey('paymentIds')
+      ? args['paymentIds']
+      : <String>[];
+  final versionsValue = args.containsKey('paymentVersions')
+      ? args['paymentVersions']
+      : <String, int>{};
+  if (goodsValue is! List || goodsValue.any((row) => row is! Map)) {
+    throw const AppFailure('도매처별 상품값을 다시 확인해 주세요.');
+  }
+  if (paymentIdsValue is! List ||
+      paymentIdsValue.any((id) => id is! String || id.trim().isEmpty)) {
+    throw const AppFailure('기존 지급 목록을 다시 확인해 주세요.');
+  }
+  final goods = goodsValue.map((row) => Map<String, Object?>.from(row as Map));
+  final requestedPaymentIds = paymentIdsValue
+      .cast<String>()
+      .map((id) => id.trim())
+      .toList();
+  if (_uniqueStrings(requestedPaymentIds).length !=
+      requestedPaymentIds.length) {
+    throw const AppFailure('기존 지급 목록을 다시 확인해 주세요.');
+  }
+  if (versionsValue is! Map) {
+    throw const AppFailure('기존 지급 버전을 다시 확인해 주세요.');
+  }
+  final paymentVersions = <String, int>{
+    for (final entry in versionsValue.entries)
+      entry.key.toString(): _orderFlowInteger(entry.value, '지급 버전'),
+  };
+  final existingPayments = _paymentsForRequest(s, requestId);
+
+  if (existingPayments.isEmpty) {
+    if (requestedPaymentIds.isNotEmpty || paymentVersions.isNotEmpty) {
+      throw const AppFailure('기존 지급이 없으면 도매처별 금액(goods)으로 발행해 주세요.');
+    }
+    if (goods.isEmpty) {
+      throw const AppFailure('도매처별 청구 금액을 확인해 주세요.');
+    }
+    final wholesalerOrder = _uniqueStrings([
+      for (final row in requestWholesalers(request.data))
+        textOf(row, 'wholesaler'),
+    ]);
+    if (wholesalerOrder.isEmpty) {
+      throw const AppFailure('주문의 도매처 정보를 먼저 확인해 주세요.');
+    }
+    final mergedGoods = <String, int>{};
+    for (final row in goods) {
+      final wholesaler = textOf(row, 'wholesaler').trim();
+      final amount = _orderFlowInteger(row['amount'], '상품값');
+      if (wholesaler.isEmpty) {
+        throw const AppFailure('도매처별 금액을 다시 확인해 주세요.');
+      }
+      if (!wholesalerOrder.contains(wholesaler)) {
+        throw const AppFailure('주문에 없는 도매처가 포함되어 있어요.');
+      }
+      mergedGoods[wholesaler] = (mergedGoods[wholesaler] ?? 0) + amount;
+      if (mergedGoods[wholesaler]! > 0x7fffffff) {
+        throw const AppFailure('총 청구 금액을 확인해 주세요.');
+      }
+    }
+    if (mergedGoods.length != wholesalerOrder.length ||
+        !wholesalerOrder.every(mergedGoods.containsKey)) {
+      throw const AppFailure('주문에 포함된 모든 도매처 금액을 확인해 주세요.');
+    }
+    final totalAmount = mergedGoods.values.fold<int>(
+      0,
+      (sum, amount) => sum + amount,
+    );
+    if (totalAmount + deliveryFeeAmount <= 0 ||
+        totalAmount + deliveryFeeAmount > 0x7fffffff) {
+      throw const AppFailure('총 청구 금액을 확인해 주세요.');
+    }
+    final createdPaymentIds = <String>[];
+    for (final wholesaler in wholesalerOrder) {
+      final amount = mergedGoods[wholesaler] ?? 0;
+      createdPaymentIds.add(
+        _recordFieldPayment(s, actor, {
+          'requestId': requestId,
+          'payerId': actor,
+          'payeeId': actor,
+          'wholesaler': wholesaler,
+          'fundingSource': 'personal',
+          'settlementKind': 'advance',
+          'actualPaidAmount': amount,
+          'cashAllocatedAmount': amount,
+          'customerChargeAmount': amount,
+          'directPaidAmount': 0,
+          'supplierFeeAmount': 0,
+        }),
+      );
+    }
+    if (createdPaymentIds.isEmpty) {
+      throw const AppFailure('청구 금액 합계는 0원보다 커야 해요.');
+    }
+    final invoiceId = _createInvoiceDraft(s, actor, {
+      'paymentIds': createdPaymentIds,
+      'deliveryFeeAmount': deliveryFeeAmount,
+    });
+    _sendOneInvoice(s, actor, {'invoiceId': invoiceId});
+    return invoiceId;
+  }
+
+  if (goods.isNotEmpty) {
+    throw const AppFailure('기존 지급이 있는 주문은 기존 지급 전체를 그대로 선택해 주세요.');
+  }
+  final expectedPaymentIds = _uniqueStrings(
+    existingPayments.map((row) => row.id),
+  );
+  if (requestedPaymentIds.length != expectedPaymentIds.length ||
+      requestedPaymentIds.toSet().length != expectedPaymentIds.toSet().length ||
+      !requestedPaymentIds.toSet().containsAll(expectedPaymentIds)) {
+    throw const AppFailure('해당 주문의 미청구 지급 전체를 그대로 선택해 주세요.');
+  }
+  if (paymentVersions.length != expectedPaymentIds.length ||
+      !expectedPaymentIds.every(paymentVersions.containsKey)) {
+    throw const AppFailure('지급 최신 버전을 다시 확인해 주세요.');
+  }
+  final groupKey = invoiceGroupKeyOf(existingPayments.first.data);
+  var totalAmount = deliveryFeeAmount;
+  for (final payment in existingPayments) {
+    if (payment.retailerId != request.s('retailerId') ||
+        payment.payeeId != actor) {
+      throw const AppFailure('다른 거래처나 수취인의 지급은 주문 청구에 포함할 수 없어요.');
+    }
+    if (invoiceGroupKeyOf(payment.data) != groupKey) {
+      throw const AppFailure('범위가 섞인 지급은 기존 상세 청구 경로에서 처리해 주세요.');
+    }
+    _checkVersion(payment.data, paymentVersions[payment.id]);
+    if (payment.invoiceId.isNotEmpty) {
+      throw const AppFailure('이미 청구서에 연결된 지급이 있어요. 기존 청구서를 확인해 주세요.');
+    }
+    final allocations = _allocationsForPayment(s, payment.id);
+    if (allocations.any(
+      (allocation) =>
+          allocation.requestId != requestId ||
+          allocation.invoiceId.isNotEmpty ||
+          invoiceGroupKeyOf(allocation.data) != groupKey,
+    )) {
+      throw const AppFailure('다른 주문이나 다른 범위와 공유된 배분은 기존 상세 청구 경로에서 처리해 주세요.');
+    }
+    totalAmount += max(
+      0,
+      payment.customerChargeAmount - payment.directPaidAmount,
+    );
+  }
+  if (totalAmount <= 0 || totalAmount > 0x7fffffff) {
+    throw const AppFailure('총 청구 금액을 확인해 주세요.');
+  }
+  final invoiceId = _createInvoiceDraft(s, actor, {
+    'paymentIds': expectedPaymentIds,
+    'deliveryFeeAmount': deliveryFeeAmount,
+  });
+  _sendOneInvoice(s, actor, {'invoiceId': invoiceId});
+  return invoiceId;
 }
 
 List<String> _teamMemberIds(Data team) => stringsOf(team, 'memberIds');
@@ -1533,6 +2165,16 @@ void _sendOneInvoice(MutableWorkspace s, String actor, Data item) {
   _checkVersion(invoice.data, _nullableIntArg(item, 'version'));
   if (invoice.status != 'draft') {
     throw const AppFailure('아직 발행 전인 청구서만 선택해 주세요.');
+  }
+  final snapshot = WorkspaceSnapshot(s.tables);
+  for (final requestId in invoiceRequestIds(snapshot, invoice)) {
+    final requestData = _table(s, 'requests')[requestId];
+    if (requestData == null || !isWholesalerOnlyRequest(requestData)) continue;
+    final request = RequestRecord(requestId, requestData);
+    if (request.s('status') == 'accepted' &&
+        !(request.unclePurchaseComplete && request.retailerReceiptConfirmed)) {
+      throw const AppFailure('양쪽 완료 확인을 마친 위치형 주문만 청구서를 발행할 수 있어요.');
+    }
   }
   for (final paymentId in invoice.fieldPaymentIds) {
     final payment = FieldPaymentRecord(

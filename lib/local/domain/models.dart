@@ -204,6 +204,27 @@ class RequestRecord extends Record {
       s('proposalId').isEmpty &&
       remaining == 0 &&
       available == 0;
+  bool get unclePurchaseComplete =>
+      s('purchaseCompletedAt').isNotEmpty || receiptComplete;
+  bool get retailerReceiptConfirmed =>
+      s('receiptConfirmedAt').isNotEmpty || receiptComplete;
+  bool get awaitingCompletionConfirmation {
+    if (s('status') != 'accepted') return false;
+    return unclePurchaseComplete != retailerReceiptConfirmed;
+  }
+  String completionHintFor(AppRole role) {
+    if (!awaitingCompletionConfirmation) return '';
+    if (unclePurchaseComplete) {
+      return switch (role) {
+        AppRole.retailer => '수령 완료를 눌러 주세요',
+        AppRole.uncle => '소매업자의 수령 완료를 기다려요',
+      };
+    }
+    return switch (role) {
+      AppRole.retailer => '사입삼촌의 사입 완료를 기다려요',
+      AppRole.uncle => '사입 완료를 눌러 주세요',
+    };
+  }
   bool get paymentComplete => receiptComplete && b('paymentReported');
   String get paymentLabel => !paymentComplete
       ? '입금 전'

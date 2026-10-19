@@ -12,6 +12,9 @@ const billingCollections = [
 ];
 
 const billingCommands = [
+  'billing.completeOrderPurchase',
+  'billing.completeOrderReceipt',
+  'billing.issueOrderInvoice',
   'billing.recordFieldPayment',
   'billing.allocateSupplierPayment',
   'billing.createInvoiceDraft',
@@ -286,6 +289,27 @@ class ReimbursementRecord extends Record {
 }
 
 extension BillingWorkspaceView on WorkspaceRepository {
+  Future<String> completeOrderPurchase(
+    String requestId,
+    int version, {
+    String? operationId,
+  }) => workflow('wf.billing.completeOrderPurchase', {
+    'requestId': requestId,
+    'version': version,
+  }, operationId ?? newId());
+
+  Future<String> completeOrderReceipt(
+    String requestId,
+    int version, {
+    String? operationId,
+  }) => workflow('wf.billing.completeOrderReceipt', {
+    'requestId': requestId,
+    'version': version,
+  }, operationId ?? newId());
+
+  Future<String> issueOrderInvoice(Data args, {String? operationId}) =>
+      workflow('wf.billing.issueOrderInvoice', args, operationId ?? newId());
+
   List<FieldPaymentRecord> get fieldPayments => records(
     'fieldPayments',
   ).map((r) => FieldPaymentRecord(r.id, r.data)).toList(growable: false);

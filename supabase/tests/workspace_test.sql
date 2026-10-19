@@ -125,6 +125,68 @@ select is((select count(*) from public.saip_records where collection='receipts' 
 select lives_ok($$select public.saip_command('sendMessage','{"id":"message-a","peerId":"22222222-2222-4222-8222-222222222222","body":"확인","attachments":[],"requestId":"req-a"}','message-a')$$,'message linked to same request');
 select lives_ok($$select public.saip_command('sendMessage','{"id":"message-a","peerId":"22222222-2222-4222-8222-222222222222","body":"확인","attachments":[],"requestId":"req-a"}','message-a')$$,'message retry deduplicated');
 select throws_ok($$select public.saip_command('sendMessage','{"id":"message-a","peerId":"22222222-2222-4222-8222-222222222222","body":"다른 내용"}','message-a')$$,'P0001',null,'operation ID cannot change payload');
+
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('saveDraft','{"id":"req-w-change","values":{"uncleId":"22222222-2222-4222-8222-222222222222","requestType":"wholesaler","wholesalers":[{"wholesaler":"기존 도매처","location":"A동 1층","paymentMode":"advance","favoriteId":"fav-old"}]}}','draft-w-change')$$,'create wholesaler change draft');
+select lives_ok($$select public.saip_command('sendDraft','{"id":"req-w-change"}','send-w-change')$$,'send wholesaler change request');
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok($$select public.saip_command('act','{"id":"req-w-change","action":"accept","version":0}','accept-w-change')$$,'accept wholesaler change request');
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('propose','{"id":"req-w-change","kind":"change","version":1,"values":{"requestType":"wholesaler","wholesalers":[{"wholesaler":"동평화","location":"B동 1층","paymentMode":"direct","favoriteId":"fav-new-1"},{"wholesaler":"남평화","location":"C동 2층","paymentMode":"review"}],"note":"정문 앞 전달","reason":"픽업 동선 변경"}}','propose-w-change')$$,'propose wholesaler change');
+insert into test_values select 'proposal-w-change',key from jsonb_each(public.saip_snapshot()->'proposals') where value->>'requestId'='req-w-change';
+select is(public.saip_snapshot()->'proposals'->(select v from test_values where k='proposal-w-change')->'wholesalerNames',
+  '["동평화 · B동 1층", "남평화 · C동 2층"]'::jsonb,
+  'change proposal stores wholesaler labels');
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok(format('select public.saip_command(%L,%L,%L)','respondProposal',jsonb_build_object('id',(select v from test_values where k='proposal-w-change'),'approve',true,'version',0)::text,'approve-w-change'),'approve wholesaler change');
+select is(public.saip_snapshot()->'requests'->'req-w-change'->>'wholesaler','동평화','changed wholesaler head row stored');
+select is(public.saip_snapshot()->'requests'->'req-w-change'->'wholesalers'->0->>'favoriteId','fav-new-1','active wholesaler rows keep favoriteId in raw payload');
+
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('saveDraft','{"id":"req-w-partial","values":{"uncleId":"22222222-2222-4222-8222-222222222222","requestType":"wholesaler","wholesalers":[{"wholesaler":"남평화","location":"1층","paymentMode":"advance","favoriteId":"fav-a"},{"wholesaler":"동평화","location":"2층","paymentMode":"direct","favoriteId":"fav-b"}]}}','draft-w-partial')$$,'create wholesaler partial cancel draft');
+select lives_ok($$select public.saip_command('sendDraft','{"id":"req-w-partial"}','send-w-partial')$$,'send wholesaler partial cancel request');
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok($$select public.saip_command('act','{"id":"req-w-partial","action":"accept","version":0}','accept-w-partial')$$,'accept wholesaler partial cancel request');
+select lives_ok($$select public.saip_command('act','{"id":"req-w-partial","action":"result","version":1,"values":{"acquired":1,"backorder":0,"reason":"부분 확보"}}','result-w-partial')$$,'share wholesaler partial result');
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('propose','{"id":"req-w-partial","kind":"cancel","version":2,"values":{"wholesalerIndexes":[1],"reason":"한 곳만 취소"}}','propose-w-partial')$$,'propose wholesaler partial cancel');
+insert into test_values select 'proposal-w-partial',key from jsonb_each(public.saip_snapshot()->'proposals') where value->>'requestId'='req-w-partial';
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok(format('select public.saip_command(%L,%L,%L)','respondProposal',jsonb_build_object('id',(select v from test_values where k='proposal-w-partial'),'approve',true,'version',0)::text,'approve-w-partial'),'approve wholesaler partial cancel');
+select is(jsonb_array_length(public.saip_snapshot()->'requests'->'req-w-partial'->'wholesalers'),1,'partial cancel keeps one active wholesaler');
+select is(public.saip_snapshot()->'requests'->'req-w-partial'->'wholesalers'->0->>'wholesaler','남평화','partial cancel keeps the unselected wholesaler');
+select is(public.saip_snapshot()->'requests'->'req-w-partial'->'wholesalers'->0->>'favoriteId','fav-a','partial cancel keeps surviving wholesaler metadata');
+select is(public.saip_snapshot()->'requests'->'req-w-partial'->>'cancelled','0','partial wholesaler cancel does not touch aggregate cancelled count');
+select is(public.saip_snapshot()->'requests'->'req-w-partial'->'cancelledWholesalers'->0->>'favoriteId','fav-b','partial cancel stores cancelled wholesaler snapshot');
+
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('saveDraft','{"id":"req-w-full","values":{"uncleId":"22222222-2222-4222-8222-222222222222","requestType":"wholesaler","wholesalers":[{"wholesaler":"남평화","location":"1층","paymentMode":"review"},{"wholesaler":"동평화","location":"2층","paymentMode":"advance"}]}}','draft-w-full')$$,'create wholesaler full cancel draft');
+select lives_ok($$select public.saip_command('sendDraft','{"id":"req-w-full"}','send-w-full')$$,'send wholesaler full cancel request');
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok($$select public.saip_command('act','{"id":"req-w-full","action":"accept","version":0}','accept-w-full')$$,'accept wholesaler full cancel request');
+select lives_ok($$select public.saip_command('act','{"id":"req-w-full","action":"result","version":1,"values":{"acquired":1,"backorder":0,"reason":"전체 확보"}}','result-w-full')$$,'share wholesaler full result');
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('propose','{"id":"req-w-full","kind":"cancel","version":2,"values":{"wholesalerIndexes":[0,1],"reason":"전체 취소"}}','propose-w-full')$$,'propose wholesaler full cancel');
+insert into test_values select 'proposal-w-full',key from jsonb_each(public.saip_snapshot()->'proposals') where value->>'requestId'='req-w-full';
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok(format('select public.saip_command(%L,%L,%L)','respondProposal',jsonb_build_object('id',(select v from test_values where k='proposal-w-full'),'approve',true,'version',0)::text,'approve-w-full'),'approve wholesaler full cancel');
+select is(public.saip_snapshot()->'requests'->'req-w-full'->>'cancelled','1','full wholesaler cancel converts to aggregate cancellation');
+select is(public.saip_snapshot()->'requests'->'req-w-full'->>'acquiredCancelled','1','full wholesaler cancel cancels acquired aggregate once');
+select is(public.saip_snapshot()->'requests'->'req-w-full'->>'status','cancelled','full wholesaler cancel finishes request');
+
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('saveDraft','{"id":"req-w-recheck","values":{"uncleId":"22222222-2222-4222-8222-222222222222","requestType":"wholesaler","wholesalers":[{"wholesaler":"남평화","location":"1층","paymentMode":"review"}]}}','draft-w-recheck')$$,'create wholesaler revalidation draft');
+select lives_ok($$select public.saip_command('sendDraft','{"id":"req-w-recheck"}','send-w-recheck')$$,'send wholesaler revalidation request');
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok($$select public.saip_command('act','{"id":"req-w-recheck","action":"accept","version":0}','accept-w-recheck')$$,'accept wholesaler revalidation request');
+select lives_ok($$select public.saip_command('act','{"id":"req-w-recheck","action":"result","version":1,"values":{"acquired":1,"backorder":0,"reason":"전달 준비"}}','result-w-recheck')$$,'share wholesaler revalidation result');
+select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
+select lives_ok($$select public.saip_command('propose','{"id":"req-w-recheck","kind":"cancel","version":2,"values":{"wholesalerIndexes":[0],"reason":"승인 전 전달 시작"}}','propose-w-recheck')$$,'propose wholesaler cancel before delivery');
+insert into test_values select 'proposal-w-recheck',key from jsonb_each(public.saip_snapshot()->'proposals') where value->>'requestId'='req-w-recheck';
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+select lives_ok(format('select public.saip_command(%L,%L,%L)','deliver',jsonb_build_object('quantities',jsonb_build_object('req-w-recheck',1),'versions',jsonb_build_object('req-w-recheck',(public.saip_snapshot()->'requests'->'req-w-recheck'->>'version')::integer))::text,'deliver-w-recheck'),'start delivery while proposal is pending');
+select throws_ok(format('select public.saip_command(%L,%L,%L)','respondProposal',jsonb_build_object('id',(select v from test_values where k='proposal-w-recheck'),'approve',true,'version',0)::text,'approve-w-recheck'),'P0001',null,'delivery-started wholesaler cancel is revalidated on approval');
+
 select set_config('request.jwt.claim.sub','33333333-3333-4333-8333-333333333333',true);
 select lives_ok($$select public.saip_command('bootstrap','{}','stranger')$$,'stranger bootstrap');
 select is((select count(*) from public.saip_records where collection='requests'),0::bigint,'RLS hides unrelated requests');

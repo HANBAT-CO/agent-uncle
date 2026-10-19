@@ -4,13 +4,267 @@ import 'dart:convert';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/billing_models.dart';
 import '../domain/models.dart';
 import '../domain/order_payment.dart';
+import 'bank_account.dart';
 import 'common.dart';
+import 'order_history.dart';
 
-const _allInvoiceStatuses = ['all', ...invoiceStatuses];
+enum BillingHistoryTab {
+  retailerPendingTransfer,
+  retailerTransferCompleted,
+  unclePendingInvoice,
+  uncleIssued,
+  unclePaidIn,
+}
+
+const billingDraftGroupTitle = '청구 초안';
+const _billingPendingRequestGroupTitle = '발행 가능한 주문';
+
+extension BillingHistoryTabLabel on BillingHistoryTab {
+  String get label => switch (this) {
+    BillingHistoryTab.retailerPendingTransfer => '송금 전 청구서',
+    BillingHistoryTab.retailerTransferCompleted => '송금 완료',
+    BillingHistoryTab.unclePendingInvoice => '청구 전',
+    BillingHistoryTab.uncleIssued => '청구 전송',
+    BillingHistoryTab.unclePaidIn => '입금 완료',
+  };
+}
+
+enum BillingHistoryEntryKind { invoice, request }
+
+class BillingHistoryEntry {
+  const BillingHistoryEntry.invoice(this.invoice)
+    : kind = BillingHistoryEntryKind.invoice,
+      request = null;
+
+  const BillingHistoryEntry.request(this.request)
+    : kind = BillingHistoryEntryKind.request,
+      invoice = null;
+
+  final BillingHistoryEntryKind kind;
+  final InvoiceRecord? invoice;
+  final RequestRecord? request;
+
+  String get id => invoice?.id ?? request!.id;
+}
+
+class BillingHistoryGroup {
+  const BillingHistoryGroup({this.title, required this.entries});
+
+  final String? title;
+  final List<BillingHistoryEntry> entries;
+}
+
+class BillingHistoryFilters extends StatelessWidget {
+  const BillingHistoryFilters({
+    required this.items,
+    required this.selectedIndex,
+    required this.onChanged,
+    this.semanticLabel = '청구 내역 필터',
+    super.key,
+  });
+
+  final List<({String label, int count})> items;
+  final int selectedIndex;
+  final ValueChanged<int> onChanged;
+  final String semanticLabel;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: semanticLabel,
+    explicitChildNodes: true,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+      child: OutlinedChipTheme(
+        child: TdsChip(
+          shape: TdsChipShape.square,
+          margin: TdsChipMargin.none,
+          wrap: true,
+          children: [
+            for (var index = 0; index < items.length; index++)
+              TdsChipItem(
+                text: items[index].label,
+                selected: index == selectedIndex,
+                right: Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 12),
+                  child: Builder(
+                    builder: (context) => TdsText(
+                      '${items[index].count}',
+                      typography: TdsTypography.t7,
+                      color: controlForeground(context),
+                    ),
+                  ),
+                ),
+                onPressed: () => onChanged(index),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+List<BillingHistoryTab> billingHistoryTabsForRole(AppRole role) =>
+    switch (role) {
+      AppRole.retailer => const [
+        BillingHistoryTab.retailerPendingTransfer,
+        BillingHistoryTab.retailerTransferCompleted,
+      ],
+      AppRole.uncle => const [
+        BillingHistoryTab.unclePendingInvoice,
+        BillingHistoryTab.uncleIssued,
+        BillingHistoryTab.unclePaidIn,
+      ],
+    };
+
+BillingHistoryTab defaultBillingHistoryTabForRole(AppRole role) =>
+    billingHistoryTabsForRole(role).first;
+
+BillingHistoryTab billingHistoryTabFromInvoiceStatus(
+  AppRole role,
+  String? status,
+) {
+  if (role == AppRole.retailer) {
+    return switch (status) {
+      'collected' => BillingHistoryTab.retailerTransferCompleted,
+      _ => BillingHistoryTab.retailerPendingTransfer,
+    };
+  }
+  return switch (status) {
+    'draft' => BillingHistoryTab.unclePendingInvoice,
+    'collected' => BillingHistoryTab.unclePaidIn,
+    'sent' || 'partial' => BillingHistoryTab.uncleIssued,
+    _ => BillingHistoryTab.unclePendingInvoice,
+  };
+}
+
+bool billingInvoiceTransferCompleted(InvoiceRecord invoice) =>
+    invoice.status != 'draft' &&
+    invoice.reportedReceiptAmount >= invoice.adjustedTotalAmount;
+
+bool billingInvoicePaymentConfirmed(InvoiceRecord invoice) =>
+    invoice.status != 'draft' &&
+    invoice.confirmedReceiptAmount >= invoice.adjustedTotalAmount;
+
+bool billingInvoiceNeedsTransfer(InvoiceRecord invoice) =>
+    invoice.status != 'draft' &&
+    invoice.adjustedTotalAmount > invoice.reportedReceiptAmount;
+
+List<BillingHistoryGroup> billingHistoryGroups(
+  AppServices app,
+  BillingHistoryTab tab,
+) {
+  final current = app.session.current;
+  final role = current?.role;
+  if (role == null || current == null) return const [];
+  if (!billingHistoryTabsForRole(role).contains(tab)) return const [];
+
+  List<InvoiceRecord> ownedInvoices() =>
+      app.workspace.invoices
+          .where((invoice) {
+            return switch (role) {
+              AppRole.retailer => invoice.retailerId == current.id,
+              AppRole.uncle => stringsOf(
+                invoice.data,
+                'managerIds',
+              ).contains(current.id),
+            };
+          })
+          .toList(growable: false)
+        ..sort(
+          (left, right) => right.s('updatedAt').compareTo(left.s('updatedAt')),
+        );
+
+  final invoices = ownedInvoices();
+  List<BillingHistoryEntry> invoiceEntries(Iterable<InvoiceRecord> rows) => [
+    for (final invoice in rows) BillingHistoryEntry.invoice(invoice),
+  ];
+
+  switch (tab) {
+    case BillingHistoryTab.retailerPendingTransfer:
+      return [
+        BillingHistoryGroup(
+          entries: invoiceEntries(invoices.where(billingInvoiceNeedsTransfer)),
+        ),
+      ];
+    case BillingHistoryTab.retailerTransferCompleted:
+      return [
+        BillingHistoryGroup(
+          entries: invoiceEntries(
+            invoices.where(billingInvoiceTransferCompleted),
+          ),
+        ),
+      ];
+    case BillingHistoryTab.unclePendingInvoice:
+      final drafts = invoices
+          .where((invoice) => invoice.status == 'draft')
+          .toList(growable: false);
+      final billedRequestIds = <String>{
+        for (final invoice in invoices)
+          ...invoiceRequestIds(app.workspace.snapshot, invoice),
+      };
+      final requests =
+          app.workspace
+              .records('requests')
+              .map((record) => RequestRecord(record.id, record.data))
+              .where(
+                (request) =>
+                    request.s('uncleId') == current.id &&
+                    request.receiptComplete &&
+                    !billedRequestIds.contains(request.id),
+              )
+              .toList(growable: false)
+            ..sort(
+              (left, right) =>
+                  right.s('updatedAt').compareTo(left.s('updatedAt')),
+            );
+      return [
+        if (drafts.isNotEmpty)
+          BillingHistoryGroup(
+            title: billingDraftGroupTitle,
+            entries: invoiceEntries(drafts),
+          ),
+        if (requests.isNotEmpty)
+          BillingHistoryGroup(
+            title: _billingPendingRequestGroupTitle,
+            entries: [
+              for (final request in requests)
+                BillingHistoryEntry.request(request),
+            ],
+          ),
+      ];
+    case BillingHistoryTab.uncleIssued:
+      return [
+        BillingHistoryGroup(
+          entries: invoiceEntries(
+            invoices.where(
+              (invoice) =>
+                  invoice.status != 'draft' &&
+                  !billingInvoicePaymentConfirmed(invoice),
+            ),
+          ),
+        ),
+      ];
+    case BillingHistoryTab.unclePaidIn:
+      return [
+        BillingHistoryGroup(
+          entries: invoiceEntries(
+            invoices.where(billingInvoicePaymentConfirmed),
+          ),
+        ),
+      ];
+  }
+}
+
+int billingHistoryCount(AppServices app, BillingHistoryTab tab) =>
+    billingHistoryGroups(
+      app,
+      tab,
+    ).fold<int>(0, (sum, group) => sum + group.entries.length);
 
 Widget _billingInputs({required bool ignoring, required Widget child}) =>
     ExcludeFocus(
@@ -115,11 +369,6 @@ int? _parseOptionalAmount(String text, String label) {
   return value;
 }
 
-DateTime? _dateFromText(String value) {
-  if (value.isEmpty) return null;
-  return DateTime.tryParse('${value}T00:00:00');
-}
-
 String _dueAtLabel(String value, {required bool overdue}) {
   if (value.isEmpty) return '미정';
   final parts = value.split('-');
@@ -136,9 +385,10 @@ Map<String, Object?> _entryIfPresent(String key, Object? value) =>
     value == null ? const {} : {key: value};
 
 class InvoiceListPage extends StatefulWidget {
-  const InvoiceListPage({this.initialStatus, super.key});
+  const InvoiceListPage({this.initialStatus, this.initialTab, super.key});
 
   final String? initialStatus;
+  final BillingHistoryTab? initialTab;
 
   @override
   State<InvoiceListPage> createState() => _InvoiceListPageState();
@@ -146,28 +396,34 @@ class InvoiceListPage extends StatefulWidget {
 
 class _InvoiceListPageState extends State<InvoiceListPage>
     with _BillingInputOwner<InvoiceListPage> {
-  late String statusFilter;
+  late BillingHistoryTab tabFilter;
   final _selectedDraftIds = <String>{};
   String _sendOperationId = newId();
   Data? _sendSubmitted;
   bool _selectionRestored = false;
+  bool _tabInitialized = false;
 
   String get _sendKey => 'billing-send-drafts';
 
   @override
   void initState() {
     super.initState();
-    statusFilter = _allInvoiceStatuses.contains(widget.initialStatus)
-        ? widget.initialStatus!
-        : 'all';
+    tabFilter = widget.initialTab ?? BillingHistoryTab.unclePendingInvoice;
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final app = AppScope.of(context);
+    final role = app.session.current?.role;
+    if (!_tabInitialized && role != null) {
+      _tabInitialized = true;
+      tabFilter =
+          widget.initialTab ??
+          billingHistoryTabFromInvoiceStatus(role, widget.initialStatus);
+    }
     if (_selectionRestored) return;
     _selectionRestored = true;
-    final app = AppScope.of(context);
     final saved = app.workspace.workflowInput(_sendKey);
     if (_sameInputAccount(app)) {
       _selectedDraftIds.addAll(stringsOf(saved, 'invoiceIds'));
@@ -241,9 +497,9 @@ class _InvoiceListPageState extends State<InvoiceListPage>
   @override
   void didUpdateWidget(covariant InvoiceListPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialStatus != widget.initialStatus &&
-        _allInvoiceStatuses.contains(widget.initialStatus)) {
-      statusFilter = widget.initialStatus!;
+    if (oldWidget.initialTab != widget.initialTab &&
+        widget.initialTab != null) {
+      tabFilter = widget.initialTab!;
     }
   }
 
@@ -257,87 +513,94 @@ class _InvoiceListPageState extends State<InvoiceListPage>
       );
     }
     final current = app.session.current;
-    final invoices =
-        app.workspace.invoices
-            .where((invoice) {
-              if (statusFilter == 'all') return true;
-              return invoice.status == statusFilter;
-            })
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    final draftInvoices = current?.role == AppRole.uncle
-        ? invoices.where((row) => row.status == 'draft').toList(growable: false)
+    final role = current?.role;
+    if (role == null) {
+      return const PageFrame(
+        title: '청구',
+        children: [EmptyState.titleOnly('현재 계정에서 화면을 다시 열어 주세요')],
+      );
+    }
+    final currentId = current!.id;
+    final tabs = billingHistoryTabsForRole(role);
+    if (!tabs.contains(tabFilter)) {
+      tabFilter = defaultBillingHistoryTabForRole(role);
+    }
+    final groups = billingHistoryGroups(app, tabFilter);
+    final draftInvoices =
+        role == AppRole.uncle &&
+            tabFilter == BillingHistoryTab.unclePendingInvoice
+        ? (app.workspace.invoices
+              .where(
+                (invoice) =>
+                    invoice.status == 'draft' &&
+                    stringsOf(invoice.data, 'managerIds').contains(currentId),
+              )
+              .toList(growable: false)
+            ..sort(
+              (left, right) =>
+                  right.s('updatedAt').compareTo(left.s('updatedAt')),
+            ))
         : const <InvoiceRecord>[];
+    final visibleGroups =
+        role == AppRole.uncle &&
+            tabFilter == BillingHistoryTab.unclePendingInvoice &&
+            draftInvoices.isNotEmpty
+        ? groups
+              .where((group) => group.title != billingDraftGroupTitle)
+              .toList(growable: false)
+        : groups;
+    final entryCount = groups.fold<int>(
+      0,
+      (sum, group) => sum + group.entries.length,
+    );
 
     return PageFrame(
-      title: '청구',
-      navigationSubtitle: current?.role == AppRole.retailer
-          ? '대납 청구와 회수 상태를 확인해요'
-          : '초안·회수·환급 상태를 한곳에서 관리해요',
-      header: Choices(
-        options: [
-          for (final value in _allInvoiceStatuses)
-            _invoiceStatusChoiceLabel(value),
+      title: '청구 내역',
+      header: BillingHistoryFilters(
+        items: [
+          for (final tab in tabs)
+            (label: tab.label, count: billingHistoryCount(app, tab)),
         ],
-        value: _invoiceStatusChoiceLabel(statusFilter),
-        onChanged: (label) =>
-            setState(() => statusFilter = _invoiceStatusChoiceValue(label)),
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+        selectedIndex: tabs.indexOf(tabFilter),
+        onChanged: (index) => setState(() => tabFilter = tabs[index]),
       ),
       children: [
         if (_inputSaveFailed)
           const Inset(child: Info('입력을 저장하지 못했어요. 다시 시도해 주세요.')),
         if ((draftInvoices.isNotEmpty || _sendSubmitted != null) &&
-            current?.role == AppRole.uncle) ...[
-          Section('청구 초안 일괄 검토'),
+            role == AppRole.uncle) ...[
+          const Section('청구 초안'),
           Inset(
             child: Info(
               _selectedDraftIds.isEmpty
-                  ? '발행할 초안을 먼저 선택하세요. 미배분 지급이나 review 지급이 섞여 있으면 발행이 막혀요.'
-                  : '선택 ${_selectedDraftIds.length}건을 최종 발행합니다. 발행 전까지 소매업자에게 보이지 않아요.',
+                  ? '청구서를 눌러 검토하거나, 선택해 함께 발행할 수 있어요.'
+                  : '${_selectedDraftIds.length}개 선택',
             ),
           ),
           for (final invoice in draftInvoices)
-            FigmaSurface(
-              children: [
-                Item(
-                  '${_selectedDraftIds.contains(invoice.id) ? '선택됨' : '선택'} · ${invoice.label.isEmpty ? '청구 초안' : invoice.label}',
-                  subtitle: _invoiceSubtitle(app, invoice),
-                  leading: const FigmaIcon('document'),
-                  trailing: StatusBadge(
-                    _selectedDraftIds.contains(invoice.id) ? '발행 선택' : '대기',
-                    attention: _selectedDraftIds.contains(invoice.id),
-                  ),
-                  onTap: _sendSubmitted != null
-                      ? null
-                      : () {
-                          setState(() {
-                            if (!_selectedDraftIds.add(invoice.id)) {
-                              _selectedDraftIds.remove(invoice.id);
-                            }
-                          });
-                          _saveInBackground(_saveDraftSelection(app));
-                        },
-                ),
-                Inset(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      QuantityRow(
-                        '청구 예정',
-                        billingMoney(invoice.adjustedTotalAmount),
-                      ),
-                      QuantityRow(
-                        '남은 확인',
-                        billingMoney(invoice.remainingDueAmount),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+            BillingInvoiceCard(
+              invoice: invoice,
+              compact: true,
+              selectionControl: TdsCheckbox(
+                checked: _selectedDraftIds.contains(invoice.id),
+                disabled: _sendSubmitted != null,
+                semanticLabel:
+                    '${_invoiceRetailerName(app, invoice.retailerId)} 청구 초안 선택',
+                onChanged: (selected) {
+                  setState(() {
+                    if (selected) {
+                      _selectedDraftIds.add(invoice.id);
+                    } else {
+                      _selectedDraftIds.remove(invoice.id);
+                    }
+                  });
+                  _saveInBackground(_saveDraftSelection(app));
+                },
+              ),
+              onTap: () => openPage<void>(
+                context,
+                InvoiceDetailPage(invoiceId: invoice.id),
+              ),
             ),
           ActionButton(
             _sendSubmitted != null ? '청구 발행 다시 확인' : '선택한 초안 최종 발행',
@@ -349,37 +612,89 @@ class _InvoiceListPageState extends State<InvoiceListPage>
             },
           ),
         ],
-        if (invoices.isEmpty)
+        if (entryCount == 0)
           EmptyState(
-            statusFilter == 'all' ? '청구서가 아직 없어요' : '이 상태의 청구서가 없어요',
-            current?.role == AppRole.retailer
+            switch (tabFilter) {
+              BillingHistoryTab.retailerPendingTransfer => '송금 전 청구서가 없어요',
+              BillingHistoryTab.retailerTransferCompleted => '송금 완료한 청구서가 없어요',
+              BillingHistoryTab.unclePendingInvoice => '청구 전 내역이 없어요',
+              BillingHistoryTab.uncleIssued => '청구 전송 내역이 없어요',
+              BillingHistoryTab.unclePaidIn => '입금 완료 내역이 없어요',
+            },
+            role == AppRole.retailer
                 ? '삼촌이 청구서를 보내면 여기에서 회수·환급 상태를 확인할 수 있어요.'
                 : '현장 지급과 배분을 마치면 여기에서 청구 상태를 추적할 수 있어요.',
             icon: 'document',
           )
         else
-          for (final invoice in invoices)
-            _InvoiceListCard(
-              invoice: invoice,
-              onTap: () => openPage<void>(
-                context,
-                InvoiceDetailPage(invoiceId: invoice.id),
+          for (final group in visibleGroups) ...[
+            if (group.title case final title?)
+              Section(
+                title,
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+                typography: TdsTypography.t6,
               ),
-            ),
+            for (final entry in group.entries)
+              switch (entry.kind) {
+                BillingHistoryEntryKind.invoice => BillingInvoiceCard(
+                  invoice: entry.invoice!,
+                  compact: true,
+                  onTap: () => openPage<void>(
+                    context,
+                    InvoiceDetailPage(invoiceId: entry.invoice!.id),
+                  ),
+                ),
+                BillingHistoryEntryKind.request => BillingInvoiceRequestCard(
+                  request: entry.request!,
+                  compact: true,
+                  onTap: () => openPage<void>(
+                    context,
+                    OrderInvoicePage(requestId: entry.request!.id),
+                  ),
+                ),
+              },
+          ],
       ],
     );
   }
 }
 
-class _InvoiceListCard extends StatelessWidget {
-  const _InvoiceListCard({required this.invoice, required this.onTap});
+class BillingInvoiceCard extends StatelessWidget {
+  const BillingInvoiceCard({
+    required this.invoice,
+    required this.onTap,
+    this.compact = false,
+    this.selectionControl,
+    super.key,
+  });
 
   final InvoiceRecord invoice;
   final VoidCallback onTap;
+  final bool compact;
+  final Widget? selectionControl;
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    if (compact) {
+      final parties = _invoiceHistoryParties(app, invoice);
+      return _compactBillingRow(
+        wholesalers: parties.wholesalers,
+        uncle: parties.uncle,
+        retailer: app.session.current?.role == AppRole.uncle
+            ? _invoiceRetailerName(app, invoice.retailerId)
+            : null,
+        amount: billingMoney(invoice.adjustedTotalAmount),
+        date: _billingHistoryDate(
+          invoice.s('sentAt').isNotEmpty
+              ? invoice.s('sentAt')
+              : invoice.s('createdAt'),
+          invoice.status == 'draft' ? '작성' : '발행',
+        ),
+        selectionControl: selectionControl,
+        onTap: onTap,
+      );
+    }
     return FigmaSurface(
       children: [
         Item(
@@ -405,23 +720,766 @@ class _InvoiceListCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              QuantityRow(
-                '회수 확인',
-                billingMoney(invoice.confirmedReceiptAmount),
-              ),
-              QuantityRow('남은 금액', billingMoney(invoice.remainingDueAmount)),
-              if (invoice.pendingReceiptCount > 0)
+              if (invoice.status == 'draft') ...[
+                QuantityRow('청구 예정', billingMoney(invoice.adjustedTotalAmount)),
+                QuantityRow('남은 확인', billingMoney(invoice.remainingDueAmount)),
+              ] else ...[
                 QuantityRow(
-                  '확인 대기',
-                  '${invoice.pendingReceiptCount}건 · ${billingMoney(invoice.pendingReceiptAmount)}',
+                  '회수 확인',
+                  billingMoney(invoice.confirmedReceiptAmount),
                 ),
-              if (invoice.dueAt.isNotEmpty)
-                QuantityRow(
-                  '입금 기한',
-                  _dueAtLabel(invoice.dueAt, overdue: invoice.isOverdue),
-                ),
+                QuantityRow('남은 금액', billingMoney(invoice.remainingDueAmount)),
+                if (invoice.pendingReceiptCount > 0)
+                  QuantityRow(
+                    '확인 대기',
+                    '${invoice.pendingReceiptCount}건 · ${billingMoney(invoice.pendingReceiptAmount)}',
+                  ),
+                if (invoice.dueAt.isNotEmpty)
+                  QuantityRow(
+                    '입금 기한',
+                    _dueAtLabel(invoice.dueAt, overdue: invoice.isOverdue),
+                  ),
+              ],
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class BillingInvoiceRequestCard extends StatelessWidget {
+  const BillingInvoiceRequestCard({
+    required this.request,
+    required this.onTap,
+    this.compact = false,
+    super.key,
+  });
+
+  final RequestRecord request;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final retailer = app.workspace.profile(request.s('retailerId'));
+    final payments = app.workspace.fieldPayments
+        .where((row) => row.requestId == request.id)
+        .toList(growable: false);
+    final principal = payments.fold<int>(
+      0,
+      (sum, row) => sum + row.billableAmount,
+    );
+    final confirmedAt = request.s('receiptConfirmedAt').isNotEmpty
+        ? request.s('receiptConfirmedAt')
+        : request.s('receivedAt', request.s('updatedAt'));
+    final badgeLabel = payments.isEmpty ? '금액 입력' : '청구서 작성';
+    final wholesalers = orderHistoryWholesalers(request)
+        .map(orderHistoryWholesalerLabel)
+        .where((label) => label.isNotEmpty)
+        .toSet();
+    if (compact) {
+      final receivedAt = request.s('receiptConfirmedAt').isNotEmpty
+          ? request.s('receiptConfirmedAt')
+          : request.s('receivedAt');
+      return _compactBillingRow(
+        wholesalers: orderHistoryWholesalers(request)
+            .map((row) => textOf(row, 'wholesaler'))
+            .where((name) => name.isNotEmpty)
+            .toSet()
+            .join(', '),
+        uncle: app.workspace.profile(request.s('uncleId'))?.name ?? '담당 삼촌',
+        retailer: _invoiceRetailerName(app, request.s('retailerId')),
+        amount: principal > 0 ? billingMoney(principal) : '금액 입력 필요',
+        amountCaption: principal > 0 ? '기록 금액' : null,
+        date: _billingHistoryDate(
+          receivedAt.isNotEmpty ? receivedAt : request.s('createdAt'),
+          receivedAt.isNotEmpty ? '수령' : '요청',
+        ),
+        onTap: onTap,
+      );
+    }
+    return FigmaSurface(
+      children: [
+        Item(
+          wholesalers.isEmpty ? '도매처 미지정' : wholesalers.join('\n'),
+          subtitle: [
+            retailer?.displayName ?? '소매업자',
+            if (confirmedAt.isNotEmpty) '수령 확인 ${displayTime(confirmedAt)}',
+          ].join(' · '),
+          leading: const FigmaIcon('document'),
+          trailing: StatusBadge(badgeLabel, attention: payments.isEmpty),
+          onTap: onTap,
+        ),
+        Inset(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              QuantityRow(
+                '기록한 도매처 금액',
+                principal > 0 ? billingMoney(principal) : '금액 입력 필요',
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Widget _compactBillingRow({
+  required String wholesalers,
+  required String uncle,
+  required String amount,
+  required String date,
+  required VoidCallback onTap,
+  String? retailer,
+  String? amountCaption,
+  Widget? selectionControl,
+}) {
+  final title = retailer?.trim().isNotEmpty == true
+      ? retailer!
+      : (wholesalers.isEmpty ? '도매처 정보 없음' : wholesalers);
+  final subtitleLines = [
+    if (retailer?.trim().isNotEmpty == true && wholesalers.isNotEmpty)
+      wholesalers,
+    uncle,
+    date,
+  ].where((value) => value.trim().isNotEmpty).join('\n');
+  return FigmaSurface(
+    children: [
+      Item(
+        title,
+        subtitle: subtitleLines.isEmpty ? null : subtitleLines,
+        leading: selectionControl ?? const FigmaIcon('document'),
+        trailing: TdsListRowTexts(
+          type: amountCaption == null
+              ? TdsListRowTextType.row1TypeA
+              : TdsListRowTextType.row2TypeA,
+          top: Text(amount),
+          bottom: amountCaption == null ? null : Text(amountCaption),
+          topProps: const TdsListRowTextStyle(
+            typography: TdsTypography.t6,
+            fontWeight: TdsFontWeight.semibold,
+          ),
+          bottomProps: const TdsListRowTextStyle(typography: TdsTypography.t7),
+        ),
+        verticalPadding: TdsListRowVerticalPadding.small,
+        onTap: onTap,
+      ),
+    ],
+  );
+}
+
+String _billingHistoryDate(String value, String label) {
+  final date = DateTime.tryParse(value)?.toLocal();
+  if (date == null) return '$label 일시 정보 없음';
+  final hour = date.hour.toString().padLeft(2, '0');
+  final minute = date.minute.toString().padLeft(2, '0');
+  return '$label ${dateOnly(date)} $hour:$minute';
+}
+
+({String wholesalers, String uncle}) _invoiceHistoryParties(
+  AppServices app,
+  InvoiceRecord invoice,
+) {
+  final allocations = app.workspace.records('supplierPaymentAllocations');
+  final payments = {for (final row in app.workspace.fieldPayments) row.id: row};
+  final sources = <({String requestId, String uncleId, String wholesaler})>[
+    for (final row in allocations)
+      if (row.s('invoiceId') == invoice.id &&
+          row.s('retailerId') == invoice.retailerId)
+        (
+          requestId: row.s('requestId'),
+          uncleId: row.s('uncleId'),
+          wholesaler: payments[row.s('paymentId')]?.wholesaler ?? '',
+        ),
+    // 배분 없는 기존 청구서만 원 지급 기록에서 거래처를 찾는다.
+    for (final id in invoice.fieldPaymentIds)
+      if (payments[id] case final payment?)
+        if (payment.retailerId == invoice.retailerId &&
+            !allocations.any(
+              (row) =>
+                  row.s('invoiceId') == invoice.id && row.s('paymentId') == id,
+            ))
+          (
+            requestId: payment.requestId,
+            uncleId: payment.uncleId,
+            wholesaler: payment.wholesaler,
+          ),
+  ];
+  // 소매업자에게 비공개인 지급·배분 기록 대신 서버가 연결한 주문을 사용한다.
+  final sourcedRequestIds = sources.map((source) => source.requestId).toSet();
+  for (final id in invoice.list('requestIds')) {
+    if (sourcedRequestIds.contains(id)) continue;
+    final request = app.workspace.request(id);
+    if (request == null || request.s('retailerId') != invoice.retailerId) {
+      continue;
+    }
+    sources.add((requestId: id, uncleId: request.s('uncleId'), wholesaler: ''));
+  }
+  final wholesalers = <String>{};
+  final uncleIds = <String>{};
+  for (final source in sources) {
+    final request = app.workspace.request(source.requestId);
+    if (source.wholesaler.trim().isNotEmpty) {
+      wholesalers.add(source.wholesaler.trim());
+    } else if (request != null) {
+      wholesalers.addAll(
+        orderHistoryWholesalers(
+          request,
+        ).map((row) => textOf(row, 'wholesaler')),
+      );
+    }
+    uncleIds.add(
+      source.uncleId.isNotEmpty ? source.uncleId : request?.s('uncleId') ?? '',
+    );
+  }
+  if (uncleIds.every((id) => id.isEmpty)) {
+    uncleIds.addAll(stringsOf(invoice.data, 'managerIds'));
+  }
+  final names = <String>{
+    for (final id in uncleIds)
+      if (app.workspace.profile(id) case final profile?)
+        if (profile.role == AppRole.uncle) profile.name,
+  };
+  return (
+    wholesalers: wholesalers.where((name) => name.isNotEmpty).join(', '),
+    uncle: names.isEmpty ? '담당자 정보 없음' : names.join(', '),
+  );
+}
+
+Widget _orderInvoiceInformation(AppServices app, RequestRecord request) {
+  final retailer = app.workspace.profile(request.s('retailerId'));
+  final shopName = [
+    retailer?.s('businessName') ?? '',
+    request.s('receivingShop'),
+    retailer?.name ?? '',
+  ].map((value) => value.trim()).where((value) => value.isNotEmpty).firstOrNull;
+  final contact = [
+    retailer?.s('contact') ?? '',
+    retailer?.s('phone') ?? '',
+  ].where((value) => value.trim().isNotEmpty).join(' · ');
+  final address = [
+    request.s('address'),
+    request.s('addressDetail'),
+  ].map((value) => value.trim()).where((value) => value.isNotEmpty).join(' ');
+  final wholesalers = requestWholesalers(request.data);
+  // 수령 확인 시각을 우선한다. 양측 완료 시각이나 청구 후 수정 시각과 다르다.
+  var receivedAt =
+      DateTime.tryParse(request.s('receiptConfirmedAt')) ??
+      DateTime.tryParse(request.s('receivedAt'));
+  if (receivedAt == null && request.retailerReceiptConfirmed) {
+    final receipts =
+        app.workspace
+            .records('receipts')
+            .where((row) => row.s('requestId') == request.id)
+            .map((row) => DateTime.tryParse(row.s('createdAt')))
+            .whereType<DateTime>()
+            .toList()
+          ..sort();
+    receivedAt = receipts.lastOrNull;
+  }
+  final localReceivedAt = receivedAt?.toLocal();
+  final wholesalerRows = [
+    for (final row in wholesalers)
+      [
+        textOf(row, 'wholesaler').trim(),
+        textOf(row, 'location').trim(),
+      ].where((value) => value.isNotEmpty).join(' · '),
+  ].where((value) => value.isNotEmpty).toList(growable: false);
+  final primaryWholesaler = wholesalerRows.isEmpty
+      ? '도매처 정보 없음'
+      : wholesalerRows.length == 1
+      ? wholesalerRows.first
+      : '${wholesalerRows.first} 외 ${wholesalerRows.length - 1}곳';
+  final receivedLabel = localReceivedAt != null
+      ? '${localReceivedAt.year}년 ${displayTime(localReceivedAt.toIso8601String())}'
+      : request.retailerReceiptConfirmed
+      ? '수령 시각 정보 없음'
+      : '소매업자 수령 확인 대기';
+  return FigmaSurface(
+    key: ValueKey('invoice-order-info:${request.id}'),
+    children: [
+      Item(
+        shopName ?? '소매처 정보 없음',
+        leading: const FigmaIcon('store'),
+        subtitle: primaryWholesaler,
+      ),
+      if (wholesalerRows.length > 1)
+        for (var index = 0; index < wholesalerRows.length; index++)
+          QuantityRow('도매처 ${index + 1}', wholesalerRows[index], leftRatio: 32),
+      if (contact.isNotEmpty) QuantityRow('담당자', contact, leftRatio: 32),
+      if (request.s('receivingShop').isNotEmpty &&
+          request.s('receivingShop') != shopName)
+        QuantityRow('수령 상호', request.s('receivingShop'), leftRatio: 32),
+      if (address.isNotEmpty) QuantityRow('수령지', address, leftRatio: 32),
+      QuantityRow('수령 일시', receivedLabel, leftRatio: 32),
+    ],
+  );
+}
+
+String _invoiceRetailerName(AppServices app, String retailerId) {
+  final retailer = app.workspace.profile(retailerId);
+  return [retailer?.s('businessName') ?? '', retailer?.name ?? '']
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty)
+          .firstOrNull ??
+      '소매업자';
+}
+
+class _OrderInvoicePreviewPage extends StatelessWidget {
+  const _OrderInvoicePreviewPage({
+    required this.request,
+    required this.actorId,
+    required this.principal,
+    required this.deliveryFee,
+    required this.onIssue,
+  });
+
+  final RequestRecord request;
+  final String actorId;
+  final int principal, deliveryFee;
+  final Future<void> Function(BuildContext) onIssue;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    if (app.session.current?.id != actorId) {
+      return const PageFrame(
+        title: '청구 상세',
+        children: [Info('계정이 변경되었어요. 현재 계정에서 화면을 다시 열어 주세요.')],
+      );
+    }
+    return PageFrame(
+      title: '청구 상세',
+      bottom: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ActionButton(
+            '청구서 발행',
+            bottom: true,
+            onPressed: () async {
+              await onIssue(context);
+            },
+          ),
+          TdsTextButton(
+            size: TdsTextButtonSize.medium,
+            onPressed: () => Navigator.of(context).maybePop(),
+            child: const Text('이전'),
+          ),
+          const TdsSpacing(12),
+        ],
+      ),
+      children: [
+        _orderInvoiceInformation(app, request),
+        const Section('청구 요약'),
+        FigmaSurface(
+          children: [
+            QuantityRow('상품값', billingMoney(principal)),
+            QuantityRow('배송비', billingMoney(deliveryFee)),
+            QuantityRow('총 청구 금액', billingMoney(principal + deliveryFee)),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// 사입 완료 후 금액을 준비하고 양측 완료 확인 후 발행하는 경로.
+class OrderInvoicePage extends StatefulWidget {
+  const OrderInvoicePage({required this.requestId, super.key});
+
+  final String requestId;
+
+  @override
+  State<OrderInvoicePage> createState() => _OrderInvoicePageState();
+}
+
+class _OrderInvoicePageState extends State<OrderInvoicePage>
+    with _BillingInputOwner<OrderInvoicePage> {
+  final _goods = <String, TextEditingController>{};
+  final _deliveryFee = TextEditingController();
+  final _errors = <String, String>{};
+  bool _restored = false;
+  bool _finished = false;
+  String _operationId = newId();
+  Data? _submitted;
+  String? _invoiceId;
+
+  String get _inputKey => 'billing-order:${widget.requestId}';
+
+  Data _input() => {
+    'goods': {for (final row in _goods.entries) row.key: row.value.text},
+    'deliveryFeeAmount': _deliveryFee.text,
+    'operationId': _operationId,
+    if (_submitted != null) 'submitted': _submitted,
+  };
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final app = _inputApp!;
+    final request = app.workspace.request(widget.requestId);
+    if (_restored || request == null || !_sameInputAccount(app)) return;
+    _restored = true;
+    final saved = app.workspace.workflowInput(_inputKey);
+    final amounts = mapOf(saved, 'goods');
+    final wholesalers = <String>{
+      for (final row in requestWholesalers(request.data))
+        textOf(row, 'wholesaler').trim(),
+    };
+    if (wholesalers.isEmpty) wholesalers.add(request.s('wholesaler').trim());
+    for (final name in wholesalers) {
+      _goods[name] = TextEditingController(text: textOf(amounts, name))
+        ..addListener(_changed);
+    }
+    _deliveryFee.text = textOf(saved, 'deliveryFeeAmount', '0');
+    _deliveryFee.addListener(_changed);
+    _operationId = textOf(saved, 'operationId', _operationId);
+    _submitted = _restoreSubmitted(app.workspace, saved, _operationId);
+  }
+
+  void _changed() {
+    final app = _inputApp!;
+    if (_finished || !_sameInputAccount(app)) return;
+    setState(_errors.clear);
+    _saveInBackground(_saveOwnedInput(app, _inputKey, _input()));
+  }
+
+  @override
+  void dispose() {
+    for (final controller in _goods.values) {
+      controller.dispose();
+    }
+    _deliveryFee.dispose();
+    super.dispose();
+  }
+
+  int? _amount(String value) {
+    if (!RegExp(r'^\d+$').hasMatch(value.trim())) return null;
+    final amount = int.tryParse(value.trim());
+    return amount != null && amount <= 0x7fffffff ? amount : null;
+  }
+
+  void _addAmount(
+    String field,
+    TextEditingController controller,
+    int increment,
+  ) {
+    if (_submitted != null || _finished || !_sameInputAccount(_inputApp!)) {
+      return;
+    }
+    final current = controller.text.trim().isEmpty
+        ? 0
+        : _amount(controller.text);
+    if (current == null || current + increment > 0x7fffffff) {
+      setState(() {
+        _errors[field] = current == null
+            ? '금액을 0 이상의 정수로 입력해 주세요.'
+            : '금액은 ${billingMoney(0x7fffffff)}까지 입력할 수 있어요.';
+      });
+      return;
+    }
+    final text = (current + increment).toString();
+    controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  Widget _amountField({
+    required String field,
+    required String label,
+    required TextEditingController controller,
+    required List<int> increments,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Field(
+        label,
+        controller: controller,
+        numeric: true,
+        error: _errors[field],
+      ),
+      TdsChip(
+        kind: TdsChipKind.action,
+        size: TdsChipSize.small,
+        variant: TdsChipVariant.weak,
+        margin: TdsChipMargin.none,
+        wrap: true,
+        children: [
+          for (final increment in increments)
+            Semantics(
+              label: '$label ${billingMoney(increment)} 추가',
+              child: TdsChipItem(
+                key: ValueKey('invoice-add:$field:$increment'),
+                text: '+${billingMoney(increment).replaceFirst('원', '')}',
+                disabled: _submitted != null,
+                onPressed: () => _addAmount(field, controller, increment),
+              ),
+            ),
+        ],
+      ),
+      const TdsSpacing(12),
+    ],
+  );
+
+  Future<void> _review(
+    AppServices app,
+    RequestRecord request,
+    List<FieldPaymentRecord> payments,
+  ) async {
+    _requireInputAccount(app);
+    if (!request.receiptComplete) {
+      throw const AppFailure('양쪽의 완료 확인 후 청구서를 발행할 수 있어요.');
+    }
+    Data? prepared = _submitted;
+    var principal = 0;
+    if (prepared == null) {
+      _errors.clear();
+      final goods = <Data>[];
+      if (payments.isEmpty) {
+        for (final row in _goods.entries) {
+          final amount = _amount(row.value.text);
+          if (amount == null) {
+            _errors[row.key] = '상품값을 0 이상의 정수로 입력해 주세요.';
+          } else {
+            goods.add({'wholesaler': row.key, 'amount': amount});
+          }
+        }
+      }
+      final fee = _amount(_deliveryFee.text);
+      if (fee == null) _errors['deliveryFee'] = '배송비를 0 이상의 정수로 입력해 주세요.';
+      if (_errors.isNotEmpty) {
+        setState(() {});
+        throw const AppFailure('금액 입력란을 확인해 주세요.');
+      }
+      principal = payments.isEmpty
+          ? goods.fold<int>(0, (sum, row) => sum + numberOf(row, 'amount'))
+          : payments.fold<int>(0, (sum, row) => sum + row.billableAmount);
+      if (principal + fee! <= 0 || principal + fee > 0x7fffffff) {
+        throw const AppFailure('총 청구 금액을 확인해 주세요.');
+      }
+      prepared = {
+        'requestId': request.id,
+        'version': request.version,
+        'goods': goods,
+        'deliveryFeeAmount': fee,
+        'paymentIds': [for (final row in payments) row.id],
+        'paymentVersions': {for (final row in payments) row.id: row.version},
+      };
+    } else {
+      principal = _dataRows(prepared, 'goods').isNotEmpty
+          ? _dataRows(
+              prepared,
+              'goods',
+            ).fold<int>(0, (sum, row) => sum + numberOf(row, 'amount'))
+          : payments.fold<int>(0, (sum, row) => sum + row.billableAmount);
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    final payload = prepared;
+    await openPage<void>(
+      context,
+      _OrderInvoicePreviewPage(
+        request: request,
+        actorId: _inputActorId!,
+        principal: principal,
+        deliveryFee: numberOf(payload, 'deliveryFeeAmount'),
+        onIssue: (previewContext) =>
+            _issue(previewContext, app, request, payload, principal),
+      ),
+    );
+  }
+
+  Future<void> _issue(
+    BuildContext previewContext,
+    AppServices app,
+    RequestRecord request,
+    Data payload,
+    int principal,
+  ) async {
+    _requireInputAccount(app);
+    if (_submitted == null) {
+      final approved = await confirm(
+        previewContext,
+        '이대로 ${_invoiceRetailerName(app, request.s('retailerId'))}님에게 청구서를 보낼까요?',
+        '총 청구 금액은 ${billingMoney(principal + numberOf(payload, 'deliveryFeeAmount'))}이에요.',
+      );
+      if (!approved || !mounted || !previewContext.mounted) return;
+      _requireInputAccount(app);
+      _submitted = payload;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {});
+    await _saveOwnedInput(app, _inputKey, _input());
+    _requireInputAccount(app);
+    String result;
+    try {
+      result = await app.workspace.workflow(
+        'wf.billing.issueOrderInvoice',
+        _submitted!,
+        _operationId,
+      );
+    } catch (_) {
+      if (!_sameInputAccount(app)) rethrow;
+      final rejected = _hasRejectedWorkflow(app.workspace, _operationId);
+      if (rejected) await app.workspace.discardRejectedWorkflow(_operationId);
+      if (rejected || !_hasLiveWorkflow(app.workspace, _operationId)) {
+        _submitted = null;
+        _operationId = newId();
+        await _saveOwnedInput(app, _inputKey, _input());
+        if (mounted) setState(() {});
+      }
+      rethrow;
+    }
+    _finished = true;
+    await _saveOwnedInput(app, _inputKey, {});
+    if (mounted) setState(() => _invoiceId = result);
+    if (previewContext.mounted &&
+        ModalRoute.of(previewContext)?.isCurrent == true) {
+      Navigator.of(previewContext).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final request = app.workspace.request(widget.requestId);
+    if (request == null || !_sameInputAccount(app)) {
+      return const PageFrame(
+        title: '주문 청구',
+        children: [EmptyState.titleOnly('요청을 찾을 수 없어요')],
+      );
+    }
+    final invoices = app.workspace.invoices
+        .where(
+          (row) => invoiceRequestIds(
+            app.workspace.snapshot,
+            row,
+          ).contains(request.id),
+        )
+        .toList();
+    if (_invoiceId != null || invoices.length == 1) {
+      return InvoiceDetailPage(invoiceId: _invoiceId ?? invoices.single.id);
+    }
+    if (invoices.isNotEmpty) {
+      return PageFrame(
+        title: '주문 청구',
+        children: [
+          for (final invoice in invoices)
+            Item(
+              billingMoney(invoice.adjustedTotalAmount),
+              subtitle: invoice.statusLabel,
+              onTap: () =>
+                  openPage(context, InvoiceDetailPage(invoiceId: invoice.id)),
+            ),
+        ],
+      );
+    }
+    if (app.session.current?.id == request.s('retailerId') &&
+        request.retailerReceiptConfirmed) {
+      return PageFrame(
+        title: '청구서 대기',
+        children: [
+          _orderInvoiceInformation(app, request),
+          const Info('수령 확인이 완료됐어요. 사입삼촌의 청구서를 기다려 주세요.'),
+        ],
+      );
+    }
+    if (app.session.current?.id != request.s('uncleId') ||
+        !request.unclePurchaseComplete) {
+      return const PageFrame(
+        title: '주문 청구',
+        children: [Info('사입삼촌의 사입 완료와 소매업자의 수령 완료가 모두 확인되면 청구서를 발행할 수 있어요.')],
+      );
+    }
+    if (!isWholesalerOnlyRequest(request.data)) {
+      return FieldPaymentPage(requestId: request.id);
+    }
+    final payments = app.workspace.fieldPayments
+        .where((row) => row.requestId == request.id)
+        .toList();
+    final principal = payments.isEmpty
+        ? _goods.values.fold<int>(
+            0,
+            (sum, row) => sum + (_amount(row.text) ?? 0),
+          )
+        : payments.fold<int>(0, (sum, row) => sum + row.billableAmount);
+    final fee = _amount(_deliveryFee.text) ?? 0;
+    return PageFrame(
+      title: '청구서 작성',
+      bottom: ActionButton(
+        !request.receiptComplete
+            ? '소매업자 수령 확인 대기'
+            : _submitted == null
+            ? '청구서 확인'
+            : '청구서 발행 확인',
+        bottom: true,
+        enabled: request.receiptComplete,
+        onPressed: () => _review(app, request, payments),
+      ),
+      children: [
+        _orderInvoiceInformation(app, request),
+        if (!request.receiptComplete)
+          const Info('소매업자의 수령 완료를 기다려요. 금액을 미리 입력해 두면 수령 확인 후 발행할 수 있어요.'),
+        if (_submitted != null)
+          const Info('발행 결과를 확인 중이에요. 다시 누르면 같은 청구서의 발행 여부를 확인해요.'),
+        if (_inputSaveFailed)
+          const Info('입력을 저장하지 못했어요. 연결 상태를 확인해 주세요.', error: true),
+        const Section('상품값·배송비'),
+        FigmaSurface(
+          children: [
+            Inset(
+              child: _billingInputs(
+                ignoring: _submitted != null,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (payments.isEmpty)
+                      for (final row in _goods.entries)
+                        _amountField(
+                          field: row.key,
+                          label: row.key.isEmpty ? '상품값' : '${row.key} 상품값',
+                          controller: row.value,
+                          increments: const [1000, 5000, 10000, 100000],
+                        )
+                    else ...[
+                      const Info('이미 기록한 지급 금액을 청구서에 반영해요.'),
+                      for (final payment in payments)
+                        QuantityRow(
+                          payment.wholesaler.isEmpty
+                              ? '상품값'
+                              : payment.wholesaler,
+                          billingMoney(payment.billableAmount),
+                        ),
+                    ],
+                    _amountField(
+                      field: 'deliveryFee',
+                      label: '배송비',
+                      controller: _deliveryFee,
+                      increments: const [100, 500, 1000],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (payments.isNotEmpty)
+          Item(
+            '기존 지급 내역 확인',
+            onTap: () =>
+                openPage(context, FieldPaymentPage(requestId: request.id)),
+          ),
+        const Section('청구 금액'),
+        FigmaSurface(
+          children: [
+            QuantityRow('상품값', billingMoney(principal)),
+            QuantityRow('배송비', billingMoney(fee)),
+            QuantityRow('총 청구 금액', billingMoney(principal + fee)),
+          ],
         ),
       ],
     );
@@ -439,113 +1497,48 @@ class InvoiceDetailPage extends StatefulWidget {
 
 class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     with _BillingInputOwner<InvoiceDetailPage> {
-  final adjustmentAmount = TextEditingController();
-  final adjustmentReason = TextEditingController();
   final receiptAmount = TextEditingController();
   final receiptNote = TextEditingController();
-  final reimbursementAmount = TextEditingController();
-  final reimbursementNote = TextEditingController();
-  final supplierRefundAmount = TextEditingController();
-  final supplierRefundNote = TextEditingController();
-  final inquiryNote = TextEditingController();
-  final inquiryResolutionNote = TextEditingController();
-
-  String _adjustmentKind = invoiceAdjustmentKinds.first;
-  String _selectedReceiptTargetId = '';
-  String _selectedReimbursementId = '';
-  String _selectedSupplierRefundPaymentId = '';
-  String _selectedSupplierRefundRecipientId = '';
-  String _selectedOpenInquiryId = '';
-  DateTime? _selectedDueAt;
-  bool _dueAtEdited = false;
+  final _draftFee = TextEditingController();
   bool _formsRestored = false;
   bool _resettingForms = false;
-
-  String _adjustmentOperationId = newId();
-  Data? _adjustmentSubmitted;
+  bool _editingDraft = false;
+  int _draftVersion = 0;
   String _receiptOperationId = newId();
   Data? _receiptSubmitted;
-  String _reimbursementOperationId = newId();
-  Data? _reimbursementSubmitted;
-  String _supplierRefundOperationId = newId();
-  Data? _supplierRefundSubmitted;
-  String _inquiryOperationId = newId();
-  Data? _inquirySubmitted;
-  String _resolutionOperationId = newId();
-  Data? _resolutionSubmitted;
-  String _dueAtOperationId = newId();
-  Data? _dueAtSubmitted;
+  String _sendOperationId = newId();
+  Data? _sendSubmitted;
+  String _draftOperationId = newId();
+  Data? _draftSubmitted;
 
-  String get _adjustmentKey => 'billing-adjustment:${widget.invoiceId}';
   String get _receiptKey => 'billing-receipt:${widget.invoiceId}';
-  String get _reimbursementKey => 'billing-reimbursement:${widget.invoiceId}';
-  String get _supplierRefundKey =>
-      'billing-supplier-refund:${widget.invoiceId}';
-  String get _inquiryKey => 'billing-inquiry:${widget.invoiceId}';
-  String get _resolutionKey => 'billing-resolution:${widget.invoiceId}';
-  String get _dueAtKey => 'billing-due-at:${widget.invoiceId}';
+  String get _sendKey => 'billing-send:${widget.invoiceId}';
+  String get _draftKey => 'billing-draft-edit:${widget.invoiceId}';
 
-  Data _adjustmentInput() => {
-    'kind': _adjustmentKind,
-    'amount': adjustmentAmount.text,
-    'reason': adjustmentReason.text,
-    'operationId': _adjustmentOperationId,
-    if (_adjustmentSubmitted != null) 'submitted': _adjustmentSubmitted,
-  };
   Data _receiptInput() => {
     'amount': receiptAmount.text,
     'note': receiptNote.text,
-    'paidToId': _selectedReceiptTargetId,
+    'paidToId': platformPayeeId,
     'operationId': _receiptOperationId,
     if (_receiptSubmitted != null) 'submitted': _receiptSubmitted,
   };
-  Data _reimbursementInput() => {
-    'reimbursementId': _selectedReimbursementId,
-    'amount': reimbursementAmount.text,
-    'note': reimbursementNote.text,
-    'operationId': _reimbursementOperationId,
-    if (_reimbursementSubmitted != null) 'submitted': _reimbursementSubmitted,
+
+  Data _sendInput() => {
+    'operationId': _sendOperationId,
+    if (_sendSubmitted != null) 'submitted': _sendSubmitted,
   };
-  Data _supplierRefundInput() => {
-    'paymentId': _selectedSupplierRefundPaymentId,
-    'amount': supplierRefundAmount.text,
-    'note': supplierRefundNote.text,
-    'actualRecipientId': _selectedSupplierRefundRecipientId,
-    'operationId': _supplierRefundOperationId,
-    if (_supplierRefundSubmitted != null) 'submitted': _supplierRefundSubmitted,
-  };
-  Data _inquiryInput() => {
-    'note': inquiryNote.text,
-    'operationId': _inquiryOperationId,
-    if (_inquirySubmitted != null) 'submitted': _inquirySubmitted,
-  };
-  Data _resolutionInput() => {
-    'inquiryId': _selectedOpenInquiryId,
-    'note': inquiryResolutionNote.text,
-    'operationId': _resolutionOperationId,
-    if (_resolutionSubmitted != null) 'submitted': _resolutionSubmitted,
-  };
-  Data _dueAtInput() => {
-    if (_selectedDueAt != null) 'dueAt': dateOnly(_selectedDueAt!),
-    'edited': _dueAtEdited,
-    'operationId': _dueAtOperationId,
-    if (_dueAtSubmitted != null) 'submitted': _dueAtSubmitted,
+
+  Data _draftInput() => {
+    'deliveryFeeAmount': _draftFee.text,
+    'invoiceVersion': _draftVersion,
+    'operationId': _draftOperationId,
+    if (_draftSubmitted != null) 'submitted': _draftSubmitted,
   };
 
   void _persistForm(String key, Data Function() values) {
     final app = _inputApp!;
     if (_resettingForms || !_sameInputAccount(app)) return;
-    _saveInBackground(_saveForm(app, key, values()));
-  }
-
-  void _watchForm(
-    List<TextEditingController> controllers,
-    String key,
-    Data Function() values,
-  ) {
-    for (final controller in controllers) {
-      controller.addListener(() => _persistForm(key, values));
-    }
+    _saveInBackground(_saveOwnedInput(app, key, values()));
   }
 
   @override
@@ -555,146 +1548,48 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     final invoice = app.workspace.invoices
         .where((row) => row.id == widget.invoiceId)
         .firstOrNull;
-    if (invoice == null || !_sameInputAccount(app)) return;
-    if (!_dueAtEdited) {
-      _selectedDueAt = _dateFromText(invoice.dueAt);
-    }
-    if (_formsRestored) return;
+    if (_formsRestored || invoice == null || !_sameInputAccount(app)) return;
     _formsRestored = true;
-    {
-      final saved = app.workspace.workflowInput(_adjustmentKey);
-      adjustmentAmount.text = textOf(saved, 'amount');
-      adjustmentReason.text = textOf(saved, 'reason');
-      _adjustmentKind = textOf(saved, 'kind', _adjustmentKind);
-      _adjustmentOperationId = textOf(
-        saved,
-        'operationId',
-        _adjustmentOperationId,
-      );
-      _adjustmentSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _adjustmentOperationId,
-      );
-    }
-    {
-      final saved = app.workspace.workflowInput(_receiptKey);
-      receiptAmount.text = textOf(saved, 'amount');
-      receiptNote.text = textOf(saved, 'note');
-      _selectedReceiptTargetId = textOf(saved, 'paidToId');
-      _receiptOperationId = textOf(saved, 'operationId', _receiptOperationId);
-      _receiptSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _receiptOperationId,
-      );
-    }
-    {
-      final saved = app.workspace.workflowInput(_reimbursementKey);
-      reimbursementAmount.text = textOf(saved, 'amount');
-      reimbursementNote.text = textOf(saved, 'note');
-      _selectedReimbursementId = textOf(saved, 'reimbursementId');
-      _reimbursementOperationId = textOf(
-        saved,
-        'operationId',
-        _reimbursementOperationId,
-      );
-      _reimbursementSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _reimbursementOperationId,
-      );
-    }
-    {
-      final saved = app.workspace.workflowInput(_supplierRefundKey);
-      supplierRefundAmount.text = textOf(saved, 'amount');
-      supplierRefundNote.text = textOf(saved, 'note');
-      _selectedSupplierRefundPaymentId = textOf(saved, 'paymentId');
-      _selectedSupplierRefundRecipientId = textOf(saved, 'actualRecipientId');
-      _supplierRefundOperationId = textOf(
-        saved,
-        'operationId',
-        _supplierRefundOperationId,
-      );
-      _supplierRefundSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _supplierRefundOperationId,
-      );
-    }
-    {
-      final saved = app.workspace.workflowInput(_inquiryKey);
-      inquiryNote.text = textOf(saved, 'note');
-      _inquiryOperationId = textOf(saved, 'operationId', _inquiryOperationId);
-      _inquirySubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _inquiryOperationId,
-      );
-    }
-    _watchForm(
-      [adjustmentAmount, adjustmentReason],
-      _adjustmentKey,
-      _adjustmentInput,
+    final receipt = app.workspace.workflowInput(_receiptKey);
+    receiptAmount.text = textOf(receipt, 'amount');
+    receiptNote.text = textOf(receipt, 'note');
+    _receiptOperationId = textOf(receipt, 'operationId', _receiptOperationId);
+    _receiptSubmitted = _restoreSubmitted(
+      app.workspace,
+      receipt,
+      _receiptOperationId,
     );
-    _watchForm([receiptAmount, receiptNote], _receiptKey, _receiptInput);
-    _watchForm(
-      [reimbursementAmount, reimbursementNote],
-      _reimbursementKey,
-      _reimbursementInput,
-    );
-    _watchForm(
-      [supplierRefundAmount, supplierRefundNote],
-      _supplierRefundKey,
-      _supplierRefundInput,
-    );
-    _watchForm([inquiryNote], _inquiryKey, _inquiryInput);
-    {
-      final saved = app.workspace.workflowInput(_resolutionKey);
-      inquiryResolutionNote.text = textOf(saved, 'note');
-      _selectedOpenInquiryId = textOf(saved, 'inquiryId');
-      _resolutionOperationId = textOf(
-        saved,
-        'operationId',
-        _resolutionOperationId,
-      );
-      _resolutionSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _resolutionOperationId,
-      );
+    for (final controller in [receiptAmount, receiptNote]) {
+      controller.addListener(() => _persistForm(_receiptKey, _receiptInput));
     }
-    {
-      final saved = app.workspace.workflowInput(_dueAtKey);
-      _dueAtEdited = flagOf(saved, 'edited');
-      if (_dueAtEdited) _selectedDueAt = _dateFromText(textOf(saved, 'dueAt'));
-      _dueAtOperationId = textOf(saved, 'operationId', _dueAtOperationId);
-      _dueAtSubmitted = _restoreSubmitted(
-        app.workspace,
-        saved,
-        _dueAtOperationId,
-      );
-    }
-    _watchForm([inquiryResolutionNote], _resolutionKey, _resolutionInput);
+    final send = app.workspace.workflowInput(_sendKey);
+    _sendOperationId = textOf(send, 'operationId', _sendOperationId);
+    _sendSubmitted = _restoreSubmitted(app.workspace, send, _sendOperationId);
+    final draft = app.workspace.workflowInput(_draftKey);
+    _draftFee.text = textOf(
+      draft,
+      'deliveryFeeAmount',
+      '${invoice.deliveryFeeAmount}',
+    );
+    _draftVersion =
+        nullableNumberOf(draft, 'invoiceVersion') ?? invoice.version;
+    _draftOperationId = textOf(draft, 'operationId', _draftOperationId);
+    _draftSubmitted = _restoreSubmitted(
+      app.workspace,
+      draft,
+      _draftOperationId,
+    );
+    _editingDraft = invoice.status == 'draft' && draft.isNotEmpty;
+    _draftFee.addListener(() => _persistForm(_draftKey, _draftInput));
   }
 
   @override
   void dispose() {
-    adjustmentAmount.dispose();
-    adjustmentReason.dispose();
     receiptAmount.dispose();
     receiptNote.dispose();
-    reimbursementAmount.dispose();
-    reimbursementNote.dispose();
-    supplierRefundAmount.dispose();
-    supplierRefundNote.dispose();
-    inquiryNote.dispose();
-    inquiryResolutionNote.dispose();
+    _draftFee.dispose();
     super.dispose();
   }
-
-  Future<void> _saveForm(AppServices app, String key, Data values) =>
-      _saveOwnedInput(app, key, values);
 
   int _parseRequiredAmount(
     String text,
@@ -702,11 +1597,9 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     bool allowZero = false,
   }) {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) {
-      throw AppFailure('$label 값을 입력해 주세요.');
-    }
+    if (trimmed.isEmpty) throw AppFailure('$label 값을 입력해 주세요.');
     final value = int.tryParse(trimmed);
-    if (value == null || value < 0) {
+    if (value == null || value < 0 || value > 0x7fffffff) {
       throw AppFailure('$label 값을 다시 확인해 주세요.');
     }
     if (!allowZero && value == 0) {
@@ -722,24 +1615,22 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     required Data Function() draftBuilder,
     required Future<void> Function() invoke,
     required VoidCallback onSuccess,
-    required void Function() resetSubmitted,
+    required VoidCallback resetSubmitted,
   }) async {
     _requireInputAccount(app);
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {});
-    await _saveForm(app, key, draftBuilder());
+    await _saveOwnedInput(app, key, draftBuilder());
     _requireInputAccount(app);
     try {
       await invoke();
     } catch (_) {
       if (!_sameInputAccount(app)) rethrow;
       final rejected = _hasRejectedWorkflow(app.workspace, operationId);
-      if (rejected) {
-        await app.workspace.discardRejectedWorkflow(operationId);
-      }
+      if (rejected) await app.workspace.discardRejectedWorkflow(operationId);
       if (rejected || !_hasLiveWorkflow(app.workspace, operationId)) {
         resetSubmitted();
-        await _saveForm(app, key, draftBuilder());
+        await _saveOwnedInput(app, key, draftBuilder());
         if (mounted) setState(() {});
       }
       rethrow;
@@ -755,6 +1646,126 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     }
   }
 
+  Future<void> _send(AppServices app, InvoiceRecord invoice) async {
+    _requireInputAccount(app);
+    if (_sendSubmitted == null) {
+      final approved = await confirm(
+        context,
+        '이대로 ${_invoiceRetailerName(app, invoice.retailerId)}님에게 청구서를 보낼까요?',
+        '총 청구 금액은 ${billingMoney(invoice.adjustedTotalAmount)}이에요.',
+      );
+      if (!approved || !mounted) return;
+      _requireInputAccount(app);
+      _sendSubmitted = {'invoiceId': invoice.id, 'version': invoice.version};
+    }
+    await _submitWithPersistence(
+      app: app,
+      key: _sendKey,
+      operationId: _sendOperationId,
+      draftBuilder: _sendInput,
+      invoke: () => app.workspace.sendInvoice(
+        textOf(_sendSubmitted!, 'invoiceId'),
+        numberOf(_sendSubmitted!, 'version'),
+        operationId: _sendOperationId,
+      ),
+      resetSubmitted: () {
+        _sendSubmitted = null;
+        _sendOperationId = newId();
+      },
+      onSuccess: () {
+        _sendSubmitted = null;
+        _sendOperationId = newId();
+      },
+    );
+  }
+
+  Widget _draftEditor(
+    AppServices app,
+    InvoiceRecord invoice,
+    List<String> requestIds,
+  ) {
+    return PageFrame(
+      title: '청구서 수정',
+      bottom: ActionButton(
+        '청구서 확인',
+        bottom: true,
+        onPressed: () async {
+          _requireInputAccount(app);
+          _draftSubmitted ??= {
+            'invoiceId': invoice.id,
+            'invoiceVersion': _draftVersion,
+            'deliveryFeeAmount': _parseRequiredAmount(
+              _draftFee.text,
+              '배송비',
+              allowZero: true,
+            ),
+          };
+          await _submitWithPersistence(
+            app: app,
+            key: _draftKey,
+            operationId: _draftOperationId,
+            draftBuilder: _draftInput,
+            invoke: () => app.workspace.createInvoiceDraft(
+              _draftSubmitted!,
+              operationId: _draftOperationId,
+            ),
+            resetSubmitted: () {
+              _draftSubmitted = null;
+              _draftOperationId = newId();
+              _draftVersion = app.workspace.invoices
+                  .firstWhere((row) => row.id == invoice.id)
+                  .version;
+            },
+            onSuccess: () {
+              _draftSubmitted = null;
+              _draftOperationId = newId();
+              _editingDraft = false;
+            },
+          );
+        },
+      ),
+      children: [
+        for (final requestId in requestIds)
+          if (app.workspace.request(requestId) case final request?)
+            _orderInvoiceInformation(app, request),
+        const Section('청구 금액 수정'),
+        if (_draftSubmitted != null)
+          const Info('수정 결과를 확인 중이에요. 다시 누르면 같은 내용으로 확인해요.'),
+        if (_inputSaveFailed)
+          const Info('입력을 저장하지 못했어요. 다시 시도해 주세요.', error: true),
+        _billingInputs(
+          ignoring: _draftSubmitted != null,
+          child: FigmaSurface(
+            children: [
+              for (final requestId in requestIds)
+                Item(
+                  '도매처 지급 금액 수정',
+                  subtitle: app.workspace.request(requestId) == null
+                      ? ''
+                      : requestTitle(app.workspace.request(requestId)!.data),
+                  onTap: () async {
+                    _requireInputAccount(app);
+                    await openPage<void>(
+                      context,
+                      FieldPaymentPage(requestId: requestId),
+                    );
+                    if (!mounted || !_sameInputAccount(app)) return;
+                    setState(() {
+                      _draftVersion = app.workspace.invoices
+                          .firstWhere((row) => row.id == invoice.id)
+                          .version;
+                    });
+                    _persistForm(_draftKey, _draftInput);
+                  },
+                ),
+              Inset(child: Field('배송비', controller: _draftFee, numeric: true)),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
@@ -765,56 +1776,15 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
     if (invoice == null || !_sameInputAccount(app)) {
       return const PageFrame(
         title: '청구 상세',
-        children: [EmptyState.titleOnly('청구를 찾을 수 없어요')],
+        children: [EmptyState.titleOnly('청구서를 찾을 수 없어요')],
       );
     }
-    final adjustments =
-        app.workspace.invoiceAdjustments
-            .where((row) => row.invoiceId == invoice.id)
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    final receipts =
-        app.workspace.invoiceReceipts
-            .where((row) => row.invoiceId == invoice.id)
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    final inquiries =
-        app.workspace.invoiceInquiries
-            .where((row) => row.invoiceId == invoice.id)
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    final reimbursements =
-        app.workspace.reimbursements
-            .where((row) => row.invoiceId == invoice.id)
-            .toList(growable: false)
-          ..sort((left, right) => left.kind.compareTo(right.kind));
-    final fieldPayments =
-        app.workspace.fieldPayments
-            .where((row) => invoice.fieldPaymentIds.contains(row.id))
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    final supplierRefunds =
-        app.workspace.supplierRefunds
-            .where((row) => row.invoiceId == invoice.id)
-            .toList(growable: false)
-          ..sort(
-            (left, right) =>
-                right.s('createdAt').compareTo(left.s('createdAt')),
-          );
-    if (_receiptSubmitted == null) _selectedReceiptTargetId = platformPayeeId;
-    final requestIds = stringsOf(invoice.data, 'requestIds');
+    final isRetailer =
+        current?.role == AppRole.retailer && current?.id == invoice.retailerId;
+    final canManageInvoice =
+        current != null &&
+        stringsOf(invoice.data, 'managerIds').contains(current.id);
+    final requestIds = invoiceRequestIds(app.workspace.snapshot, invoice);
     final allReceived =
         requestIds.isNotEmpty &&
         requestIds.every(
@@ -824,270 +1794,109 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
         invoice.adjustedTotalAmount - invoice.reportedReceiptAmount;
     final paymentReady =
         !invoice.b('requiresReconciliation') && invoice.missingAmountCount == 0;
-    final isRetailer = current?.role == AppRole.retailer;
-    final canManageInvoice =
-        current != null &&
-        stringsOf(invoice.data, 'managerIds').contains(current.id);
-    final refundable = reimbursements
-        .where(
-          (row) =>
-              row.remainingAmount > 0 &&
-              (canManageInvoice ||
-                  row.fromId == current?.id ||
-                  row.toId == current?.id),
-        )
-        .toList(growable: false);
-    _selectedReimbursementId = _selectedReimbursementId.isEmpty
-        ? (refundable.firstOrNull?.id ?? '')
-        : _selectedReimbursementId;
-    final refundPayments = fieldPayments
-        .where(
-          (row) =>
-              row.uncleId == current?.id ||
-              row.payeeId == current?.id ||
-              row.payerId == current?.id,
-        )
-        .toList(growable: false);
-    final refundPayment =
-        refundPayments
-            .where((row) => row.id == _selectedSupplierRefundPaymentId)
-            .firstOrNull ??
-        refundPayments.firstOrNull;
-    if (_supplierRefundSubmitted == null) {
-      _selectedSupplierRefundPaymentId = refundPayment?.id ?? '';
+    final isDraft = invoice.status == 'draft';
+    if (isDraft &&
+        canManageInvoice &&
+        _editingDraft &&
+        _sendSubmitted == null) {
+      return _draftEditor(app, invoice, requestIds);
     }
-    final supplierRefundTargets = _supplierRefundTargets(
-      app,
-      refundPayment == null ? const [] : [refundPayment],
-    );
-    _selectedSupplierRefundRecipientId =
-        _supplierRefundSubmitted == null &&
-            !supplierRefundTargets.any(
-              (row) => row.id == _selectedSupplierRefundRecipientId,
-            )
-        ? (supplierRefundTargets.firstOrNull?.id ?? '')
-        : _selectedSupplierRefundRecipientId;
-    final openInquiries = inquiries
-        .where((row) => row.status == 'open')
-        .toList(growable: false);
-    _selectedOpenInquiryId =
-        _resolutionSubmitted == null &&
-            !openInquiries.any((row) => row.id == _selectedOpenInquiryId)
-        ? (openInquiries.firstOrNull?.id ?? '')
-        : _selectedOpenInquiryId;
-
     return PageFrame(
       title: '청구 상세',
-      navigationSubtitle: _invoiceSubtitle(app, invoice),
+      bottom: canManageInvoice && (isDraft || _sendSubmitted != null)
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ActionButton(
+                  _sendSubmitted == null ? '청구서 발행' : '청구서 발행 확인',
+                  bottom: true,
+                  onPressed: () => _send(app, invoice),
+                ),
+                if (_sendSubmitted == null)
+                  TdsTextButton(
+                    size: TdsTextButtonSize.medium,
+                    onPressed: () {
+                      _draftVersion = invoice.version;
+                      _draftFee.text = '${invoice.deliveryFeeAmount}';
+                      setState(() => _editingDraft = true);
+                    },
+                    child: const Text('이전'),
+                  ),
+                const TdsSpacing(12),
+              ],
+            )
+          : null,
       children: [
+        for (final requestId in requestIds)
+          if (app.workspace.request(requestId) case final request?)
+            _orderInvoiceInformation(app, request),
         if (_inputSaveFailed)
           const Inset(child: Info('입력을 저장하지 못했어요. 다시 시도해 주세요.')),
-        Section(invoice.label.isEmpty ? '청구 요약' : invoice.label),
+        const Section('청구 요약'),
         FigmaSurface(
           children: [
             Item(
               '총 청구 ${billingMoney(invoice.adjustedTotalAmount)}',
-              subtitle: invoice.statusLabel,
               leading: const FigmaIcon('document'),
-              trailing: StatusBadge(
-                invoice.inquiryOpenCount > 0
-                    ? '문의 ${invoice.inquiryOpenCount}건'
-                    : invoice.statusLabel,
-                attention: invoice.inquiryOpenCount > 0,
-              ),
+              trailing: StatusBadge(invoice.statusLabel),
             ),
-            Inset(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  QuantityRow(
-                    '상품 대납 원금',
-                    billingMoney(invoice.principalAmount),
-                  ),
-                  QuantityRow('배달비', billingMoney(invoice.deliveryFeeAmount)),
-                  QuantityRow(
-                    '조정 합계',
-                    billingMoney(invoice.adjustmentTotalAmount),
-                  ),
-                  QuantityRow(
-                    '입금 확인액',
-                    billingMoney(invoice.confirmedReceiptAmount),
-                  ),
-                  QuantityRow(
-                    '남은 금액',
-                    billingMoney(invoice.remainingDueAmount),
-                  ),
-                  if (invoice.pendingReceiptCount > 0)
-                    QuantityRow(
-                      '확인 대기',
-                      '${invoice.pendingReceiptCount}건 · ${billingMoney(invoice.pendingReceiptAmount)}',
-                    ),
-                  if (invoice.refundRequiredAmount > 0)
-                    QuantityRow(
-                      '남은 환급',
-                      billingMoney(invoice.refundRequiredAmount),
-                    ),
-                  if (invoice.dueAt.isNotEmpty)
-                    QuantityRow(
-                      '입금 기한',
-                      _dueAtLabel(invoice.dueAt, overdue: invoice.isOverdue),
-                    ),
-                ],
+            QuantityRow('상품값', billingMoney(invoice.principalAmount)),
+            QuantityRow('배송비', billingMoney(invoice.deliveryFeeAmount)),
+            if (invoice.adjustmentTotalAmount != 0)
+              QuantityRow('조정 합계', billingMoney(invoice.adjustmentTotalAmount)),
+            if (!isDraft) ...[
+              if (invoice.dueAt.isNotEmpty)
+                QuantityRow(
+                  '입금 기한',
+                  _dueAtLabel(invoice.dueAt, overdue: invoice.isOverdue),
+                ),
+              QuantityRow(
+                '입금 확인액',
+                billingMoney(invoice.confirmedReceiptAmount),
               ),
-            ),
+              QuantityRow('남은 금액', billingMoney(invoice.remainingDueAmount)),
+              if (invoice.pendingReceiptCount > 0)
+                QuantityRow(
+                  '확인 대기',
+                  '${invoice.pendingReceiptCount}건 · ${billingMoney(invoice.pendingReceiptAmount)}',
+                ),
+              if (invoice.adjustedTotalAmount == 0)
+                const Info('정산할 금액이 없어요')
+              else if (invoice.b('platformPayoutComplete'))
+                const Info('사입삼촌 지급 완료')
+              else if (invoice.confirmedReceiptAmount >=
+                  invoice.adjustedTotalAmount)
+                const Info('입금 확인 완료 · 사입삼촌 지급 대기')
+              else if (invoice.pendingReceiptCount > 0)
+                const Info('송금 알림을 남겼어요 · 운영 확인 대기'),
+            ],
           ],
         ),
-        if (invoice.status != 'draft') ...[
+        if (isRetailer && !isDraft) ...[
           const Section('운영 계좌 입금'),
-          const FigmaSurface(
+          FigmaSurface(
             children: [
-              QuantityRow('은행', platformBankName),
-              QuantityRow('계좌번호', platformBankAccount),
-              QuantityRow('예금주', platformBankHolder),
-              Info('소매업자가 운영 계좌로 무통장입금하면, 운영자가 입금을 확인한 뒤 사입삼촌에게 지급해요.'),
+              const QuantityRow('은행', platformBankName),
+              const PlatformBankAccount(),
+              const QuantityRow('예금주', platformBankHolder),
+              if (allReceived && paymentReady && unreported > 0)
+                QuantityRow('송금할 금액', billingMoney(unreported)),
+              if (!allReceived)
+                const Info('청구서에 포함된 상품을 모두 수령 확인한 후 입금해 주세요.')
+              else if (!paymentReady)
+                const Info('청구 금액을 다시 확인 중이에요. 정리가 끝난 후 입금해 주세요.')
+              else if (unreported <= 0)
+                const Info('청구 금액의 송금 알림을 모두 남겼어요. 중복 입금하지 않도록 확인해 주세요.')
+              else
+                const Info('위 계좌로 이체를 마친 뒤 송금 알림을 남겨 주세요. 운영자가 입금을 확인해요.'),
             ],
           ),
-          if (invoice.adjustedTotalAmount == 0)
-            const Info('정산할 금액이 없어요')
-          else if (invoice.b('platformPayoutComplete'))
-            const Info('사입삼촌 지급 완료')
-          else if (invoice.confirmedReceiptAmount >=
-              invoice.adjustedTotalAmount)
-            const Info('입금 확인 완료 · 사입삼촌 지급 대기')
-          else if (invoice.pendingReceiptCount > 0)
-            const Info('송금 알림을 남겼어요 · 운영 확인 대기'),
-        ],
-        if (isRetailer && receipts.isNotEmpty) ...[
-          const Section('내 송금 알림'),
-          for (final receipt in receipts)
-            Item(
-              billingMoney(receipt.amount),
-              subtitle: receipt.status == 'reported'
-                  ? '운영 확인 대기'
-                  : receipt.statusLabel,
-              trailing: StatusBadge(receipt.statusLabel),
-            ),
-        ],
-        if (inquiries.isNotEmpty) ...[
-          Section('금액 문의'),
-          for (final inquiry in inquiries)
-            FigmaSurface(
-              children: [
-                Item(
-                  inquiry.statusLabel,
-                  subtitle: inquiry.note,
-                  leading: const FigmaIcon('chat'),
-                  trailing: StatusBadge(
-                    inquiry.statusLabel,
-                    attention: inquiry.status == 'open',
-                  ),
-                ),
-              ],
-            ),
-          if (!isRetailer &&
-              canManageInvoice &&
-              (openInquiries.isNotEmpty || _resolutionSubmitted != null))
-            FigmaSurface(
-              children: [
-                Inset(
-                  child: _billingInputs(
-                    ignoring: _resolutionSubmitted != null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (_resolutionSubmitted != null)
-                          const Info(
-                            '문의 해결을 전송 확인 중이에요. 같은 작업번호로 다시 확인할 수 있어요.',
-                          ),
-                        if (openInquiries.isNotEmpty)
-                          Choices(
-                            options: [
-                              for (final inquiry in openInquiries)
-                                '${openInquiries.indexOf(inquiry) + 1}. ${inquiry.note}',
-                            ],
-                            value: () {
-                              final target = openInquiries.firstWhere(
-                                (row) => row.id == _selectedOpenInquiryId,
-                                orElse: () => openInquiries.first,
-                              );
-                              return '${openInquiries.indexOf(target) + 1}. ${target.note}';
-                            }(),
-                            onChanged: (label) {
-                              final target = openInquiries.firstWhere(
-                                (row) =>
-                                    '${openInquiries.indexOf(row) + 1}. ${row.note}' ==
-                                    label,
-                              );
-                              setState(
-                                () => _selectedOpenInquiryId = target.id,
-                              );
-                              _persistForm(_resolutionKey, _resolutionInput);
-                            },
-                          ),
-                        Field(
-                          '해결 메모(선택)',
-                          controller: inquiryResolutionNote,
-                          multiline: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                ActionButton(
-                  '선택한 문의 해결',
-                  icon: 'check',
-                  onPressed: () async {
-                    _resolutionSubmitted ??= () {
-                      final target = openInquiries.firstWhere(
-                        (row) => row.id == _selectedOpenInquiryId,
-                      );
-                      return {
-                        'inquiryId': target.id,
-                        'version': target.version,
-                        'note': inquiryResolutionNote.text.trim(),
-                      };
-                    }();
-                    await _submitWithPersistence(
-                      app: app,
-                      key: _resolutionKey,
-                      operationId: _resolutionOperationId,
-                      draftBuilder: _resolutionInput,
-                      invoke: () => app.workspace.resolveInvoiceInquiry(
-                        _resolutionSubmitted!,
-                        operationId: _resolutionOperationId,
-                      ),
-                      resetSubmitted: () {
-                        _resolutionSubmitted = null;
-                        _resolutionOperationId = newId();
-                      },
-                      onSuccess: () {
-                        inquiryResolutionNote.clear();
-                        _selectedOpenInquiryId = '';
-                        _resolutionSubmitted = null;
-                        _resolutionOperationId = newId();
-                      },
-                    );
-                  },
-                ),
-              ],
-            ),
-        ],
-        if (isRetailer) ...[
-          Section('송금 알림'),
-          if (!allReceived)
-            const Info('청구서에 포함된 상품을 모두 수령 확인한 후 입금해 주세요.')
-          else if (!paymentReady)
-            const Info('청구 금액을 다시 확인 중이에요. 정리가 끝난 후 입금해 주세요.')
-          else if (unreported <= 0)
-            const Info('청구 금액의 송금 알림을 모두 남겼어요. 중복 입금하지 않도록 확인해 주세요.'),
           if ((allReceived && paymentReady && unreported > 0) ||
               _receiptSubmitted != null)
             FigmaSurface(
               children: [
                 if (_receiptSubmitted != null)
-                  const Inset(
-                    child: Info('이 송금 알림은 전송 확인 중이에요. 다시 누르면 같은 작업번호로 재시도해요.'),
-                  ),
+                  const Info('이 송금 알림은 전송 확인 중이에요. 다시 누르면 같은 작업번호로 재시도해요.'),
                 Inset(
                   child: _billingInputs(
                     ignoring: _receiptSubmitted != null,
@@ -1099,10 +1908,6 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
                           controller: receiptAmount,
                           numeric: true,
                         ),
-                        Info('아직 신고하지 않은 금액 ${billingMoney(unreported)}'),
-                        const Info(
-                          '은행에서 이체를 마친 뒤 송금 알림을 남겨 주세요. 알림만으로 실제 입금이 확인되지는 않아요.',
-                        ),
                         Field('메모', controller: receiptNote, multiline: true),
                       ],
                     ),
@@ -1112,13 +1917,14 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
                   '송금 알림 남기기',
                   icon: 'send',
                   onPressed: () async {
+                    _requireInputAccount(app);
                     _receiptSubmitted ??= {
                       'invoiceId': invoice.id,
                       'amount': _parseRequiredAmount(
                         receiptAmount.text,
                         '송금 금액',
                       ),
-                      'paidToId': _selectedReceiptTargetId,
+                      'paidToId': platformPayeeId,
                       'note': receiptNote.text.trim(),
                     };
                     await _submitWithPersistence(
@@ -1139,594 +1945,6 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
                         receiptNote.clear();
                         _receiptSubmitted = null;
                         _receiptOperationId = newId();
-                      },
-                    );
-                  },
-                ),
-              ],
-            ),
-          Section('금액 문의'),
-          FigmaSurface(
-            children: [
-              Inset(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Info('같은 청구서에 대한 문의로 남기며, 채팅에도 문의 플래그가 함께 기록돼요.'),
-                    _billingInputs(
-                      ignoring: _inquirySubmitted != null,
-                      child: Field(
-                        '문의 내용',
-                        controller: inquiryNote,
-                        multiline: true,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              ActionButton(
-                '금액 문의 보내기',
-                icon: 'chat',
-                onPressed: () async {
-                  final note = inquiryNote.text.trim();
-                  if (_inquirySubmitted == null && note.isEmpty) {
-                    throw const AppFailure('문의 내용을 입력해 주세요.');
-                  }
-                  _inquirySubmitted ??= {'invoiceId': invoice.id, 'note': note};
-                  await _submitWithPersistence(
-                    app: app,
-                    key: _inquiryKey,
-                    operationId: _inquiryOperationId,
-                    draftBuilder: _inquiryInput,
-                    invoke: () => app.workspace.flagInvoiceInquiry(
-                      _inquirySubmitted!,
-                      operationId: _inquiryOperationId,
-                    ),
-                    resetSubmitted: () {
-                      _inquirySubmitted = null;
-                      _inquiryOperationId = newId();
-                    },
-                    onSuccess: () {
-                      inquiryNote.clear();
-                      _inquirySubmitted = null;
-                      _inquiryOperationId = newId();
-                    },
-                  );
-                },
-              ),
-            ],
-          ),
-        ] else ...[
-          if (fieldPayments.isNotEmpty) ...[
-            Section('현장 지급 배경'),
-            for (final payment in fieldPayments)
-              FigmaSurface(
-                children: [
-                  Item(
-                    payment.wholesaler.isEmpty ? '현장 지급' : payment.wholesaler,
-                    subtitle: requestTitle(
-                      app.workspace.request(payment.requestId)?.data ??
-                          const {},
-                    ),
-                    leading: const FigmaIcon('money'),
-                    trailing: StatusBadge(
-                      payment.unallocatedAmount > 0
-                          ? '미배분 ${billingMoney(payment.unallocatedAmount)}'
-                          : '배분 완료',
-                      attention: payment.unallocatedAmount > 0,
-                    ),
-                  ),
-                  Inset(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        QuantityRow(
-                          '총 지급액',
-                          billingMoney(payment.actualPaidAmount),
-                        ),
-                        QuantityRow(
-                          '고객 부담',
-                          billingMoney(payment.customerChargeAmount),
-                        ),
-                        QuantityRow(
-                          '직접 결제',
-                          billingMoney(payment.directPaidAmount),
-                        ),
-                        QuantityRow(
-                          '수수료·차액',
-                          billingMoney(payment.supplierFeeAmount),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-          ],
-          Section('회수 처리'),
-          for (final receipt in receipts)
-            FigmaSurface(
-              children: [
-                Item(
-                  billingMoney(receipt.amount),
-                  subtitle: receipt.note.isEmpty
-                      ? receipt.statusLabel
-                      : '${receipt.statusLabel} · ${receipt.note}',
-                  leading: const FigmaIcon('money'),
-                  trailing: StatusBadge(
-                    receipt.statusLabel,
-                    attention: receipt.status == 'reported',
-                  ),
-                ),
-                Inset(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      QuantityRow(
-                        '실제 수취자',
-                        _displayName(app, receipt.paidToId),
-                      ),
-                      QuantityRow('알림 시각', displayTime(receipt.s('createdAt'))),
-                    ],
-                  ),
-                ),
-                if (receipt.status == 'reported' &&
-                    canManageInvoice &&
-                    receipt.paidToId != platformPayeeId)
-                  ActionButton(
-                    '송금 알림 반려',
-                    icon: 'close',
-                    weak: true,
-                    danger: true,
-                    onPressed: () async {
-                      await app.workspace.confirmInvoiceReceipt({
-                        'receiptId': receipt.id,
-                        'version': receipt.version,
-                        'confirmed': false,
-                      });
-                    },
-                  ),
-                if (receipt.status == 'reported' &&
-                    canManageInvoice &&
-                    receipt.paidToId != platformPayeeId)
-                  ActionButton(
-                    '회수 확인',
-                    icon: 'check',
-                    onPressed: () async {
-                      await app.workspace.confirmInvoiceReceipt({
-                        'receiptId': receipt.id,
-                        'version': receipt.version,
-                      });
-                    },
-                  ),
-              ],
-            ),
-          Section('조정'),
-          if (adjustments.isNotEmpty)
-            for (final adjustment in adjustments)
-              FigmaSurface(
-                children: [
-                  Item(
-                    '${invoiceAdjustmentLabel(adjustment.kind)} ${billingMoney(adjustment.amount)}',
-                    subtitle: adjustment.reason,
-                    leading: const FigmaIcon('edit'),
-                  ),
-                ],
-              ),
-          if (canManageInvoice) Section('입금 기한'),
-          if (canManageInvoice)
-            FigmaSurface(
-              children: [
-                Inset(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Info(
-                        invoice.isOverdue
-                            ? '기한이 지난 청구서예요. 새 기한을 다시 정할 수 있어요.'
-                            : '선택한 기한은 소매업자에게 함께 보여요.',
-                      ),
-                      if (_dueAtSubmitted != null)
-                        const Info('기한 변경을 저장 확인 중이에요. 같은 작업번호로 다시 확인할 수 있어요.'),
-                      _billingInputs(
-                        ignoring: _dueAtSubmitted != null,
-                        child: TdsWheelDatePicker(
-                          title: '입금 기한 선택',
-                          triggerLabel: '입금 기한',
-                          value: _selectedDueAt,
-                          initialDate: _selectedDueAt ?? DateTime.now(),
-                          onChange: (value) {
-                            setState(() {
-                              _selectedDueAt = value;
-                              _dueAtEdited = true;
-                            });
-                            _persistForm(_dueAtKey, _dueAtInput);
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ActionButton(
-                  '입금 기한 저장',
-                  icon: 'check',
-                  enabled: _selectedDueAt != null || _dueAtSubmitted != null,
-                  onPressed: () async {
-                    if (_dueAtSubmitted == null && _selectedDueAt == null) {
-                      throw const AppFailure('입금 기한을 먼저 선택해 주세요.');
-                    }
-                    _dueAtSubmitted ??= {
-                      'invoiceId': invoice.id,
-                      'invoiceVersion': invoice.version,
-                      'dueAt': dateOnly(_selectedDueAt!),
-                    };
-                    await _submitWithPersistence(
-                      app: app,
-                      key: _dueAtKey,
-                      operationId: _dueAtOperationId,
-                      draftBuilder: _dueAtInput,
-                      invoke: () => app.workspace.createInvoiceDraft(
-                        _dueAtSubmitted!,
-                        operationId: _dueAtOperationId,
-                      ),
-                      resetSubmitted: () {
-                        _dueAtSubmitted = null;
-                        _dueAtOperationId = newId();
-                      },
-                      onSuccess: () {
-                        _dueAtEdited = false;
-                        _dueAtSubmitted = null;
-                        _dueAtOperationId = newId();
-                      },
-                    );
-                  },
-                ),
-              ],
-            ),
-          if (canManageInvoice)
-            FigmaSurface(
-              children: [
-                if (_adjustmentSubmitted != null)
-                  const Inset(
-                    child: Info('이 조정은 저장 확인 중이에요. 다시 누르면 같은 작업번호로 재시도해요.'),
-                  ),
-                Inset(
-                  child: _billingInputs(
-                    ignoring: _adjustmentSubmitted != null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Choices(
-                          options: [
-                            for (final kind in invoiceAdjustmentKinds)
-                              invoiceAdjustmentLabel(kind),
-                          ],
-                          value: invoiceAdjustmentLabel(_adjustmentKind),
-                          onChanged: (label) {
-                            setState(
-                              () => _adjustmentKind = _adjustmentKindOf(label),
-                            );
-                            _persistForm(_adjustmentKey, _adjustmentInput);
-                          },
-                        ),
-                        Field(
-                          '조정 금액',
-                          controller: adjustmentAmount,
-                          numeric: true,
-                        ),
-                        Field(
-                          '조정 사유',
-                          controller: adjustmentReason,
-                          multiline: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                ActionButton(
-                  '조정 기록',
-                  icon: 'edit',
-                  onPressed: () async {
-                    _adjustmentSubmitted ??= {
-                      'invoiceId': invoice.id,
-                      'invoiceVersion': invoice.version,
-                      'kind': _adjustmentKind,
-                      'amount': _parseRequiredAmount(
-                        adjustmentAmount.text,
-                        '조정 금액',
-                      ),
-                      'reason': adjustmentReason.text.trim(),
-                    };
-                    await _submitWithPersistence(
-                      app: app,
-                      key: _adjustmentKey,
-                      operationId: _adjustmentOperationId,
-                      draftBuilder: _adjustmentInput,
-                      invoke: () => app.workspace.addInvoiceAdjustment(
-                        _adjustmentSubmitted!,
-                        operationId: _adjustmentOperationId,
-                      ),
-                      resetSubmitted: () {
-                        _adjustmentSubmitted = null;
-                        _adjustmentOperationId = newId();
-                      },
-                      onSuccess: () {
-                        adjustmentAmount.clear();
-                        adjustmentReason.clear();
-                        _adjustmentSubmitted = null;
-                        _adjustmentOperationId = newId();
-                      },
-                    );
-                  },
-                ),
-              ],
-            ),
-          Section('반환·환급 정산'),
-          for (final reimbursement in reimbursements)
-            FigmaSurface(
-              children: [
-                Item(
-                  reimbursementKindLabel(reimbursement.kind),
-                  subtitle:
-                      '${_displayName(app, reimbursement.fromId)} → ${_displayName(app, reimbursement.toId)}',
-                  leading: const FigmaIcon('money'),
-                  trailing: StatusBadge(
-                    reimbursement.status,
-                    attention: reimbursement.remainingAmount > 0,
-                  ),
-                ),
-                Inset(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      QuantityRow(
-                        '총 대상',
-                        billingMoney(reimbursement.totalAmount),
-                      ),
-                      QuantityRow(
-                        '반영 완료',
-                        billingMoney(reimbursement.settledAmount),
-                      ),
-                      QuantityRow(
-                        '남은 금액',
-                        billingMoney(reimbursement.remainingAmount),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          if (refundable.isNotEmpty || _reimbursementSubmitted != null)
-            FigmaSurface(
-              children: [
-                if (_reimbursementSubmitted != null)
-                  const Inset(
-                    child: Info('이 정산은 저장 확인 중이에요. 다시 누르면 같은 작업번호로 재시도해요.'),
-                  ),
-                Inset(
-                  child: _billingInputs(
-                    ignoring: _reimbursementSubmitted != null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (refundable.isNotEmpty)
-                          Choices(
-                            options: [
-                              for (final row in refundable)
-                                _reimbursementChoiceLabel(app, row),
-                            ],
-                            value: _reimbursementChoiceLabel(
-                              app,
-                              refundable.firstWhere(
-                                (row) => row.id == _selectedReimbursementId,
-                                orElse: () => refundable.first,
-                              ),
-                            ),
-                            onChanged: (label) {
-                              final target = refundable.firstWhere(
-                                (row) =>
-                                    _reimbursementChoiceLabel(app, row) ==
-                                    label,
-                              );
-                              setState(
-                                () => _selectedReimbursementId = target.id,
-                              );
-                              _persistForm(
-                                _reimbursementKey,
-                                _reimbursementInput,
-                              );
-                            },
-                          ),
-                        Field(
-                          '정산 금액',
-                          controller: reimbursementAmount,
-                          numeric: true,
-                        ),
-                        Field(
-                          '정산 메모',
-                          controller: reimbursementNote,
-                          multiline: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                ActionButton(
-                  '정산 반영',
-                  icon: 'check',
-                  onPressed: () async {
-                    _reimbursementSubmitted ??= () {
-                      final target = refundable.firstWhere(
-                        (row) => row.id == _selectedReimbursementId,
-                        orElse: () => refundable.first,
-                      );
-                      return {
-                        'invoiceId': invoice.id,
-                        'reimbursementId': target.id,
-                        'version': target.version,
-                        'amount': _parseRequiredAmount(
-                          reimbursementAmount.text,
-                          '정산 금액',
-                        ),
-                        'note': reimbursementNote.text.trim(),
-                      };
-                    }();
-                    await _submitWithPersistence(
-                      app: app,
-                      key: _reimbursementKey,
-                      operationId: _reimbursementOperationId,
-                      draftBuilder: _reimbursementInput,
-                      invoke: () => app.workspace.settleReimbursement(
-                        _reimbursementSubmitted!,
-                        operationId: _reimbursementOperationId,
-                      ),
-                      resetSubmitted: () {
-                        _reimbursementSubmitted = null;
-                        _reimbursementOperationId = newId();
-                      },
-                      onSuccess: () {
-                        reimbursementAmount.clear();
-                        reimbursementNote.clear();
-                        _reimbursementSubmitted = null;
-                        _reimbursementOperationId = newId();
-                      },
-                    );
-                  },
-                ),
-              ],
-            ),
-          Section('도매처 환급'),
-          for (final refund in supplierRefunds)
-            FigmaSurface(
-              children: [
-                Item(
-                  billingMoney(refund.amount),
-                  subtitle:
-                      '${_displayName(app, refund.actualRecipientId)} · ${refund.note}',
-                  leading: const FigmaIcon('money'),
-                ),
-              ],
-            ),
-          if ((refundPayment != null && supplierRefundTargets.isNotEmpty) ||
-              _supplierRefundSubmitted != null)
-            FigmaSurface(
-              children: [
-                if (_supplierRefundSubmitted != null)
-                  const Inset(
-                    child: Info('이 도매처 환급은 저장 확인 중이에요. 다시 누르면 같은 작업번호로 재시도해요.'),
-                  ),
-                Inset(
-                  child: _billingInputs(
-                    ignoring: _supplierRefundSubmitted != null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (refundPayments.isNotEmpty)
-                          Choices(
-                            options: [
-                              for (final row in refundPayments)
-                                '${refundPayments.indexOf(row) + 1}. ${row.wholesaler.isEmpty ? '현장 지급' : row.wholesaler} · ${billingMoney(row.actualPaidAmount)}',
-                            ],
-                            value: refundPayment == null
-                                ? ''
-                                : '${refundPayments.indexOf(refundPayment) + 1}. ${refundPayment.wholesaler.isEmpty ? '현장 지급' : refundPayment.wholesaler} · ${billingMoney(refundPayment.actualPaidAmount)}',
-                            onChanged: (label) {
-                              final target = refundPayments.firstWhere(
-                                (row) =>
-                                    '${refundPayments.indexOf(row) + 1}. ${row.wholesaler.isEmpty ? '현장 지급' : row.wholesaler} · ${billingMoney(row.actualPaidAmount)}' ==
-                                    label,
-                              );
-                              setState(() {
-                                _selectedSupplierRefundPaymentId = target.id;
-                                _selectedSupplierRefundRecipientId =
-                                    _supplierRefundTargets(app, [
-                                      target,
-                                    ]).firstOrNull?.id ??
-                                    '';
-                              });
-                              _persistForm(
-                                _supplierRefundKey,
-                                _supplierRefundInput,
-                              );
-                            },
-                          ),
-                        if (supplierRefundTargets.isNotEmpty)
-                          Choices(
-                            options: [
-                              for (final row in supplierRefundTargets)
-                                row.label,
-                            ],
-                            value: supplierRefundTargets
-                                .firstWhere(
-                                  (row) =>
-                                      row.id ==
-                                      _selectedSupplierRefundRecipientId,
-                                  orElse: () => supplierRefundTargets.first,
-                                )
-                                .label,
-                            onChanged: (label) {
-                              final target = supplierRefundTargets.firstWhere(
-                                (row) => row.label == label,
-                              );
-                              setState(
-                                () => _selectedSupplierRefundRecipientId =
-                                    target.id,
-                              );
-                              _persistForm(
-                                _supplierRefundKey,
-                                _supplierRefundInput,
-                              );
-                            },
-                          ),
-                        Field(
-                          '도매처 환급 금액',
-                          controller: supplierRefundAmount,
-                          numeric: true,
-                        ),
-                        Field(
-                          '도매처 환급 메모',
-                          controller: supplierRefundNote,
-                          multiline: true,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                ActionButton(
-                  '도매처 환급 기록',
-                  icon: 'plus',
-                  onPressed: () async {
-                    if (_supplierRefundSubmitted == null &&
-                        refundPayment == null) {
-                      throw const AppFailure('환급 대상 지급 내역을 선택해 주세요.');
-                    }
-                    _supplierRefundSubmitted ??= {
-                      'paymentId': refundPayment!.id,
-                      'version': refundPayment.version,
-                      'actualRecipientId': _selectedSupplierRefundRecipientId,
-                      'amount': _parseRequiredAmount(
-                        supplierRefundAmount.text,
-                        '도매처 환급 금액',
-                      ),
-                      'note': supplierRefundNote.text.trim(),
-                    };
-                    await _submitWithPersistence(
-                      app: app,
-                      key: _supplierRefundKey,
-                      operationId: _supplierRefundOperationId,
-                      draftBuilder: _supplierRefundInput,
-                      invoke: () => app.workspace.recordSupplierRefund(
-                        _supplierRefundSubmitted!,
-                        operationId: _supplierRefundOperationId,
-                      ),
-                      resetSubmitted: () {
-                        _supplierRefundSubmitted = null;
-                        _supplierRefundOperationId = newId();
-                      },
-                      onSuccess: () {
-                        supplierRefundAmount.clear();
-                        supplierRefundNote.clear();
-                        _supplierRefundSubmitted = null;
-                        _supplierRefundOperationId = newId();
                       },
                     );
                   },
@@ -2170,6 +2388,8 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                     ),
                     if (payeeOptions.length > 1 && editingPayment == null)
                       Choices(
+                        stacked: true,
+                        padding: const EdgeInsets.symmetric(vertical: 8),
                         options: [
                           for (final value in payeeOptions) value.label,
                         ],
@@ -2187,7 +2407,13 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                           _saveInBackground(_saveRecordInput(app));
                         },
                       ),
+                    const TdsText(
+                      '지급 자금',
+                      typography: TdsTypography.t7,
+                      fontWeight: TdsFontWeight.semibold,
+                    ),
                     Choices(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       options: [
                         for (final value in fieldPaymentFundingSources)
                           _fieldPaymentFundingLabel(value),
@@ -2201,7 +2427,13 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                         _saveInBackground(_saveRecordInput(app));
                       },
                     ),
+                    const TdsText(
+                      '결제 방식',
+                      typography: TdsTypography.t7,
+                      fontWeight: TdsFontWeight.semibold,
+                    ),
                     Choices(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
                       options: [
                         for (final value in fieldPaymentSettlementKinds)
                           _fieldPaymentSettlementLabel(value),
@@ -2451,7 +2683,7 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                     subtitle: allocation.note.isEmpty
                         ? _paymentChoiceLabel(app, payment)
                         : allocation.note,
-                    leading: const FigmaIcon('money'),
+                    leading: const FigmaIcon('document'),
                     trailing: StatusBadge(
                       allocation.invoiceId.isEmpty ? '미청구' : '청구 포함',
                       attention: allocation.invoiceId.isEmpty,
@@ -2523,11 +2755,13 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                           '수정 대상 지급',
                           subtitle:
                               '${app.workspace.profile(editingAllocationPayment.retailerId)?.displayName ?? '소매업자'} · ${_paymentChoiceLabel(app, editingAllocationPayment)}',
-                          leading: const FigmaIcon('money'),
+                          leading: const FigmaIcon('document'),
                         ),
                       if (editingAllocation == null &&
                           allocationCandidates.length > 1)
                         Choices(
+                          stacked: true,
+                          padding: const EdgeInsets.symmetric(vertical: 8),
                           options: [
                             for (final row in allocationCandidates)
                               '${app.workspace.profile(row.s('retailerId'))?.displayName ?? '소매업자'} · ${_paymentChoiceLabel(app, row)}',
@@ -2703,7 +2937,7 @@ class _FieldPaymentPageState extends State<FieldPaymentPage>
                   subtitle: payment.note.isEmpty
                       ? requestTitle(request.data)
                       : payment.note,
-                  leading: const FigmaIcon('money'),
+                  leading: const FigmaIcon('document'),
                   trailing: StatusBadge(
                     payment.settlementKind == 'review'
                         ? '현장 확인 필요'
@@ -2816,80 +3050,38 @@ String _displayName(AppServices app, String userId) => userId == platformPayeeId
     ? '운영 계좌'
     : app.workspace.profile(userId)?.displayName ?? userId;
 
-List<_LabeledValue> _supplierRefundTargets(
-  AppServices app,
-  List<FieldPaymentRecord> payments,
-) {
-  final seen = <String>{};
-  final result = <_LabeledValue>[];
-  for (final payment in payments) {
-    for (final userId in [payment.payeeId, payment.payerId]) {
-      if (userId.isEmpty || !seen.add(userId)) continue;
-      result.add(_LabeledValue(id: userId, label: _displayName(app, userId)));
-    }
-  }
-  return result;
-}
-
-String _reimbursementChoiceLabel(AppServices app, ReimbursementRecord row) {
-  final from = _displayName(app, row.fromId);
-  final to = _displayName(app, row.toId);
-  return '${reimbursementKindLabel(row.kind)} · $from → $to · ${billingMoney(row.remainingAmount)}';
-}
-
 String _paymentChoiceLabel(AppServices app, FieldPaymentRecord payment) {
   final request = app.workspace.request(payment.requestId);
   final title = request == null ? '현장 지급' : requestTitle(request.data);
   return '$title · ${billingMoney(payment.unallocatedAmount)} 남음';
 }
 
-String _invoiceStatusChoiceLabel(String value) => switch (value) {
-  'all' => '전체',
-  _ => invoiceStatusLabel(value),
-};
-
-String _invoiceStatusChoiceValue(String label) => switch (label) {
-  '전체' => 'all',
-  '청구 전' => 'draft',
-  '청구 완료' => 'sent',
-  '일부 회수' => 'partial',
-  '전액 회수' => 'collected',
-  _ => 'all',
-};
-
 String _fieldPaymentFundingLabel(String value) => switch (value) {
-  'personal' => '개인 돈으로 먼저 지급',
-  'team_fund' => '팀 공금으로 지급',
-  'unknown' => '출처를 아직 정리 못함',
+  'personal' => '개인 자금',
+  'team_fund' => '팀 공금',
+  'unknown' => '출처 미확인',
   _ => '출처 확인 필요',
 };
 
 String _fieldPaymentFundingValue(String label) => switch (label) {
-  '개인 돈으로 먼저 지급' => 'personal',
-  '팀 공금으로 지급' => 'team_fund',
-  '출처를 아직 정리 못함' => 'unknown',
+  '개인 자금' => 'personal',
+  '팀 공금' => 'team_fund',
+  '출처 미확인' => 'unknown',
   _ => 'unknown',
 };
 
 String _fieldPaymentSettlementLabel(String value) => switch (value) {
-  'advance' => '삼촌이 대납했어요',
-  'direct' => '고객이 도매처에 직접 결제했어요',
-  'review' => '현장에서 결제 방식 확인이 더 필요해요',
+  'advance' => '삼촌 대납',
+  'direct' => '소매처 직접 결제',
+  'review' => '확인 필요',
   _ => '확인 필요',
 };
 
 String _fieldPaymentSettlementValue(String label) => switch (label) {
-  '삼촌이 대납했어요' => 'advance',
-  '고객이 도매처에 직접 결제했어요' => 'direct',
-  '현장에서 결제 방식 확인이 더 필요해요' => 'review',
+  '삼촌 대납' => 'advance',
+  '소매처 직접 결제' => 'direct',
+  '확인 필요' => 'review',
   _ => 'review',
-};
-
-String _adjustmentKindOf(String label) => switch (label) {
-  '추가 청구' => 'charge',
-  '감액' => 'discount',
-  '취소·환급' => 'cancel',
-  _ => 'charge',
 };
 
 extension<T> on List<T> {

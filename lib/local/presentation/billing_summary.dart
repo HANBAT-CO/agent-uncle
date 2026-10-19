@@ -1,86 +1,109 @@
 import 'package:flutter/widgets.dart';
+import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+
 import '../app_services.dart';
-import '../domain/billing_models.dart';
+import '../domain/models.dart';
 import 'billing.dart';
 import 'common.dart';
 
-class InvoiceSummary extends StatelessWidget {
-  const InvoiceSummary({super.key});
+class BillingHistorySection extends StatefulWidget {
+  const BillingHistorySection({super.key});
+
+  @override
+  State<BillingHistorySection> createState() => _BillingHistorySectionState();
+}
+
+class _BillingHistorySectionState extends State<BillingHistorySection> {
+  BillingHistoryTab? _selectedTab;
+
   @override
   Widget build(BuildContext context) {
-    final workspace = AppScope.of(context).workspace;
-    final invoices = workspace.invoices;
-    final pendingReceipts = workspace
-        .records('invoiceReceipts')
-        .where((r) => r.s('status') == 'reported')
-        .toList();
-    final pendingReceiptAmount = pendingReceipts.fold<int>(
+    final app = AppScope.of(context);
+    final role = app.session.current?.role;
+    if (role == null) {
+      return const EmptyState.titleOnly('청구 내역을 확인할 수 없어요');
+    }
+    final tabs = billingHistoryTabsForRole(role);
+    final selectedTab = tabs.contains(_selectedTab)
+        ? _selectedTab!
+        : defaultBillingHistoryTabForRole(role);
+    final groups = billingHistoryGroups(app, selectedTab);
+    final count = groups.fold<int>(
       0,
-      (sum, receipt) => sum + receipt.n('amount'),
+      (sum, group) => sum + group.entries.length,
     );
-    final inquiries = invoices.fold<int>(
-      0,
-      (sum, i) => sum + i.inquiryOpenCount,
-    );
-    final overdue = invoices
-        .where((i) => i.status != 'draft' && i.isOverdue)
-        .length;
-    return FigmaSurface(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Section('청구·회수 현황'),
-        const Info('전체 기간 기준'),
-        for (final status in invoiceStatuses)
-          Builder(
-            builder: (context) {
-              final rows = invoices
-                  .where(
-                    (i) =>
-                        i.status == status &&
-                        (status == 'draft' || i.adjustedTotalAmount > 0),
-                  )
-                  .toList();
-              final amount = rows.fold<int>(
-                0,
-                (sum, row) =>
-                    sum +
-                    (status == 'draft'
-                        ? row.adjustedTotalAmount
-                        : row.remainingDueAmount),
-              );
-              final collected = rows.fold<int>(
-                0,
-                (sum, row) => sum + row.confirmedReceiptAmount,
-              );
-              final missing = rows.fold<int>(
-                0,
-                (sum, row) => sum + row.missingAmountCount,
-              );
-              return Item(
-                '${invoiceStatusLabel(status)} ${rows.length}건',
-                subtitle: status == 'draft'
-                    ? '잠정 ${billingMoney(amount)}${missing > 0 ? ' · 금액 확인 필요 $missing건' : ''}'
-                    : status == 'sent'
-                    ? '남은 회수액 ${billingMoney(amount)}'
-                    : '회수 ${billingMoney(collected)} · 잔액 ${billingMoney(amount)}',
-                onTap: () =>
-                    openPage(context, InvoiceListPage(initialStatus: status)),
-              );
-            },
-          ),
-        if (pendingReceipts.isNotEmpty)
-          Info(
-            '입금 확인 필요 ${pendingReceipts.length}건 · ${billingMoney(pendingReceiptAmount)}',
-          ),
-        if (inquiries > 0) Info('금액 문의 중 $inquiries건'),
-        if (overdue > 0) Info('기한 지남 $overdue건', error: true),
-        if (invoices.any((i) => i.refundRequiredAmount > 0))
-          const Info('환급이 필요한 청구가 있어요.', error: true),
+        Section(
+          role == AppRole.retailer ? '청구, 입금 현황' : '청구, 회수 현황',
+          padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+          typography: TdsTypography.t4,
+          fontWeight: TdsFontWeight.bold,
+        ),
+        BillingHistoryFilters(
+          items: [
+            for (final tab in tabs)
+              (label: tab.label, count: billingHistoryCount(app, tab)),
+          ],
+          selectedIndex: tabs.indexOf(selectedTab),
+          onChanged: (index) => setState(() => _selectedTab = tabs[index]),
+        ),
+        if (count == 0)
+          FigmaSurface(
+            children: [
+              Item(switch (selectedTab) {
+                BillingHistoryTab.retailerPendingTransfer => '송금 전 청구서가 없어요',
+                BillingHistoryTab.retailerTransferCompleted =>
+                  '송금 완료한 청구서가 없어요',
+                BillingHistoryTab.unclePendingInvoice => '청구 전 내역이 없어요',
+                BillingHistoryTab.uncleIssued => '청구 전송 내역이 없어요',
+                BillingHistoryTab.unclePaidIn => '입금 완료 내역이 없어요',
+              }),
+            ],
+          )
+        else
+          for (final group in groups) ...[
+            if (group.title case final title?)
+              Section(
+                title,
+                padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+                typography: TdsTypography.t6,
+              ),
+            for (final entry in group.entries)
+              switch (entry.kind) {
+                BillingHistoryEntryKind.invoice => BillingInvoiceCard(
+                  invoice: entry.invoice!,
+                  compact: true,
+                  onTap: () => openPage<void>(
+                    context,
+                    InvoiceDetailPage(invoiceId: entry.invoice!.id),
+                  ),
+                ),
+                BillingHistoryEntryKind.request => BillingInvoiceRequestCard(
+                  request: entry.request!,
+                  compact: true,
+                  onTap: () => openPage<void>(
+                    context,
+                    OrderInvoicePage(requestId: entry.request!.id),
+                  ),
+                ),
+              },
+          ],
         ActionButton(
           '청구 내역 모두 보기',
           weak: true,
-          onPressed: () => openPage(context, const InvoiceListPage()),
+          onPressed: () =>
+              openPage(context, InvoiceListPage(initialTab: selectedTab)),
         ),
       ],
     );
   }
+}
+
+class InvoiceSummary extends StatelessWidget {
+  const InvoiceSummary({super.key});
+
+  @override
+  Widget build(BuildContext context) => const BillingHistorySection();
 }

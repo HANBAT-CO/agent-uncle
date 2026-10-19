@@ -3,7 +3,6 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
-import 'account_deletion.dart';
 import 'common.dart';
 
 class OnboardingPage extends StatefulWidget {
@@ -15,7 +14,7 @@ class OnboardingPage extends StatefulWidget {
 class _OnboardingPageState extends State<OnboardingPage> {
   int index = 0;
   static const titles = [
-    '상품과 수량을 정확하게 전달해요',
+    '도매처 위치를 정확하게 전달해요',
     '확보부터 수령까지 함께 확인해요',
     '요청과 대화를 이어가요',
   ];
@@ -121,8 +120,8 @@ class _RolePageState extends State<RolePage> {
         ),
         TdsText(
           role == AppRole.retailer
-              ? '사입을 요청하고 받은 상품을 확인해요.'
-              : '요청을 받아 상품을 확보하고 전달해요.',
+              ? '도매처 위치를 보내고 수령·청구를 확인해요.'
+              : '요청을 받아 사입하고 전달 상태를 공유해요.',
           typography: TdsTypography.t6,
           color: theme.color('grey600'),
         ),
@@ -178,19 +177,12 @@ class _RolePageState extends State<RolePage> {
         ],
       ),
       children: [
-        const PageHeading('어떤 일을 하고 계신가요?', description: '업무에 맞는 화면을 준비할게요.'),
+        const PageHeading(
+          '어떤 일을 하고 계신가요?',
+          description: '역할에 맞는 가입 항목과 홈 화면을 준비할게요.',
+        ),
         for (final role in AppRole.values) _roleCard(context, role),
         if (error != null) Info(error!, error: true),
-        Inset(
-          child: TdsTextButton(
-            size: TdsTextButtonSize.small,
-            disabled: working,
-            onPressed: () => _once(
-              () async => openPage<void>(context, const AccountDeletionPage()),
-            ),
-            child: const Text('가입 정보 삭제'),
-          ),
-        ),
       ],
     ),
   );

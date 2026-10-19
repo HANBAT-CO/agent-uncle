@@ -80,12 +80,12 @@ void main() {
 
     await tester.pump(const Duration(milliseconds: 399)); // 0.999초: 아직 최소 유지 시간
     expect(find.byType(AppSplashScreen), findsOneWidget);
-    expect(find.byType(OnboardingPage), findsNothing);
+    expect(find.byType(LocalLoginPage), findsNothing);
 
     await tester.pump(const Duration(milliseconds: 1)); // 1초: 유지 종료
     await tester.pump();
     expect(find.byType(AppSplashScreen), findsNothing);
-    expect(find.byType(OnboardingPage), findsOneWidget);
+    expect(find.byType(LocalLoginPage), findsOneWidget);
     expect(tester.takeException(), isNull);
     await close(tester);
   });
@@ -101,12 +101,12 @@ void main() {
     startup.complete(services);
     await settle(tester); // 추가 1초 대기 없이 바로 전환된다
     expect(find.byType(AppSplashScreen), findsNothing);
-    expect(find.byType(OnboardingPage), findsOneWidget);
+    expect(find.byType(LocalLoginPage), findsOneWidget);
     expect(tester.takeException(), isNull);
     await close(tester);
   });
 
-  testWidgets('첫 실행은 직접 누를 때만 진행하고 로그인 입력과 포커스를 유지한다', (tester) async {
+  testWidgets('첫 실행은 바로 로그인 화면으로 진행하고 입력과 포커스를 유지한다', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 844);
     addTearDown(tester.view.reset);
@@ -114,24 +114,13 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await settle(tester);
 
-    const firstTitle = '상품과 수량을 정확하게 전달해요';
-    expect(find.text(firstTitle), findsOneWidget);
-    final titleBounds = tester.getRect(find.text(firstTitle));
-    await tester.pump(const Duration(seconds: 30));
-    expect(find.text(firstTitle), findsOneWidget);
-    expect(tester.getRect(find.text(firstTitle)), titleBounds);
-    expect(session.onboardingSeen, isFalse);
-
-    for (final title in ['확보부터 수령까지 함께 확인해요', '요청과 대화를 이어가요']) {
-      await tester.tap(find.widgetWithText(TdsButton, '다음'));
-      await settle(tester);
-      expect(find.text(title), findsOneWidget);
-      await tester.pump(const Duration(seconds: 5));
-      expect(find.text(title), findsOneWidget);
-    }
-    await tester.tap(find.widgetWithText(TdsButton, '시작하기'));
-    await settle(tester);
     expect(find.byType(LocalLoginPage), findsOneWidget);
+    final createButton = find.text('로컬 계정 만들기');
+    final buttonBounds = tester.getRect(createButton);
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.byType(LocalLoginPage), findsOneWidget);
+    expect(tester.getRect(createButton), buttonBounds);
+    expect(session.onboardingSeen, isFalse);
 
     final input = find.descendant(
       of: find.byType(TdsTextField),
@@ -180,7 +169,7 @@ void main() {
 
     await tester.pump(const Duration(milliseconds: 1));
     await settle(tester);
-    expect(find.byType(OnboardingPage), findsOneWidget);
+    expect(find.byType(LocalLoginPage), findsOneWidget);
     expect(tester.takeException(), isNull);
     await close(tester);
   });
@@ -202,12 +191,12 @@ void main() {
     await tester.pumpWidget(AgentUncleApp(services: services));
     await settle(tester);
     expect(find.byType(AppSplashScreen), findsOneWidget);
-    expect(find.byType(OnboardingPage), findsNothing);
+    expect(find.byType(LocalLoginPage), findsNothing);
 
     session.finish();
     await tester.pump();
     expect(find.byType(AppSplashScreen), findsNothing);
-    expect(find.byType(OnboardingPage), findsOneWidget);
+    expect(find.byType(LocalLoginPage), findsOneWidget);
     expect(tester.takeException(), isNull);
     await close(tester);
   });

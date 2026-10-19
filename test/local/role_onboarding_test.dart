@@ -67,7 +67,7 @@ void main() {
       await tester.pumpWidget(AgentUncleApp(services: app));
       await settle(tester);
       final titles = role == AppRole.retailer
-          ? ['원하는 상품을\n정확하게 전달해요', '챙겨야 할 대금이\n한눈에 보여요', '새로운 시장으로\n사입을 넓혀요']
+          ? ['도매처 위치를\n정확하게 전달해요', '챙겨야 할 대금이\n한눈에 보여요', '새로운 시장으로\n사입을 넓혀요']
           : [
               '받을 대금과 지급 현황을\n놓치지 않아요',
               '여러 거래처의 요청을\n한곳에서 관리해요',

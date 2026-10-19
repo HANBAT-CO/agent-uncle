@@ -80,7 +80,6 @@ class AccountLanding extends StatelessWidget {
         ],
       );
     }
-    if (!session.onboardingSeen) return const OnboardingPage();
     if (session.current == null) {
       return session.isRemote
           ? const SocialLoginPage()
@@ -127,25 +126,26 @@ class SocialLoginPage extends StatelessWidget {
         ),
         const PageHeading(
           '사입의 시작부터 수령까지',
-          description: '요청하고, 확보하고, 전달해요.\n거래처와 같은 내용을 함께 확인하세요.',
+          description: '도매처 위치를 보내고,\n사입·수령·청구 흐름을 함께 확인해요.',
         ),
         const TdsSpacing(32),
         const FigmaSurface(
           children: [
+            Section('로그인 후 바로'),
             Item(
-              '사입 요청',
-              subtitle: '상품·옵션·수량을 정확하게 전달해요',
+              '도매처 위치 전달',
+              subtitle: '받을 곳까지 한 번에 남겨요',
               trailing: FigmaIcon('bag'),
             ),
             Item(
-              '확보와 전달',
-              subtitle: '회차별 진행 상황을 함께 확인해요',
+              '사입 진행 확인',
+              subtitle: '확보·전달 상태를 같은 흐름에서 봐요',
               trailing: FigmaIcon('check'),
             ),
             Item(
-              '거래처와 대화',
-              subtitle: '요청에 연결된 대화를 이어가요',
-              trailing: FigmaIcon('chat'),
+              '수령·청구 정리',
+              subtitle: '거래처와 확인 내용을 이어서 남겨요',
+              trailing: FigmaIcon('document'),
             ),
           ],
         ),
@@ -180,18 +180,31 @@ class _LocalLoginPageState extends State<LocalLoginPage> {
           padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
           child: Align(alignment: Alignment.centerLeft, child: AppLogo()),
         ),
-        const PageHeading('사입의 시작부터 수령까지'),
-        const Info('지금은 이 기기에 저장하는 로컬 체험 모드예요. 계정을 나누어 만들면 양쪽 역할을 확인할 수 있어요.'),
-        const Inset(
-          child: SocialLoginButton(
-            provider: SocialLoginProvider.google,
-            disabled: true,
-          ),
+        const PageHeading(
+          '사입의 시작부터 수령까지',
+          description: '체험용 로컬 계정을 만들어\n소매업자와 사입삼촌 화면을 번갈아 확인해요.',
         ),
-        const Info('Google 계정 연결은 준비 중이에요.'),
+        const FigmaSurface(
+          children: [
+            Section('소셜 로그인'),
+            Inset(
+              child: SocialLoginButton(
+                provider: SocialLoginProvider.google,
+                disabled: true,
+              ),
+            ),
+            Info('Google 계정 연결은 준비 중이에요.'),
+          ],
+        ),
         // TODO(auth): Enable only after Kakao Biz App registration and backend integration.
         // ActionButton('카카오로 로그인', onPressed: () => authRepository.signInWithKakao()),
-        const Section('새 로컬 계정'), Field('계정 이름', controller: label),
+        FigmaSurface(
+          children: [
+            const Section('새 로컬 계정'),
+            Field('계정 이름', controller: label),
+            const Info('이 기기에 계정을 나누어 저장해 두 역할을 바로 확인할 수 있어요.'),
+          ],
+        ),
         ActionButton(
           '로컬 계정 만들기',
           onPressed: () async {
@@ -199,22 +212,26 @@ class _LocalLoginPageState extends State<LocalLoginPage> {
           },
         ),
         if (session.accounts.isNotEmpty) ...[
-          const Section('이 기기의 계정'),
-          for (final account in session.accounts)
-            Item(
-              account.name,
-              subtitle:
-                  '${account.role?.label ?? '역할 선택 전'} · ${account.complete ? '가입 완료' : '가입 이어 하기'}',
-              onTap: () async {
-                try {
-                  await session.signIn(account.id);
-                } catch (e) {
-                  if (context.mounted) {
-                    await confirm(context, '로그인하지 못했어요', e.toString());
-                  }
-                }
-              },
-            ),
+          FigmaSurface(
+            children: [
+              const Section('이 기기의 계정'),
+              for (final account in session.accounts)
+                Item(
+                  account.name,
+                  subtitle:
+                      '${account.role?.label ?? '역할 선택 전'} · ${account.complete ? '가입 완료' : '가입 이어 하기'}',
+                  onTap: () async {
+                    try {
+                      await session.signIn(account.id);
+                    } catch (e) {
+                      if (context.mounted) {
+                        await confirm(context, '로그인하지 못했어요', e.toString());
+                      }
+                    }
+                  },
+                ),
+            ],
+          ),
         ],
       ],
     );

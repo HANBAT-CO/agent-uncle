@@ -22,14 +22,14 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
 
   static const retailerPages = [
     (
-      title: '원하는 상품을\n정확하게 전달해요',
-      description: '상품 정보부터 배송지까지 함께 공유해\n입력 실수와 배송 착오를 줄여요.',
+      title: '도매처 위치를\n정확하게 전달해요',
+      description: '주문한 도매처와 받을 곳을 함께 공유해\n사입 요청을 간편하게 전달해요.',
       icon: 'bag',
       rows: [
         (
           icon: 'shirt',
-          title: '상품·옵션·수량을 한 번에',
-          subtitle: '주문 내용을 사입삼촌과 함께 확인해요.',
+          title: '도매처와 위치를 한 번에',
+          subtitle: '주문한 도매처를 사입삼촌과 공유해요.',
         ),
         (icon: 'pin', title: '받을 곳까지 정확하게', subtitle: '배송지와 상세주소를 요청에 남겨요.'),
       ],
@@ -53,7 +53,7 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
     ),
     (
       title: '새로운 시장으로\n사입을 넓혀요',
-      description: '다른 지역의 사입삼촌과 연결하고\n우리 매장에 맞는 상품을 찾아보세요.',
+      description: '다른 지역의 사입삼촌과 연결하고\n우리 매장에 맞는 거래처를 찾아보세요.',
       icon: 'store',
       rows: [
         (
@@ -100,8 +100,8 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
         ),
         (
           icon: 'truck',
-          title: '확보부터 전달까지 이어서',
-          subtitle: '상품 확보·미송·전달 상태를 기록하고 공유해요.',
+          title: '사입부터 수령까지 이어서',
+          subtitle: '사입 완료와 소매업자 수령을 함께 확인해요.',
         ),
       ],
     ),
@@ -192,14 +192,6 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (error != null) Info(error!, error: true),
-            if (index > 0)
-              TdsTextButton(
-                size: TdsTextButtonSize.medium,
-                colorToken: 'grey600',
-                disabled: saving,
-                onPressed: () => move(index - 1),
-                child: const Text('이전'),
-              ),
             ActionButton(
               index == pages.length - 1 ? '사입삼춘 시작하기' : '다음',
               enabled: !saving,
@@ -212,6 +204,14 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
                 }
               },
             ),
+            if (index > 0)
+              TdsTextButton(
+                size: TdsTextButtonSize.medium,
+                colorToken: 'grey600',
+                disabled: saving,
+                onPressed: () => move(index - 1),
+                child: const Text('이전'),
+              ),
           ],
         ),
         children: [

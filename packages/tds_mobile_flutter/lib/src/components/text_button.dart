@@ -90,7 +90,14 @@ class _TdsTextButtonState extends State<_TdsTextButtonBody> {
     if (_pressed) setState(() => _pressed = false);
   }
 
+  void _cancel(PointerCancelEvent event) {
+    if (_pressed) setState(() => _pressed = false);
+  }
+
   Color _ink(TdsThemeData theme, bool pressed) {
+    if (pressed && theme.pressedButtonForeground != null) {
+      return theme.pressedButtonForeground!;
+    }
     final literal = button.color;
     if (literal != null) {
       return pressed ? tdsStaticPressColors[literal] ?? literal : literal;
@@ -133,8 +140,12 @@ class _TdsTextButtonState extends State<_TdsTextButtonBody> {
         behavior: HitTestBehavior.opaque,
         onPointerDown: _down,
         onPointerUp: _up,
-        // ht invokes only onPressCancel for touchcancel; Poe supplies none.
-        // Keep the source's visual until a subsequent accepted press end.
+        // 사용자 지정 눌림색은 취소 시 해제하고 기본 TDS 동작은 유지한다.
+        onPointerCancel:
+            theme.pressedButtonBackground != null ||
+                theme.pressedButtonForeground != null
+            ? _cancel
+            : null,
         child: TdsPressable(
           enabled: !button.disabled,
           activateOnEnterDown: true,
@@ -194,7 +205,8 @@ class _TdsTextButtonState extends State<_TdsTextButtonBody> {
                                 // Initial release writes an inline style, which
                                 // shadows the source's CSS-only hover rule.
                                 end: _pressed
-                                    ? theme.color('greyOpacity100')
+                                    ? theme.pressedButtonBackground ??
+                                          theme.color('greyOpacity100')
                                     : const Color(0x00000000),
                               ),
                               duration: motion.duration,

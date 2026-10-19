@@ -151,6 +151,11 @@ class TdsChipItem extends StatelessWidget {
         fg = theme.color('blue800');
       }
     }
+    if (active) {
+      bg = theme.selectedChipBackground ?? bg;
+      border = theme.selectedChipBackground ?? border;
+      fg = theme.selectedChipForeground ?? fg;
+    }
     final padding = small ? (pill ? 11.0 : 10.0) : (pill ? 13.0 : 12.0);
     return ExcludeSemantics(
       excluding: inert,
@@ -191,10 +196,11 @@ class TdsChipItem extends StatelessWidget {
                         ),
                         decoration: BoxDecoration(
                           color: pressed
-                              ? Color.alphaBlend(
-                                  theme.color('greyOpacity100'),
-                                  bg,
-                                )
+                              ? theme.pressedButtonBackground ??
+                                    Color.alphaBlend(
+                                      theme.color('greyOpacity100'),
+                                      bg,
+                                    )
                               : bg,
                           border: Border.all(color: border, width: .66),
                           borderRadius: BorderRadius.circular(
@@ -212,7 +218,9 @@ class TdsChipItem extends StatelessWidget {
                                     ? TdsTypography.t7
                                     : TdsTypography.t6,
                                 fontWeight: TdsFontWeight.semibold,
-                                color: fg,
+                                color: pressed
+                                    ? theme.pressedButtonForeground ?? fg
+                                    : fg,
                               )
                               .copyWith(height: 1.35),
                           child: Row(

@@ -182,6 +182,13 @@ class TdsButton extends StatelessWidget {
         activateOnEnterDown: true,
         keyboardPressEffect: false,
         builder: (context, pressed, hovered, focused) {
+          final brandPressed = pressed && color != TdsButtonColor.danger;
+          final background = brandPressed
+              ? theme.pressedButtonBackground ?? colors.background
+              : colors.background;
+          final foreground = brandPressed
+              ? theme.pressedButtonForeground ?? colors.foreground
+              : colors.foreground;
           final motion = pressed ? TdsMotion.rapid : TdsMotion.quick;
           return AnimatedScale(
             scale: pressed && display != TdsButtonDisplay.full ? .96 : 1,
@@ -198,9 +205,7 @@ class TdsButton extends StatelessWidget {
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    Positioned.fill(
-                      child: ColoredBox(color: colors.background),
-                    ),
+                    Positioned.fill(child: ColoredBox(color: background)),
                     SizedBox(
                       width: display == TdsButtonDisplay.inline
                           ? null
@@ -234,7 +239,7 @@ class TdsButton extends StatelessWidget {
                                     .textStyle(
                                       typography: font,
                                       fontWeight: TdsFontWeight.semibold,
-                                      color: colors.foreground,
+                                      color: foreground,
                                     )
                                     .copyWith(height: 1.252),
                                 textAlign: TextAlign.center,
@@ -281,7 +286,11 @@ class TdsButton extends StatelessWidget {
                           duration: motion.duration,
                           curve: motion,
                           color: colors.dimmer.withValues(
-                            alpha: pressed
+                            alpha:
+                                brandPressed &&
+                                    theme.pressedButtonBackground != null
+                                ? 0
+                                : pressed
                                 ? colors.dimmer.a * .26
                                 : loading && !disabled
                                 ? .26 * .13

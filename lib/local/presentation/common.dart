@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../core/navigation/app_page_route.dart';
+import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'layout.dart';
@@ -358,14 +359,12 @@ class _ActionButtonState extends State<ActionButton> {
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              FigmaIcon(
-                widget.icon!,
-                size: 20,
-                color: TdsButtonColors.resolve(
-                  TdsTheme.of(context),
-                  color,
-                  variant,
-                ).foreground,
+              Builder(
+                builder: (context) => FigmaIcon(
+                  widget.icon!,
+                  size: 20,
+                  color: controlForeground(context),
+                ),
               ),
               const SizedBox(width: 8),
               Flexible(child: Text(widget.label)),

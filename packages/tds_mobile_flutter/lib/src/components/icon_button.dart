@@ -112,7 +112,9 @@ class TdsIconButton extends StatelessWidget {
             padding: EdgeInsets.all(padding),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(radius),
-              color: variant == TdsIconButtonVariant.fill
+              color: pressed && theme.pressedButtonBackground != null
+                  ? theme.pressedButtonBackground
+                  : variant == TdsIconButtonVariant.fill
                   ? (pressed && backgroundColor == null
                         ? theme.color('greyOpacity200')
                         : background)
@@ -126,7 +128,13 @@ class TdsIconButton extends StatelessWidget {
             child: ExcludeSemantics(
               child:
                   child ??
-                  TdsAssetIcon(name: name!, color: color, size: iconSize),
+                  TdsAssetIcon(
+                    name: name!,
+                    color: pressed
+                        ? theme.pressedButtonForeground ?? color
+                        : color,
+                    size: iconSize,
+                  ),
             ),
           ),
         );

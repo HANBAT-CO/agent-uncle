@@ -71,6 +71,18 @@ class AppThemeData extends PaperlogyTheme {
   Color get primaryButtonWeakForeground => primary;
 
   @override
+  Color get pressedButtonBackground => primary;
+
+  @override
+  Color get pressedButtonForeground => TdsPalette.white;
+
+  @override
+  Color get selectedChipBackground => primary;
+
+  @override
+  Color get selectedChipForeground => TdsPalette.white;
+
+  @override
   Color color(String name) {
     if (isDark) return super.color(name);
     return switch (name) {
@@ -83,6 +95,11 @@ class AppThemeData extends PaperlogyTheme {
       'blue600' || 'blue700' || 'tBlueBadgeColor' => primary,
       'blue800' || 'blue900' => const Color(0xFF07231C),
       'tBlueBadgeBackground' => primary.withValues(alpha: .12),
+      // 연한 상태 배경 위의 작은 글자도 본문과 같은 대비를 확보한다.
+      'tGreenBadgeColor' => primary,
+      'tTealBadgeColor' => TdsPalette.teal900,
+      'tRedBadgeColor' => TdsPalette.red900,
+      'tYellowBadgeColor' => color('grey800'),
       'background' => AppColors.background,
       'floatBackground' ||
       'layeredBackground' ||
@@ -174,7 +191,58 @@ class ProfileInputTheme extends StatelessWidget {
   }
 }
 
-/// 홈 상태 칩에 TDS 배지의 상태 색상과 큰 제목 서체를 적용한다.
+/// 버튼 내부의 보조 글자·아이콘도 실제 눌림 상태의 전경색을 따른다.
+Color controlForeground(BuildContext context) =>
+    DefaultTextStyle.of(context).style.color ??
+    TdsTheme.of(context).color('grey900');
+
+/// 테두리가 필요한 필터·작은 액션에만 TDS 칩의 경계를 선명하게 적용한다.
+class OutlinedChipThemeData extends AppThemeData {
+  const OutlinedChipThemeData({
+    super.colorScheme,
+    super.primary,
+    super.platform,
+  });
+
+  @override
+  Color color(String name) => switch (name) {
+    'greyOpacity50' => super.color('grey500'),
+    'greyOpacity100' => super.color('backgroundLevel01'),
+    'greyOpacity700' => super.color('grey800'),
+    _ => super.color(name),
+  };
+
+  @override
+  OutlinedChipThemeData copyWith({
+    TdsColorPreference? colorScheme,
+    Color? primary,
+    TdsPlatform? platform,
+  }) => OutlinedChipThemeData(
+    colorScheme: colorScheme ?? this.colorScheme,
+    primary: primary ?? this.primary,
+    platform: platform ?? this.platform,
+  );
+}
+
+class OutlinedChipTheme extends StatelessWidget {
+  const OutlinedChipTheme({required this.child, super.key});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = TdsTheme.of(context);
+    return TdsTheme(
+      data: OutlinedChipThemeData(
+        colorScheme: theme.colorScheme,
+        primary: theme.primary,
+        platform: theme.platform,
+      ),
+      child: child,
+    );
+  }
+}
+
+/// 홈 상태는 TDS 배지 색상과 기본 칩 서체로 표시한다.
 class OrderStatusChipThemeData extends AppThemeData {
   const OrderStatusChipThemeData({
     required this.badgeColor,
@@ -197,7 +265,7 @@ class OrderStatusChipThemeData extends AppThemeData {
             : '${badgeColor.name}500',
       ),
       'greyOpacity100' => tokens.color('t${badge}BadgeBackground'),
-      'greyOpacity700' => tokens.color('t${badge}BadgeColor'),
+      'greyOpacity700' => super.color('grey800'),
       _ => super.color(name),
     };
   }
@@ -208,9 +276,9 @@ class OrderStatusChipThemeData extends AppThemeData {
     TdsFontWeight fontWeight = TdsFontWeight.regular,
     Color? color,
   }) => super.textStyle(
-    typography: typography == TdsTypography.t6 ? TdsTypography.t3 : typography,
+    typography: typography,
     fontWeight: typography == TdsTypography.t6
-        ? TdsFontWeight.bold
+        ? TdsFontWeight.semibold
         : fontWeight,
     color: color,
   );

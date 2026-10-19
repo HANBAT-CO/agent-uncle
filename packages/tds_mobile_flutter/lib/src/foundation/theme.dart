@@ -164,6 +164,12 @@ class TdsThemeData {
   Color? get primaryButtonWeakBackground => null;
   Color? get primaryButtonWeakForeground => null;
 
+  /// 기존 버튼의 눌림과 선택칩 색상. 미지정 시 TDS 기본 피드백을 유지한다.
+  Color? get pressedButtonBackground => null;
+  Color? get pressedButtonForeground => null;
+  Color? get selectedChipBackground => null;
+  Color? get selectedChipForeground => null;
+
   /// Resolves a fixed light token while allowing application palette overrides.
   Color fixedColor(String name) =>
       copyWith(colorScheme: TdsColorPreference.light).color(name);

@@ -19,6 +19,8 @@ class AgentUncleApp extends StatelessWidget {
     return AppScope(
       services: services!,
       child: WidgetsApp(
+        locale: const Locale('ko'),
+        supportedLocales: const [Locale('ko')],
         debugShowCheckedModeBanner: false,
         title: '사입삼춘',
         color: AppColors.background,

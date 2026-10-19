@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import '../foundation/portal.dart';
 import '../foundation/pressable.dart';
 import '../foundation/theme.dart';
+import '../foundation/text_selection.dart';
 import '../foundation/anchored_overlay.dart';
 import '../foundation/css_shadow.dart';
 import 'asset.dart';
@@ -37,7 +38,13 @@ class TdsSearchField extends StatefulWidget {
   State<TdsSearchField> createState() => _TdsSearchFieldState();
 }
 
-class _TdsSearchFieldState extends State<TdsSearchField> {
+class _TdsSearchFieldState extends State<TdsSearchField>
+    with TdsEditableSelection<TdsSearchField> {
+  @override
+  bool get selectionEnabled => !widget.disabled;
+
+  @override
+  void onSelectionTap() => widget.onTap?.call();
   late TextEditingController _controller =
       widget.controller ?? TextEditingController(text: widget.value);
   late FocusNode _focus = widget.focusNode ?? FocusNode();
@@ -128,26 +135,34 @@ class _TdsSearchFieldState extends State<TdsSearchField> {
                                 excluding: widget.disabled,
                                 child: IgnorePointer(
                                   ignoring: widget.disabled,
-                                  child: EditableText(
-                                    controller: _controller,
-                                    focusNode: _focus,
-                                    style: theme.textStyle().copyWith(
-                                      height: 1.35,
+                                  child: selectionGestures(
+                                    EditableText(
+                                      key: editableTextKey,
+                                      rendererIgnoresPointer: true,
+                                      selectionControls:
+                                          platformSelectionControls,
+                                      contextMenuBuilder: selectionMenu,
+                                      showSelectionHandles: !widget.disabled,
+                                      controller: _controller,
+                                      focusNode: _focus,
+                                      style: theme.textStyle().copyWith(
+                                        height: 1.35,
+                                      ),
+                                      cursorColor: theme.color('blue500'),
+                                      backgroundCursorColor: theme.color(
+                                        'grey400',
+                                      ),
+                                      selectionColor: theme
+                                          .color('blue400')
+                                          .withValues(alpha: .3),
+                                      readOnly:
+                                          widget.readOnly || widget.disabled,
+                                      autofocus: widget.autofocus,
+                                      keyboardType: TextInputType.text,
+                                      textInputAction: TextInputAction.search,
+                                      onChanged: widget.onChanged,
+                                      onSubmitted: widget.onSubmitted,
                                     ),
-                                    cursorColor: theme.color('blue500'),
-                                    backgroundCursorColor: theme.color(
-                                      'grey400',
-                                    ),
-                                    selectionColor: theme
-                                        .color('blue400')
-                                        .withValues(alpha: .3),
-                                    readOnly:
-                                        widget.readOnly || widget.disabled,
-                                    autofocus: widget.autofocus,
-                                    keyboardType: TextInputType.text,
-                                    textInputAction: TextInputAction.search,
-                                    onChanged: widget.onChanged,
-                                    onSubmitted: widget.onSubmitted,
                                   ),
                                 ),
                               ),

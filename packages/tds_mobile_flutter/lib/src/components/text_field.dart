@@ -5,6 +5,7 @@ import '../foundation/host.dart';
 import '../foundation/line_box.dart';
 import '../foundation/pressable.dart';
 import '../foundation/theme.dart';
+import '../foundation/text_selection.dart';
 import '../foundation/tokens.g.dart';
 import 'asset.dart';
 
@@ -168,7 +169,10 @@ class TdsTextField extends StatefulWidget {
   State<TdsTextField> createState() => _TdsTextFieldState();
 }
 
-class _TdsTextFieldState extends State<TdsTextField> {
+class _TdsTextFieldState extends State<TdsTextField>
+    with TdsEditableSelection<TdsTextField> {
+  @override
+  bool get selectionEnabled => !widget.disabled;
   late TextEditingController _controller;
   late FocusNode _focus;
   bool _visible = false, _clearFocused = false;
@@ -351,42 +355,49 @@ class _TdsTextFieldState extends State<TdsTextField> {
             ignoring: widget.disabled,
             child: ExcludeFocus(
               excluding: widget.disabled,
-              child: EditableText(
-                controller: _controller,
-                focusNode: _focus,
-                style: style,
-                cursorColor: theme.fixedColor('blue500'),
-                backgroundCursorColor: theme.color('grey400'),
-                selectionColor: theme
-                    .fixedColor('blue400')
-                    .withValues(alpha: .3),
-                selectionControls: widget.selectionControls,
-                readOnly: widget.readOnly || widget.disabled,
-                autofocus: widget.autofocus,
-                obscureText: widget.password && !_visible,
-                autocorrect: false,
-                enableSuggestions: !widget.password,
-                maxLines: widget.multiline ? null : 1,
-                minLines: 1,
-                keyboardType:
-                    widget.keyboardType ??
-                    (widget.multiline
-                        ? TextInputType.multiline
-                        : TextInputType.text),
-                textInputAction: widget.textInputAction,
-                textAlign: widget.maxLength == 1
-                    ? TextAlign.center
-                    : TextAlign.start,
-                autofillHints: widget.autofillHints,
-                inputFormatters: [
-                  ...widget.inputFormatters,
-                  if (widget.maxLength != null)
-                    LengthLimitingTextInputFormatter(widget.maxLength),
-                  if (widget.format != null) _TdsFormatter(widget.format!),
-                ],
-                onChanged: _change,
-                onSubmitted: (text) => widget.onSubmitted?.call(
-                  widget.format?.reset?.call(text) ?? text,
+              child: selectionGestures(
+                EditableText(
+                  key: editableTextKey,
+                  rendererIgnoresPointer: true,
+                  controller: _controller,
+                  focusNode: _focus,
+                  style: style,
+                  cursorColor: theme.fixedColor('blue500'),
+                  backgroundCursorColor: theme.color('grey400'),
+                  selectionColor: theme
+                      .fixedColor('blue400')
+                      .withValues(alpha: .3),
+                  selectionControls:
+                      widget.selectionControls ?? platformSelectionControls,
+                  contextMenuBuilder: selectionMenu,
+                  showSelectionHandles: !widget.disabled,
+                  readOnly: widget.readOnly || widget.disabled,
+                  autofocus: widget.autofocus,
+                  obscureText: widget.password && !_visible,
+                  autocorrect: false,
+                  enableSuggestions: !widget.password,
+                  maxLines: widget.multiline ? null : 1,
+                  minLines: 1,
+                  keyboardType:
+                      widget.keyboardType ??
+                      (widget.multiline
+                          ? TextInputType.multiline
+                          : TextInputType.text),
+                  textInputAction: widget.textInputAction,
+                  textAlign: widget.maxLength == 1
+                      ? TextAlign.center
+                      : TextAlign.start,
+                  autofillHints: widget.autofillHints,
+                  inputFormatters: [
+                    ...widget.inputFormatters,
+                    if (widget.maxLength != null)
+                      LengthLimitingTextInputFormatter(widget.maxLength),
+                    if (widget.format != null) _TdsFormatter(widget.format!),
+                  ],
+                  onChanged: _change,
+                  onSubmitted: (text) => widget.onSubmitted?.call(
+                    widget.format?.reset?.call(text) ?? text,
+                  ),
                 ),
               ),
             ),

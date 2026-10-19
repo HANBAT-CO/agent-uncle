@@ -69,7 +69,10 @@ Finder input(String label) => find.descendant(
 );
 
 Future<void> channel(WidgetTester tester, String label) async {
-  final item = find.widgetWithText(TdsChipItem, label);
+  final day = find.byKey(ValueKey('activity-day-$label'));
+  final item = day.evaluate().isNotEmpty
+      ? day
+      : find.widgetWithText(TdsChipItem, label);
   await tester.ensureVisible(item);
   await tester.tap(item);
   await settle(tester);
@@ -138,14 +141,14 @@ void main() {
 
     await tester.ensureVisible(find.byType(ProfileAvatar));
     expect(
-      tester.getCenter(find.text('프로필 사진')).dy,
+      tester.getCenter(find.text('프로필 사진 (선택)')).dy,
       lessThan(tester.getCenter(find.byType(ProfileAvatar)).dy),
     );
     expect(
       tester.getBottomLeft(find.byType(ProfileAvatar)).dy,
-      lessThan(tester.getTopLeft(find.text('프로필 사진 첨부')).dy),
+      lessThan(tester.getTopLeft(find.text('프로필 사진 (선택) 첨부')).dy),
     );
-    await tapButton(tester, '프로필 사진 첨부');
+    await tapButton(tester, '프로필 사진 (선택) 첨부');
     expect(f.session.current!.s('photoId'), isNotEmpty);
     expect(
       find.descendant(
@@ -237,11 +240,18 @@ void main() {
     await channel(tester, '동대문');
     expect(
       tester.getTopLeft(find.text('그 외')).dy,
-      greaterThan(tester.getBottomLeft(find.text('남대문')).dy),
+      equals(tester.getTopLeft(find.text('남대문')).dy),
     );
     await channel(tester, '그 외');
     await enter(tester, '사입 시장 직접 입력', '평화시장');
     await channel(tester, '평일');
+    final weekdayRects = [
+      for (final day in ['월', '화', '수', '목', '금', '토', '일'])
+        tester.getRect(find.byKey(ValueKey('activity-day-$day'))),
+    ];
+    expect(weekdayRects.map((rect) => rect.top).toSet(), hasLength(1));
+    expect(weekdayRects.first.left, greaterThanOrEqualTo(0));
+    expect(weekdayRects.last.right, lessThanOrEqualTo(390));
     await channel(tester, '토');
     await channel(tester, '야간 22–06');
     await settle(tester);

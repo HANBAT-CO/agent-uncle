@@ -144,6 +144,16 @@ class _AddressSearchPageState extends State<AddressSearchPage> {
       ],
     ),
     children: [
+      PageHeading(
+        loading
+            ? '주소 검색을 준비하고 있어요'
+            : error != null
+            ? '주소 검색을 다시 열어 주세요'
+            : '주소를 검색해 주세요',
+        description: gateway.requiresUserGesture
+            ? '새 창에서 카카오 주소검색을 열고 기본 주소를 선택해요.'
+            : '버튼을 누르면 카카오 주소검색이 바로 열려요.',
+      ),
       FigmaSurface(
         children: [
           if (loading) ...[
@@ -167,6 +177,22 @@ class _AddressSearchPageState extends State<AddressSearchPage> {
           ],
         ],
       ),
+      if (!loading && error == null)
+        const FigmaSurface(
+          children: [
+            Section('검색 후 이어서 입력해요'),
+            Item(
+              '기본 주소 선택',
+              subtitle: '도로명 주소를 고른 뒤 이전 화면으로 돌아와요.',
+              trailing: FigmaIcon('search'),
+            ),
+            Item(
+              '상세 주소 마무리',
+              subtitle: '동·층·호수는 이전 화면에서 이어서 입력해요.',
+              trailing: FigmaIcon('pin'),
+            ),
+          ],
+        ),
     ],
   );
 }

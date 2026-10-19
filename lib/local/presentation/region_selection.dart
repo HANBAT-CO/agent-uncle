@@ -100,7 +100,11 @@ class _RegionSelectionPageState extends State<RegionSelectionPage> {
                 onPressed: () => select(region),
               ),
             ]),
-            if (!metropolitan) ...[
+          ],
+        ),
+        if (!metropolitan)
+          FigmaSurface(
+            children: [
               const Section('시·군'),
               choices([
                 for (final name in cities.keys)
@@ -118,7 +122,10 @@ class _RegionSelectionPageState extends State<RegionSelectionPage> {
                   ),
               ]),
             ],
-            if (districts.isNotEmpty) ...[
+          ),
+        if (districts.isNotEmpty)
+          FigmaSurface(
+            children: [
               Section(metropolitan ? '구·군' : '$currentCity · 구'),
               choices([
                 if (!metropolitan)
@@ -134,10 +141,9 @@ class _RegionSelectionPageState extends State<RegionSelectionPage> {
                     onPressed: () => select('$path $district'),
                   ),
               ]),
+              if (region == '세종') const Info('세종시는 구 구분 없이 전체 지역을 선택해요.'),
             ],
-            if (region == '세종') const Info('세종시는 구 구분 없이 전체 지역을 선택해요.'),
-          ],
-        ),
+          ),
         if (selected.any((area) => !serviceAreaPaths.contains(area)))
           const Info('이전에 입력한 지역도 함께 표시돼요. 바꾸려면 선택한 지역에서 해제해 주세요.'),
       ],

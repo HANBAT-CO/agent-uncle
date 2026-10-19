@@ -5,6 +5,7 @@ import 'data/local_session.dart';
 import 'data/local_store.dart';
 import 'data/local_workspace.dart';
 import 'domain/models.dart';
+import 'domain/payments.dart';
 import '../remote/push_notifications.dart';
 
 class AppServices extends ChangeNotifier {
@@ -13,7 +14,12 @@ class AppServices extends ChangeNotifier {
     required this.workspace,
     required this.attachments,
     this.push,
-  }) {
+    PaymentGateway paymentGateway = const UnconnectedPaymentGateway(),
+  }) : payments = PaymentService(
+         session: session,
+         workspace: workspace,
+         gateway: paymentGateway,
+       ) {
     session.addListener(notifyListeners);
     workspace.addListener(notifyListeners);
     push?.addListener(notifyListeners);
@@ -22,6 +28,7 @@ class AppServices extends ChangeNotifier {
   final SessionRepository session;
   final WorkspaceRepository workspace;
   final AttachmentRepository attachments;
+  final PaymentService payments;
   final PushNotifications? push;
   static Future<AppServices> local(Database database) async {
     final store = LocalStore(database);

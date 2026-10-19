@@ -21,6 +21,7 @@ const billingCommands = [
   'billing.sendInvoice',
   'billing.sendInvoices',
   'billing.addAdjustment',
+  'billing.setFinalAmount',
   'billing.reportReceipt',
   'billing.confirmReceipt',
   'billing.recordSupplierRefund',
@@ -88,7 +89,7 @@ String invoiceGroupKeyOf(Data data) => [
 
 String invoiceStatusLabel(String status) => switch (status) {
   'draft' => '청구 전',
-  'sent' => '청구 완료',
+  'sent' => '청구 전송',
   'partial' => '일부 회수',
   'collected' => '전액 회수',
   _ => '확인 필요',
@@ -227,6 +228,15 @@ class InvoiceRecord extends Record {
   int get refundRequiredAmount => n('refundRequiredAmount');
   int get inquiryOpenCount => n('inquiryOpenCount');
   int get missingAmountCount => n('missingAmountCount');
+  bool get canSetFinalAmount =>
+      status == 'sent' &&
+      !b('requiresReconciliation') &&
+      !b('platformPayoutComplete') &&
+      missingAmountCount == 0 &&
+      reportedReceiptAmount == 0 &&
+      pendingReceiptCount == 0 &&
+      confirmedReceiptAmount == 0 &&
+      confirmedRefundAmount == 0;
   String get dueAt => s('dueAt');
   bool get isOverdue =>
       status != 'draft' &&
@@ -360,6 +370,8 @@ extension BillingWorkspaceView on WorkspaceRepository {
       }, operationId ?? newId());
   Future<String> addInvoiceAdjustment(Data args, {String? operationId}) =>
       workflow('wf.billing.addAdjustment', args, operationId ?? newId());
+  Future<String> setInvoiceFinalAmount(Data args, {String? operationId}) =>
+      workflow('wf.billing.setFinalAmount', args, operationId ?? newId());
   Future<String> reportInvoiceReceipt(Data args, {String? operationId}) =>
       workflow('wf.billing.reportReceipt', args, operationId ?? newId());
   Future<String> confirmInvoiceReceipt(Data args, {String? operationId}) =>

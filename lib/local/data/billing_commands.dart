@@ -33,6 +33,8 @@ String applyBilling(
       return _sendInvoices(s, actor, args);
     case 'billing.addAdjustment':
       return _addAdjustment(s, actor, args);
+    case 'billing.setFinalAmount':
+      return _setFinalAmount(s, actor, args);
     case 'billing.reportReceipt':
       return _reportReceipt(s, actor, args);
     case 'billing.confirmReceipt':
@@ -2230,6 +2232,51 @@ String _sendInvoices(MutableWorkspace s, String actor, Data args) {
     _sendOneInvoice(s, actor, item);
   }
   return '${items.length}건';
+}
+
+String _setFinalAmount(MutableWorkspace s, String actor, Data args) {
+  _requireRole(s, actor, AppRole.uncle);
+  final invoiceId = _textArg(args, 'invoiceId');
+  final invoice = InvoiceRecord(
+    invoiceId,
+    _requireFrom(s, 'invoices', invoiceId),
+  );
+  if (!_canManageInvoice(invoice.data, actor)) {
+    throw const AppFailure('청구 담당 삼촌만 최종 발행 금액을 변경할 수 있어요.');
+  }
+  _checkVersion(
+    invoice.data,
+    _orderFlowInteger(args['invoiceVersion'], '청구서 버전'),
+  );
+  if (!invoice.canSetFinalAmount ||
+      _receiptsForInvoice(
+        s,
+        invoiceId,
+      ).any((receipt) => ['reported', 'confirmed'].contains(receipt.status))) {
+    throw const AppFailure('송금 알림이나 입금 확인 전인 청구서만 최종 금액을 변경할 수 있어요.');
+  }
+  final amount = _orderFlowInteger(args['finalAmount'], '최종 발행 금액');
+  if (amount == 0) {
+    throw const AppFailure('최종 발행 금액은 0보다 커야 해요.');
+  }
+  final delta = amount - invoice.adjustedTotalAmount;
+  if (delta == 0) return invoiceId;
+  // 현장 지급 원금과 배분을 보존하고 최종 금액의 변경 내역만 기록한다.
+  _putRecord(s, 'invoiceAdjustments', 'invoice-adjustment:${newId()}', {
+    'invoiceId': invoiceId,
+    'kind': delta > 0 ? 'charge' : 'discount',
+    'amount': delta.abs(),
+    'reason': '최종 발행 금액 변경',
+    'actorId': actor,
+    'previousAmount': invoice.adjustedTotalAmount,
+    'finalAmount': amount,
+    'readers': billingReadersOf(invoice.data),
+    'createdAt': _now(),
+    'updatedAt': _now(),
+    'version': 0,
+  });
+  _rebuildInvoice(s, invoiceId);
+  return invoiceId;
 }
 
 String _addAdjustment(MutableWorkspace s, String actor, Data args) {

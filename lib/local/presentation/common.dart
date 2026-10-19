@@ -47,11 +47,13 @@ class PageFrame extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.bottom,
+    this.body,
     this.header,
     this.navigationLeading,
     this.navigationSubtitle,
     this.reserveNavigationSubtitle = false,
     this.showHeaderDivider = true,
+    this.compactHeader = false,
     this.reverse = false,
     this.scrollController,
     this.back = true,
@@ -63,8 +65,10 @@ class PageFrame extends StatelessWidget {
   final String? navigationSubtitle;
   final bool reserveNavigationSubtitle;
   final bool showHeaderDivider;
+  final bool compactHeader;
   final List<Widget> children;
   final Widget? trailing, bottom, header;
+  final Widget? body;
   final Widget? navigationLeading;
   final bool back, reverse;
   final ScrollController? scrollController;
@@ -88,7 +92,12 @@ class PageFrame extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
-                      padding: EdgeInsets.fromLTRB(back ? 12 : 24, 12, 16, 12),
+                      padding: EdgeInsets.fromLTRB(
+                        back ? 12 : 24,
+                        12,
+                        16,
+                        compactHeader ? 4 : 12,
+                      ),
                       child: Row(
                         children: [
                           if (back) ...[
@@ -156,26 +165,28 @@ class PageFrame extends StatelessWidget {
             ),
             ?header,
             Expanded(
-              child: SingleChildScrollView(
-                key: PageStorageKey(scrollKey ?? title),
-                reverse: reverse,
-                controller: scrollController,
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                child: SafeArea(
-                  top: false,
-                  bottom: bottom == null,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const TdsSpacing(8),
-                      if (subtitle != null) PageHeading(subtitle!),
-                      ...children,
-                      const TdsSpacing(24),
-                    ],
-                  ),
-                ),
-              ),
+              child: body != null
+                  ? SafeArea(top: false, child: body!)
+                  : SingleChildScrollView(
+                      key: PageStorageKey(scrollKey ?? title),
+                      reverse: reverse,
+                      controller: scrollController,
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      child: SafeArea(
+                        top: false,
+                        bottom: bottom == null,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (!compactHeader) const TdsSpacing(8),
+                            if (subtitle != null) PageHeading(subtitle!),
+                            ...children,
+                            const TdsSpacing(24),
+                          ],
+                        ),
+                      ),
+                    ),
             ),
             if (bottom != null) SafeArea(top: false, child: bottom!),
           ],
@@ -191,16 +202,39 @@ class Section extends StatelessWidget {
     this.padding = const EdgeInsets.fromLTRB(24, 24, 24, 8),
     this.typography = TdsTypography.t5,
     this.fontWeight = TdsFontWeight.semibold,
+    this.count,
+    this.countTypography,
     super.key,
   });
   final String title;
+  final String? count;
+  final TdsTypography? countTypography;
   final EdgeInsetsGeometry padding;
   final TdsTypography typography;
   final TdsFontWeight fontWeight;
   @override
   Widget build(BuildContext context) => Padding(
     padding: padding,
-    child: TdsText(title, typography: typography, fontWeight: fontWeight),
+    child: count == null
+        ? TdsText(title, typography: typography, fontWeight: fontWeight)
+        : Row(
+            children: [
+              Expanded(
+                child: TdsText(
+                  title,
+                  typography: typography,
+                  fontWeight: fontWeight,
+                ),
+              ),
+              const TdsSpacing(8, direction: Axis.horizontal),
+              TdsText(
+                count!,
+                typography: countTypography ?? typography,
+                fontWeight: fontWeight,
+                textAlign: TextAlign.right,
+              ),
+            ],
+          ),
   );
 }
 
@@ -493,17 +527,19 @@ class Choices extends StatelessWidget {
     required this.options,
     required this.value,
     required this.onChanged,
+    this.stacked = false,
     this.padding = const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
     super.key,
   });
   final List<String> options;
   final String value;
   final ValueChanged<String> onChanged;
+  final bool stacked;
   final EdgeInsetsGeometry padding;
   @override
   Widget build(BuildContext context) => Inset(
     padding: padding,
-    child: TdsTheme.of(context).platform.fontScale > 130
+    child: stacked || TdsTheme.of(context).platform.fontScale > 130
         ? Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

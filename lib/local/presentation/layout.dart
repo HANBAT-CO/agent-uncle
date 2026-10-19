@@ -217,14 +217,15 @@ class PageHeading extends StatelessWidget {
 }
 
 class QuantityRow extends StatelessWidget {
-  const QuantityRow(this.label, this.value, {super.key});
+  const QuantityRow(this.label, this.value, {this.leftRatio = 58, super.key});
   final String label, value;
+  final double leftRatio;
   @override
   Widget build(BuildContext context) => TdsTableRow(
     left: Text(label),
     right: Text(value),
     align: TdsTableRowAlign.spaceBetween,
-    leftRatio: 58,
+    leftRatio: leftRatio,
     rightFontWeight: TdsFontWeight.semibold,
   );
 }

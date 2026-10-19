@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'package:flutter/services.dart' show TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../core/media/native_media_picker.dart';
@@ -545,6 +547,7 @@ class _ChatListState extends State<ChatList> {
     return Column(
       children: [
         if (!retailer) audienceTabs,
+        const TdsSpacing(12),
         AppSearchField(
           placeholder: retailer ? '사입삼촌 검색' : '거래처 검색',
           onChanged: (v) => setState(() => query = v),
@@ -556,64 +559,74 @@ class _ChatListState extends State<ChatList> {
             retailer ? '대화할 사입삼촌이 없어요' : '대화할 거래처가 없어요',
             icon: 'chat',
           ),
-        for (final a in partners)
-          Builder(
-            builder: (context) {
-              final rows = messages.where(
-                (m) => m.s('senderId') == a.id || m.s('recipientId') == a.id,
-              );
-              final unread = rows
-                  .where(
-                    (m) =>
-                        m.s('recipientId') == app.session.current!.id &&
-                        !m.b('read'),
-                  )
-                  .length;
-              return FigmaSurface(
-                children: [
-                  TdsListRow(
-                    left: ProfileAvatar(a),
-                    contents: TdsListRowTexts(
-                      type: TdsListRowTextType.row2TypeA,
-                      top: Text(a.name),
-                      topProps: const TdsListRowTextStyle(maxLines: 1),
-                      bottomProps: const TdsListRowTextStyle(
-                        maxLines: 2,
-                        typography: TdsTypography.t7,
+        if (partners.isNotEmpty)
+          FigmaSurface(
+            children: [
+              for (final (index, a) in partners.indexed)
+                Builder(
+                  builder: (context) {
+                    final rows = messages.where(
+                      (m) =>
+                          m.s('senderId') == a.id || m.s('recipientId') == a.id,
+                    );
+                    final unread = rows
+                        .where(
+                          (m) =>
+                              m.s('recipientId') == app.session.current!.id &&
+                              !m.b('read'),
+                        )
+                        .length;
+                    return TdsListRow(
+                      border: index == 0
+                          ? TdsListRowBorder.none
+                          : TdsListRowBorder.indented,
+                      verticalPadding: TdsListRowVerticalPadding.large,
+                      left: ProfileAvatar(a),
+                      contents: TdsListRowTexts(
+                        type: TdsListRowTextType.row2TypeA,
+                        top: Text(a.name),
+                        topProps: const TdsListRowTextStyle(
+                          maxLines: 1,
+                          typography: TdsTypography.t5,
+                          fontWeight: TdsFontWeight.bold,
+                        ),
+                        bottomProps: const TdsListRowTextStyle(
+                          maxLines: 2,
+                          typography: TdsTypography.t7,
+                        ),
+                        bottom: Text(
+                          rows.isEmpty
+                              ? '대화를 시작해 보세요'
+                              : rows.first.b('deleted')
+                              ? deletedMessageLabel
+                              : rows.first.s('body').isEmpty
+                              ? '사진'
+                              : rows.first.s('body'),
+                        ),
                       ),
-                      bottom: Text(
-                        rows.isEmpty
-                            ? '대화를 시작해 보세요'
-                            : rows.first.b('deleted')
-                            ? deletedMessageLabel
-                            : rows.first.s('body').isEmpty
-                            ? '사진'
-                            : rows.first.s('body'),
-                      ),
-                    ),
-                    right: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        if (rows.isNotEmpty)
-                          TdsText(
-                            displayTime(
-                              rows.first.s('createdAt'),
-                            ).split(' ').last,
-                            typography: TdsTypography.t7,
-                            color: TdsTheme.of(context).color('grey600'),
-                          ),
-                        if (unread > 0) ...[
-                          const TdsSpacing(6),
-                          StatusBadge('$unread'),
+                      right: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (rows.isNotEmpty)
+                            TdsText(
+                              displayTime(
+                                rows.first.s('createdAt'),
+                              ).split(' ').last,
+                              typography: TdsTypography.t7,
+                              color: TdsTheme.of(context).color('grey600'),
+                            ),
+                          if (unread > 0) ...[
+                            const TdsSpacing(6),
+                            StatusBadge('$unread'),
+                          ],
                         ],
-                      ],
-                    ),
-                    onPressed: () => openPage(context, ChatPage(a.id)),
-                  ),
-                ],
-              );
-            },
+                      ),
+                      onPressed: () => openPage(context, ChatPage(a.id)),
+                    );
+                  },
+                ),
+            ],
           ),
       ],
     );
@@ -637,12 +650,19 @@ class _ChatPageState extends State<ChatPage> {
   final body = TextEditingController();
   final conversationScroll = ScrollController();
   final mediaSheet = TdsBottomSheetController();
-  List<String> photos = [];
   String messageId = newId();
   late String requestId = widget.requestId;
   bool sending = false, pickingMedia = false;
   bool changingBlock = false;
   String? sendError;
+
+  void scrollConversationToLatest() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && conversationScroll.hasClients) {
+        conversationScroll.jumpTo(0);
+      }
+    });
+  }
 
   Future<void> changeBlock() async {
     if (changingBlock || sending) return;
@@ -674,7 +694,7 @@ class _ChatPageState extends State<ChatPage> {
     if (sending) {
       return;
     }
-    final sentBody = body.text, sentPhotos = List<String>.of(photos);
+    final sentBody = body.text;
     setState(() {
       sending = true;
       sendError = null;
@@ -684,60 +704,21 @@ class _ChatPageState extends State<ChatPage> {
         widget.peerId,
         messageId,
         sentBody,
-        sentPhotos,
+        const [],
         requestId: requestId,
       );
       if (mounted) {
         setState(() {
           if (body.text == sentBody) body.clear();
-          photos.removeWhere(sentPhotos.contains);
           messageId = newId();
         });
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && conversationScroll.hasClients) {
-            conversationScroll.jumpTo(0);
-          }
-        });
+        scrollConversationToLatest();
       }
     } catch (e) {
       if (mounted) setState(() => sendError = e.toString());
     } finally {
       if (mounted) setState(() => sending = false);
     }
-  }
-
-  Future<void> chooseRequest() async {
-    final app = AppScope.read(context);
-    final result = await openPage<String>(
-      context,
-      PageFrame(
-        title: '대화에 연결할 요청',
-        children: [
-          Builder(
-            builder: (context) =>
-                Item('요청 연결 안 함', onTap: () => Navigator.pop(context, '')),
-          ),
-          for (final r
-              in app.workspace
-                  .records('requests')
-                  .where(
-                    (r) =>
-                        r.s('retailerId') == widget.peerId ||
-                        r.s('uncleId') == widget.peerId,
-                  ))
-            Builder(
-              builder: (context) => Item(
-                requestTitle(r.data),
-                subtitle: isWholesalerOnlyRequest(r.data)
-                    ? '도매처 ${requestWholesalers(r.data).length}곳'
-                    : r.s('option'),
-                onTap: () => Navigator.pop(context, r.id),
-              ),
-            ),
-        ],
-      ),
-    );
-    if (result != null && mounted) setState(() => requestId = result);
   }
 
   final marked = <String>{};
@@ -778,21 +759,34 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> attachPhoto() async {
     if (sending || pickingMedia) return;
-    final source = await choosePhotoSource();
-    if (source == null || !mounted) return;
+    final app = AppScope.read(context);
+    final actorId = app.session.current?.id;
     setState(() {
       pickingMedia = true;
       sendError = null;
     });
     try {
+      final source = await choosePhotoSource();
+      if (source == null || !mounted) return;
       final selection = await mediaPicker.pickImage(source: source);
       if (selection == null || !mounted) return;
-      final id = await AppScope.read(
+      final approved = await openPage<bool>(
         context,
-      ).attachments.save(selection.name, selection.bytes, selection.mime);
-      if (mounted) {
-        setState(() => photos.add(id));
+        _ChatPhotoPreviewPage(selection),
+      );
+      if (approved != true || !mounted || app.session.current?.id != actorId) {
+        return;
       }
+      final id = await app.attachments.save(
+        selection.name,
+        selection.bytes,
+        selection.mime,
+      );
+      if (!mounted || app.session.current?.id != actorId) return;
+      await app.workspace.sendMessage(widget.peerId, newId(), '', [
+        id,
+      ], requestId: requestId);
+      if (mounted) scrollConversationToLatest();
     } catch (error) {
       if (mounted) setState(() => sendError = error.toString());
     } finally {
@@ -815,6 +809,11 @@ class _ChatPageState extends State<ChatPage> {
         peer = app.workspace.profile(widget.peerId);
     final blocked = app.workspace.isChatBlocked(widget.peerId);
     final blockedByMe = app.workspace.hasBlockedUser(widget.peerId);
+    final sendColors = TdsButtonColors.resolve(
+      TdsTheme.of(context),
+      TdsButtonColor.primary,
+      TdsButtonVariant.fill,
+    );
     final rows = app.workspace
         .records('messages')
         .where(
@@ -848,7 +847,7 @@ class _ChatPageState extends State<ChatPage> {
     return TdsBottomSheetProvider(
       controller: mediaSheet,
       child: PageFrame(
-        title: peer?.name ?? '채팅',
+        title: peer?.name ?? '대화하기',
         navigationLeading: peer == null
             ? null
             : ExcludeSemantics(child: ProfileAvatar(peer, size: 36)),
@@ -880,23 +879,13 @@ class _ChatPageState extends State<ChatPage> {
         header: requestId.isNotEmpty && MediaQuery.sizeOf(context).height > 600
             ? FigmaSurface(
                 children: [
-                  TdsListRow(
-                    left: const FigmaIcon('bag'),
-                    contents: TdsListRowTexts(
-                      type: TdsListRowTextType.row2TypeD,
-                      top: const Text('연결된 요청 보기'),
-                      bottom: Text(
-                        requestTitle(
-                          app.workspace.request(requestId)?.data ?? const {},
-                        ),
-                      ),
-                      bottomProps: const TdsListRowTextStyle(
-                        maxLines: 1,
-                        typography: TdsTypography.t6,
-                      ),
+                  Item(
+                    '관련 요청',
+                    subtitle: requestTitle(
+                      app.workspace.request(requestId)?.data ?? const {},
                     ),
-                    withArrow: true,
-                    onPressed: () =>
+                    leading: const FigmaIcon('bag'),
+                    onTap: () =>
                         openPage(context, RequestDetailPage(requestId)),
                   ),
                 ],
@@ -904,6 +893,7 @@ class _ChatPageState extends State<ChatPage> {
             : null,
         bottom: FigmaSurface(
           margin: 12,
+          padding: const EdgeInsets.all(8),
           children: [
             if (sendError != null) Info(sendError!, error: true),
             if (blocked)
@@ -912,61 +902,42 @@ class _ChatPageState extends State<ChatPage> {
                     ? '차단한 사용자예요. 차단을 해제하면 다시 대화할 수 있어요.'
                     : '지금은 이 사용자와 대화할 수 없어요.',
               )
-            else ...[
-              TdsTextField(
-                controller: body,
-                placeholder: '메시지를 입력하세요',
-                semanticLabel: '메시지',
-                variant: TdsTextFieldVariant.box,
-                paddingTop: 0,
-                paddingBottom: 8,
-                onSubmitted: (_) => send(),
+            else
+              Row(
+                children: [
+                  TdsIconButton(
+                    semanticLabel: '사진 첨부',
+                    disabled: sending || pickingMedia,
+                    onPressed: sending || pickingMedia ? null : attachPhoto,
+                    child: const FigmaIcon('camera'),
+                  ),
+                  Expanded(
+                    child: TdsTextField(
+                      controller: body,
+                      placeholder: '메시지 입력',
+                      semanticLabel: '메시지',
+                      variant: TdsTextFieldVariant.box,
+                      paddingTop: 0,
+                      paddingBottom: 0,
+                      textInputAction: TextInputAction.send,
+                      onSubmitted: (_) => send(),
+                    ),
+                  ),
+                  TdsIconButton(
+                    semanticLabel: '메시지 전송',
+                    variant: TdsIconButtonVariant.fill,
+                    backgroundColor: sendColors.background,
+                    disabled: sending,
+                    onPressed: sending ? null : send,
+                    child: sending
+                        ? TdsLoaderAnimation(
+                            size: 24,
+                            color: sendColors.foreground,
+                          )
+                        : FigmaIcon('send', color: sendColors.foreground),
+                  ),
+                ],
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    TdsIconButton(
-                      semanticLabel: photos.isEmpty
-                          ? '사진 첨부'
-                          : '사진 추가, ${photos.length}장 첨부됨',
-                      disabled: sending || pickingMedia,
-                      onPressed: sending || pickingMedia ? null : attachPhoto,
-                      child: FigmaIcon('camera', selected: photos.isNotEmpty),
-                    ),
-                    if (photos.isNotEmpty) StatusBadge('${photos.length}'),
-                    const SizedBox(width: 8),
-                    TdsIconButton(
-                      semanticLabel: requestId.isEmpty ? '요청 연결' : '연결된 요청 변경',
-                      disabled: sending,
-                      variant: requestId.isEmpty
-                          ? TdsIconButtonVariant.clear
-                          : TdsIconButtonVariant.fill,
-                      backgroundColor: TdsTheme.of(context).color('blue50'),
-                      onPressed: sending ? null : chooseRequest,
-                      child: FigmaIcon('link', selected: requestId.isNotEmpty),
-                    ),
-                    const Spacer(),
-                    const SizedBox(width: 8),
-                    TdsButton(
-                      size: TdsButtonSize.large,
-                      semanticLabel: '메시지 전송',
-                      loading: sending,
-                      disabled: sending,
-                      onPressed: send,
-                      child: FigmaIcon(
-                        'send',
-                        color: TdsButtonColors.resolve(
-                          TdsTheme.of(context),
-                          TdsButtonColor.primary,
-                          TdsButtonVariant.fill,
-                        ).foreground,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ],
         ),
         children: [
@@ -989,42 +960,7 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
             if (m.b('system'))
-              FigmaSurface(
-                margin: 32,
-                children: [
-                  TdsListRow(
-                    verticalPadding: TdsListRowVerticalPadding.small,
-                    contents: TdsListRowTexts(
-                      type: TdsListRowTextType.row2TypeD,
-                      top: Text(
-                        '업무 기록 · ${displayTime(m.s('createdAt')).split(' ').last}',
-                      ),
-                      bottom: Text(m.s('body')),
-                      topProps: const TdsListRowTextStyle(
-                        typography: TdsTypography.t7,
-                      ),
-                      bottomProps: const TdsListRowTextStyle(
-                        typography: TdsTypography.t6,
-                        fontWeight: TdsFontWeight.medium,
-                      ),
-                    ),
-                    withArrow:
-                        m.s('invoiceId').isNotEmpty ||
-                        m.s('requestId').isNotEmpty,
-                    onPressed: m.s('invoiceId').isNotEmpty
-                        ? () => openPage(
-                            context,
-                            InvoiceDetailPage(invoiceId: m.s('invoiceId')),
-                          )
-                        : m.s('requestId').isEmpty
-                        ? null
-                        : () => openPage(
-                            context,
-                            RequestDetailPage(m.s('requestId')),
-                          ),
-                  ),
-                ],
-              )
+              _ChatWorkRecordCard(message: m)
             else
               Inset(
                 child: Align(
@@ -1039,35 +975,9 @@ class _ChatPageState extends State<ChatPage> {
                       ChatMessageActions(
                         key: ValueKey(m.id),
                         message: m,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: m.s('senderId') == me.id
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.start,
-                          children: [
-                            TdsBubble(
-                              withTail: false,
-                              background: m.s('senderId') == me.id
-                                  ? TdsBubbleBackground.blue
-                                  : TdsBubbleBackground.grey,
-                              child: TdsText(
-                                m.b('deleted')
-                                    ? deletedMessageLabel
-                                    : m.s('body').isEmpty
-                                    ? '사진'
-                                    : m.s('body'),
-                                typography: TdsTypography.t5,
-                                color: TdsTheme.of(context).color(
-                                  m.s('senderId') == me.id
-                                      ? 'white'
-                                      : 'grey900',
-                                ),
-                              ),
-                            ),
-                            if (!m.b('deleted'))
-                              for (final id in m.list('attachments'))
-                                AttachmentPreview(id, compact: true),
-                          ],
+                        child: _ChatMessageContent(
+                          message: m,
+                          mine: m.s('senderId') == me.id,
                         ),
                       ),
                       if (!m.b('deleted') &&
@@ -1111,10 +1021,10 @@ class _ChatPageState extends State<ChatPage> {
                             if (mounted && messageId == m.id) {
                               setState(() {
                                 body.clear();
-                                photos = [];
                                 messageId = newId();
                               });
                             }
+                            if (mounted) scrollConversationToLatest();
                           },
                         ),
                     ],
@@ -1139,17 +1049,276 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: () => openPage(context, BackorderReplyPage(requestId)),
             ),
           ],
-          for (final id in photos) AttachmentPreview(id, compact: true),
-          if (photos.isNotEmpty)
-            Inset(
-              child: TdsTextButton(
-                size: TdsTextButtonSize.small,
-                onPressed: sending ? null : () => setState(() => photos = []),
-                child: const Text('첨부 삭제'),
-              ),
-            ),
         ],
       ),
+    );
+  }
+}
+
+class _ChatMessageContent extends StatelessWidget {
+  const _ChatMessageContent({required this.message, required this.mine});
+
+  final Record message;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final attachments = message.b('deleted')
+        ? const <String>[]
+        : message.list('attachments');
+    final hasAttachments = attachments.isNotEmpty;
+    final hasBody = message.s('body').isNotEmpty;
+    final showBubble = message.b('deleted') || hasBody || !hasAttachments;
+    final bubbleLabel = message.b('deleted')
+        ? deletedMessageLabel
+        : hasBody
+        ? message.s('body')
+        : '메시지';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: mine
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
+      children: [
+        for (final id in attachments) ...[
+          _ChatPhotoPreview(id, mine: mine),
+          if (showBubble || id != attachments.last) const TdsSpacing(8),
+        ],
+        if (showBubble)
+          TdsBubble(
+            withTail: false,
+            background: mine
+                ? TdsBubbleBackground.blue
+                : TdsBubbleBackground.grey,
+            child: TdsText(
+              bubbleLabel,
+              typography: TdsTypography.t5,
+              color: TdsTheme.of(context).color(mine ? 'white' : 'grey900'),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ChatPhotoPreviewPage extends StatelessWidget {
+  const _ChatPhotoPreviewPage(this.selection);
+
+  final NativeMediaSelection selection;
+
+  @override
+  Widget build(BuildContext context) => PageFrame(
+    title: '사진 확인',
+    bottom: ActionButton(
+      '사진 전송',
+      onPressed: () => Navigator.of(context).pop(true),
+    ),
+    children: [
+      const Info('상대방에게 보낼 사진을 확인해 주세요.'),
+      Inset(
+        child: LayoutBuilder(
+          builder: (context, constraints) => TdsAssetImage.memory(
+            selection.bytes,
+            alt: '전송 전 사진 미리보기',
+            frameShape: TdsAssetFrameShape(
+              width: constraints.maxWidth,
+              height: MediaQuery.sizeOf(context).height * .55,
+            ),
+            scaleType: TdsAssetScaleType.fit,
+            errorBuilder: (_, _, _) => const Info('사진 미리보기를 불러오지 못했어요.'),
+          ),
+        ),
+      ),
+      ActionButton(
+        '취소',
+        weak: true,
+        onPressed: () => Navigator.of(context).pop(false),
+      ),
+    ],
+  );
+}
+
+class _ChatPhotoPreview extends StatefulWidget {
+  const _ChatPhotoPreview(this.id, {required this.mine});
+
+  final String id;
+  final bool mine;
+
+  @override
+  State<_ChatPhotoPreview> createState() => _ChatPhotoPreviewState();
+}
+
+class _ChatPhotoPreviewState extends State<_ChatPhotoPreview> {
+  Future<Uint8List>? future;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    future ??= AppScope.read(context).attachments.bytes(widget.id);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ChatPhotoPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id) {
+      future = AppScope.read(context).attachments.bytes(widget.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final meta = AppScope.of(
+      context,
+    ).workspace.snapshot.get('attachments', widget.id);
+    if (meta == null) return const Info('사진을 찾을 수 없어요.');
+    final theme = TdsTheme.of(context);
+    final frameShape = TdsAssetFrameShape(
+      width: 196,
+      height: 196,
+      radius: TdsAssetFrames.squareLarge.radius,
+    );
+    return FutureBuilder<Uint8List>(
+      future: future,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return TdsText(
+            '사진을 열지 못했어요.',
+            typography: TdsTypography.t7,
+            color: theme.color('grey600'),
+          );
+        }
+        if (!snapshot.hasData) {
+          return TdsAssetFrame(
+            shape: frameShape,
+            backgroundColor: theme.color(widget.mine ? 'blue50' : 'grey100'),
+            content: const TdsLoader(),
+          );
+        }
+        return TdsTextButton(
+          size: TdsTextButtonSize.medium,
+          semanticLabel: '사진 크게 보기',
+          onPressed: () =>
+              openPage(context, _ChatPhotoViewerPage(snapshot.data!)),
+          child: TdsAssetImage.memory(
+            snapshot.data!,
+            alt: meta.s('name').isEmpty ? '전송한 사진' : meta.s('name'),
+            frameShape: frameShape,
+            scaleType: TdsAssetScaleType.fill,
+            backgroundColor: theme.color(widget.mine ? 'blue50' : 'grey100'),
+            errorBuilder: (_, _, _) => TdsText(
+              '사진 형식을 확인해 주세요.',
+              typography: TdsTypography.t7,
+              color: theme.color('grey600'),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ChatPhotoViewerPage extends StatelessWidget {
+  const _ChatPhotoViewerPage(this.bytes);
+
+  final Uint8List bytes;
+
+  @override
+  Widget build(BuildContext context) => PageFrame(
+    title: '사진 보기',
+    body: LayoutBuilder(
+      // 사용자가 승인한 사진 보기 화면 한정 표준 확대·이동 동작.
+      builder: (context, constraints) => InteractiveViewer(
+        minScale: 1,
+        maxScale: 5,
+        child: TdsAssetImage.memory(
+          bytes,
+          alt: '대화 사진 원본',
+          frameShape: TdsAssetFrameShape(
+            width: constraints.maxWidth,
+            height: constraints.maxHeight,
+          ),
+          scaleType: TdsAssetScaleType.fit,
+          errorBuilder: (_, _, _) => const Info('사진을 열지 못했어요.'),
+        ),
+      ),
+    ),
+    children: const [],
+  );
+}
+
+class _ChatWorkRecordCard extends StatelessWidget {
+  const _ChatWorkRecordCard({required this.message});
+
+  final Record message;
+
+  @override
+  Widget build(BuildContext context) {
+    final app = AppScope.of(context);
+    final request = message.s('requestId').isEmpty
+        ? null
+        : app.workspace.request(message.s('requestId'));
+    final stageLabel = request?.receiptComplete == true
+        ? request!.stageLabelFor(app.session.current!.role!)
+        : request?.statusLabel;
+    final relatedTitle = request == null ? null : requestTitle(request.data);
+    return FigmaSurface(
+      margin: 24,
+      children: [
+        Inset(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const TdsBadge(
+                    size: TdsBadgeSize.small,
+                    variant: TdsBadgeVariant.weak,
+                    color: TdsBadgeColor.blue,
+                    child: Text('업무 기록'),
+                  ),
+                  if (stageLabel != null)
+                    TdsBadge(
+                      size: TdsBadgeSize.small,
+                      variant: TdsBadgeVariant.weak,
+                      color: TdsBadgeColor.elephant,
+                      child: Text('현재 $stageLabel'),
+                    ),
+                ],
+              ),
+              const TdsSpacing(12),
+              TdsText(
+                message.s('body'),
+                typography: TdsTypography.t5,
+                fontWeight: TdsFontWeight.medium,
+              ),
+              const TdsSpacing(12),
+              TdsText(
+                displayTime(message.s('createdAt')).split(' ').last,
+                typography: TdsTypography.t7,
+                color: TdsTheme.of(context).color('grey600'),
+              ),
+            ],
+          ),
+        ),
+        if (message.s('invoiceId').isNotEmpty)
+          Item(
+            '관련 청구 보기',
+            onTap: () => openPage(
+              context,
+              InvoiceDetailPage(invoiceId: message.s('invoiceId')),
+            ),
+          )
+        else if (message.s('requestId').isNotEmpty)
+          Item(
+            '관련 요청 열기',
+            subtitle: relatedTitle,
+            onTap: () =>
+                openPage(context, RequestDetailPage(message.s('requestId'))),
+          ),
+      ],
     );
   }
 }

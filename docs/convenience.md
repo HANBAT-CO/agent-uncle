@@ -14,7 +14,26 @@
 - canonical 결제 모드는 `advance`, `direct`, `review` 세 가지만 사용한다.
 - 과거 값 `advance_request`, `direct_paid`, `needs_check`는 읽을 때만 각각 `advance`, `direct`, `review`로 변환한다.
 - 반복 요청, 즐겨찾기 불러오기, 과거 요청 재사용은 항상 `review`로 시작한다.
+- 요청 작성·변경 화면에는 `대납 요청`, `직접 결제`만 표시한다. 내부 호환 값 `review`는 미선택으로 표시하며, 제출 전에 도매처별 결제 방식을 직접 선택해야 한다.
 - 직접 결제 여부나 과거 지급/청구/인계 민감 필드는 재사용 데이터에 복사하지 않는다.
+
+## 즐겨찾기 불러오기
+- 이름과 위치가 모두 빈 도매처 작성 항목부터 채운다. 작성 중인 항목은 덮어쓰지 않는다.
+- 빈 항목이 없으면 새 항목을 추가하며, 전체 도매처는 최대 10곳이다.
+- 이미 작성한 도매처와 중복되는 즐겨찾기는 다시 추가하지 않는다.
+- 새 요청과 도매처 변경 협의에서 같은 규칙을 사용한다.
+
+## 도매처 단위 변경·취소 협의
+- `requestType=wholesaler` 요청은 상품명·옵션·수량 대신 도매처 이름·위치·결제 방식과 수령 정보를 변경한다. 기존 상품형 요청의 데이터와 협의 방식은 호환을 유지한다.
+- 취소 협의에서는 취소할 도매처를 선택한다. 일부 취소는 선택한 도매처만 활성 목록에서 제거하고, 전체 취소는 기존 요청 전체 취소 절차로 처리한다.
+- 승인 전후의 도매처 목록과 취소 사유는 서버가 생성한 스냅샷으로 보존한다. 전달·수령 기록이 있는 도매처형 요청은 이 방식으로 취소할 수 없다.
+- 서버 반영에는 `202610160005_wholesaler_batch_proposals.sql`이 필요하다. 요청 버전·참여자 권한·중복 명령 검사는 기존 명령 경로에서 유지한다.
+
+## 대화 사진과 업무 기록
+- 갤러리·카메라에서 선택한 사진은 큰 미리보기로 먼저 확인한다. `사진 전송`을 누른 뒤에만 업로드하고 사진 메시지를 보낸다. 취소하거나 뒤로 돌아가면 전송하지 않는다. 입력 중인 텍스트는 별도로 남겨 두며, 실패한 사진은 같은 메시지 ID로 다시 보낸다.
+- 대화에서는 사진을 큰 미리보기로 표시하고 파일명·용량은 표시하지 않는다. 보낸 사진은 오른쪽, 받은 사진은 왼쪽에 배치한다.
+- 업무 기록에는 관련 요청, 현재 단계, 시간과 상세 화면 이동을 표시한다. 현재 상태는 과거 이벤트 발생 당시 상태와 혼동하지 않도록 `현재`를 붙인다.
+- [카카오톡 공식 사진 전송 안내](https://talktips.kakao.com/easyread/content/40)처럼 선택 후 확인·전송 단계를 둔다. 대화 입력창에는 사진과 메시지 전송만 표시한다.
 
 ## 요청 데이터 원칙
 - 도매처 목록과 수령 메타데이터는 원본 `drafts` / `requests` 레코드에만 저장한다.
@@ -49,3 +68,5 @@
 ## 로컬/SQL 검증
 - 로컬 명령/위젯 회귀: `flutter test --no-pub test/local/convenience_commands_test.dart test/local/convenience_widget_test.dart`
 - SQL 핸들러 회귀: `supabase test db supabase/tests/convenience_command_test.sql`
+- 도매처 협의 검증: `flutter test --no-pub test/local/wholesaler_payload_validation_test.dart test/local/wholesaler_proposal_ui_test.dart test/local/workspace_test.dart`
+- SQL 협의 권한·버전·중복 검증: `supabase test db supabase/tests/wholesaler_proposal_safety_test.sql`

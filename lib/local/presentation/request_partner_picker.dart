@@ -25,12 +25,13 @@ class RequestPartnerCard extends StatelessWidget {
     final working = account.b('working');
     return FigmaSurface(
       tinted: selected,
+      padding: EdgeInsets.zero,
       children: [
         Semantics(
           selected: selected,
           child: TdsListRow(
             verticalPadding: TdsListRowVerticalPadding.large,
-            left: ProfileAvatar(account, size: 64),
+            left: ProfileAvatar(account, size: 48),
             leftAlignment: TdsListRowAlignment.top,
             onPressed: onPressed,
             contents: Column(
@@ -39,7 +40,7 @@ class RequestPartnerCard extends StatelessWidget {
                 TdsText(
                   account.name,
                   typography: TdsTypography.t5,
-                  fontWeight: TdsFontWeight.semibold,
+                  fontWeight: TdsFontWeight.bold,
                   color: selected ? theme.color('blue600') : null,
                 ),
                 const TdsSpacing(8),
@@ -64,7 +65,7 @@ class RequestPartnerCard extends StatelessWidget {
                       ),
                   ],
                 ),
-                const TdsSpacing(12),
+                const TdsSpacing(8),
                 for (final entry in const {
                   'pickupArea': '픽업',
                   'deliveryArea': '배송',
@@ -112,12 +113,9 @@ class _RequestPartnerPickerState extends State<RequestPartnerPicker> {
             ),
       children: [
         if (partners.isEmpty)
-          const EmptyState('연결된 사입삼촌이 없어요', '초안 작성 후 사입삼촌 탭에서 연결해 주세요.')
+          const EmptyState.titleOnly('연결된 사입삼촌이 없어요', icon: 'store')
         else ...[
-          const PageHeading(
-            '어느 삼촌에게\n부탁할까요?',
-            description: '사입 지역과 마감시간을 확인하고 선택해 주세요.',
-          ),
+          const PageHeading('사입을 맡길 삼촌을 선택해요'),
           for (final account in partners)
             RequestPartnerCard(
               account: account,

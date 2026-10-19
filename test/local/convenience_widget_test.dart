@@ -65,6 +65,24 @@ Future<AppServices> _startServices(WidgetTester tester, Fixture fixture) async {
   return services;
 }
 
+Future<String> _prepareWholesalerRequest(
+  WidgetTester tester,
+  Fixture fixture,
+) async {
+  late String requestId;
+  await tester.runAsync(() async {
+    requestId = await fixture.wholesalerRequest(
+      wholesalers: const [
+        {'wholesaler': '남평화', 'location': 'A열', 'paymentMode': 'advance'},
+        {'wholesaler': '디자이너클럽', 'location': '3층', 'paymentMode': 'direct'},
+      ],
+    );
+    await fixture.accept(requestId);
+    await fixture.session.signIn(fixture.retailer);
+  });
+  return requestId;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
@@ -132,6 +150,151 @@ void main() {
     expect(rows.map((row) => row['paymentMode']).toSet(), {
       conveniencePaymentModeReview,
     });
+  });
+
+  testWidgets('변경 협의는 도매처만 편집하고 상품 입력을 노출하지 않는다', (tester) async {
+    final fixture = Fixture();
+    await tester.runAsync(() async {
+      await fixture.start();
+      await fixture.session.finishOnboarding();
+    });
+    final requestId = await _prepareWholesalerRequest(tester, fixture);
+    await tester.runAsync(() async {
+      await fixture.workspace.upsertFavoriteWholesaler({
+        'favoriteId': 'favorite-1',
+        'wholesaler': '평화시장',
+        'location': 'B열',
+        'paymentMode': 'advance',
+      });
+    });
+    final services = AppServices(
+      session: fixture.session,
+      workspace: fixture.workspace,
+      attachments: fixture.attachments,
+    );
+
+    await tester.pumpWidget(
+      AppScope(
+        services: services,
+        child: branded(ProposalPage(requestId, 'change')),
+      ),
+    );
+    await settle(tester);
+
+    expect(find.text('즐겨찾기 도매처 불러오기'), findsOneWidget);
+    expect(find.text('도매처별 결제 방식'), findsNWidgets(2));
+    expect(find.text('확인 필요'), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is Field && w.label == '도매처 이름'),
+      findsNWidgets(2),
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is Field && w.label == '상품'),
+      findsNothing,
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is Field && w.label == '옵션'),
+      findsNothing,
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is Field && w.label == '수량'),
+      findsNothing,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    services.dispose();
+    await drainClose(tester, fixture.store.close());
+  });
+
+  testWidgets('취소 협의는 도매처 선택 방식으로 표시한다', (tester) async {
+    final fixture = Fixture();
+    await tester.runAsync(() async {
+      await fixture.start();
+      await fixture.session.finishOnboarding();
+    });
+    final requestId = await _prepareWholesalerRequest(tester, fixture);
+    final services = AppServices(
+      session: fixture.session,
+      workspace: fixture.workspace,
+      attachments: fixture.attachments,
+    );
+
+    await tester.pumpWidget(
+      AppScope(
+        services: services,
+        child: branded(ProposalPage(requestId, 'cancel')),
+      ),
+    );
+    await settle(tester);
+
+    expect(find.text('취소할 도매처'), findsOneWidget);
+    expect(find.byType(TdsCheckbox), findsNWidgets(2));
+    expect(find.text('남평화'), findsOneWidget);
+    expect(find.text('디자이너클럽'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is Field && w.label == '정정 후 누적 확보 수량'),
+      findsNothing,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    services.dispose();
+    await drainClose(tester, fixture.store.close());
+  });
+
+  testWidgets('제안 카드는 도매처 요약과 상세를 도매처 기준으로 보여 준다', (tester) async {
+    final fixture = Fixture();
+    await tester.runAsync(() async {
+      await fixture.start();
+      await fixture.session.finishOnboarding();
+    });
+    final requestId = await _prepareWholesalerRequest(tester, fixture);
+    await tester.runAsync(() async {
+      await fixture.workspace.propose(
+        requestId,
+        'change',
+        {
+          'requestType': 'wholesaler',
+          'wholesalers': [
+            {'wholesaler': '남평화', 'location': 'A열', 'paymentMode': 'advance'},
+            {'wholesaler': '디자이너클럽', 'location': '3층', 'paymentMode': 'direct'},
+          ],
+          'address': '서울시 중구',
+          'addressDetail': '101호',
+          'note': '문 앞 수령',
+          'reason': '도매처 위치 조정',
+        },
+        fixture.workspace.request(requestId)!.version,
+        newId(),
+      );
+    });
+    final proposal = fixture.workspace.records('proposals').single;
+    final services = AppServices(
+      session: fixture.session,
+      workspace: fixture.workspace,
+      attachments: fixture.attachments,
+    );
+
+    await tester.pumpWidget(
+      AppScope(
+        services: services,
+        child: branded(
+          PageFrame(title: '제안', children: [ProposalCard(proposal)]),
+        ),
+      ),
+    );
+    await settle(tester);
+
+    expect(find.textContaining('남평화 외 1곳'), findsOneWidget);
+    await tester.tap(find.textContaining('남평화 외 1곳'));
+    await settle(tester);
+    expect(find.text('남평화'), findsOneWidget);
+    expect(find.text('디자이너클럽'), findsOneWidget);
+    expect(find.text('상품'), findsNothing);
+    expect(find.text('옵션'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+    services.dispose();
+    await drainClose(tester, fixture.store.close());
   });
 
   testWidgets('업데이트 공지는 버전별 숨김을 유지하고 새 빌드에서 다시 보여 준다', (tester) async {

@@ -50,6 +50,96 @@ bool _hasWholesalerValue(Data row) =>
     textOf(row, 'wholesaler').trim().isNotEmpty ||
     textOf(row, 'location').trim().isNotEmpty;
 
+bool _isBlankWholesalerRow(Data row) => !_hasWholesalerValue(row);
+
+String _editablePaymentModeLabel(String value) =>
+    switch (normalizeConveniencePaymentMode(value)) {
+      conveniencePaymentModeAdvance => '대납 요청',
+      conveniencePaymentModeDirect => '직접 결제',
+      _ => '',
+    };
+
+String _summaryPaymentModeLabel(String value) =>
+    switch (normalizeConveniencePaymentMode(value)) {
+      conveniencePaymentModeAdvance => '대납 요청',
+      conveniencePaymentModeDirect => '직접 결제',
+      _ => '결제 방식 선택 필요',
+    };
+
+String? _wholesalerPaymentModeError(Iterable<Data> rows) {
+  if (rows.any(
+    (row) =>
+        _hasWholesalerValue(row) &&
+        normalizeConveniencePaymentMode(textOf(row, 'paymentMode')) ==
+            conveniencePaymentModeReview,
+  )) {
+    return '도매처별 결제 방식을 대납 요청 또는 직접 결제로 선택해 주세요.';
+  }
+  return null;
+}
+
+List<Data> _mergeFavoriteWholesalers({
+  required List<Data> currentRows,
+  required List<Data> selectedRows,
+}) {
+  final existingRows = currentRows
+      .where((row) => !_isBlankWholesalerRow(row))
+      .map(convenienceWholesalerRowOf)
+      .toList(growable: false);
+  final additions = dedupeConvenienceWholesalers(selectedRows)
+      .where(
+        (row) => !existingRows.any(
+          (existing) => sameConvenienceWholesaler(existing, row),
+        ),
+      )
+      .toList(growable: false);
+  final merged = <Data>[];
+  var additionIndex = 0;
+  for (final row in currentRows.take(maxRequestWholesalers)) {
+    if (_isBlankWholesalerRow(row) && additionIndex < additions.length) {
+      merged.add(additions[additionIndex++]);
+      continue;
+    }
+    merged.add(Map<String, Object?>.from(row));
+  }
+  while (additionIndex < additions.length &&
+      merged.length < maxRequestWholesalers) {
+    merged.add(additions[additionIndex++]);
+  }
+  return merged.isEmpty ? [<String, Object?>{}] : merged;
+}
+
+List<Data> _proposalWholesalerRows(Data values) => convenienceWholesalerRows(
+  values,
+  preserveEmpty: false,
+).where(_hasWholesalerValue).toList(growable: false);
+
+List<String> _proposalWholesalerNames(Data values) {
+  final rows = _proposalWholesalerRows(values);
+  if (rows.isNotEmpty) {
+    return rows
+        .map((row) => textOf(row, 'wholesaler', '도매처'))
+        .toList(growable: false);
+  }
+  final raw = values['wholesalerNames'];
+  if (raw is List) {
+    return raw
+        .map((entry) => '$entry'.trim())
+        .where((entry) => entry.isNotEmpty)
+        .toList(growable: false);
+  }
+  final legacy = _wholesalerLabel(values, fallback: '').trim();
+  return legacy.isEmpty ? const [] : [legacy];
+}
+
+String? _proposalWholesalerSummary(Data values) {
+  final names = _proposalWholesalerNames(values);
+  if (names.isEmpty) return null;
+  return names.length == 1
+      ? names.first
+      : '${names.first} 외 ${names.length - 1}곳';
+}
+
 // 자동 선택된 삼촌·배송지·기본 수량은 주문서 작성 내용에 포함하지 않는다.
 // 이전 형식의 초안에 남아 있는 상품·사진 등은 보존한다.
 bool _hasDraftContent(Data values) =>
@@ -216,10 +306,10 @@ class _RequestEditorState extends State<RequestEditor> {
       ),
     );
     if (result == null || !mounted) return;
-    final merged = dedupeConvenienceWholesalers([
-      ...wholesalerValues(preserveEmpty: false),
-      ...result,
-    ]).take(maxRequestWholesalers).toList(growable: false);
+    final merged = _mergeFavoriteWholesalers(
+      currentRows: wholesalerValues(preserveEmpty: true),
+      selectedRows: result,
+    );
     setState(() => replaceWholesalerFields(merged));
     changed();
   }
@@ -372,7 +462,7 @@ class _RequestEditorState extends State<RequestEditor> {
     ).where(_hasWholesalerValue).toList();
     for (var i = 0; i < wholesalers.length; i++) {
       lines.add(
-        '도매처 ${i + 1}: ${_wholesalerLabel(wholesalers[i], fallback: '미입력')} (${conveniencePaymentModeLabel(textOf(wholesalers[i], 'paymentMode'))})',
+        '도매처 ${i + 1}: ${_wholesalerLabel(wholesalers[i], fallback: '미입력')} (${_summaryPaymentModeLabel(textOf(wholesalers[i], 'paymentMode'))})',
       );
     }
     return lines.join('\n');
@@ -389,6 +479,8 @@ class _RequestEditorState extends State<RequestEditor> {
     if (rows.any((row) => textOf(row, 'location').trim().isEmpty)) {
       return '도매처 위치를 입력해 주세요.';
     }
+    final paymentError = _wholesalerPaymentModeError(rows);
+    if (paymentError != null) return paymentError;
     return null;
   }
 
@@ -502,98 +594,111 @@ class _RequestEditorState extends State<RequestEditor> {
                 child: const Text('담당 삼촌 변경'),
               ),
             ),
+          const Section('도매처'),
           ProfileInputTheme(
             child: FigmaSurface(
               padding: const EdgeInsets.symmetric(vertical: 8),
               children: [
-                const Section(
-                  '도매처',
-                  padding: EdgeInsets.fromLTRB(24, 8, 24, 4),
-                ),
                 Item(
                   '즐겨찾기 도매처 불러오기',
                   leading: const FigmaIcon('store'),
-                  subtitle: '자주 가는 도매처를 여러 곳 한 번에 추가해요.',
+                  subtitle: '입력한 내용은 유지하고, 빈 칸만 채워요.',
                   onTap: chooseFavoriteWholesalers,
                 ),
-                for (var i = 0; i < wholesalerFields.length; i++) ...[
-                  if (i > 0)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 4,
-                      ),
-                      child: TdsBorder(),
-                    ),
-                  Item(
-                    '도매처 ${i + 1}',
-                    subtitle: favoriteForIndex(i) == null ? null : '즐겨찾기 저장됨',
-                    verticalPadding: TdsListRowVerticalPadding.small,
-                  ),
-                  Field(
-                    '도매처 이름',
-                    key: ValueKey(wholesalerFields[i].wholesaler),
-                    controller: wholesalerFields[i].wholesaler,
-                    verticalPadding: 4,
-                    onChanged: (_) {
-                      wholesalerFields[i].clearFavorite();
-                      changed();
+              ],
+            ),
+          ),
+          ProfileInputTheme(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < wholesalerFields.length; i++)
+                  Builder(
+                    builder: (context) {
+                      final favorite = favoriteForIndex(i);
+                      final paymentLabel = _editablePaymentModeLabel(
+                        wholesalerFields[i].paymentMode,
+                      );
+                      final headerSubtitle = [
+                        if (favorite != null) '즐겨찾기 저장됨',
+                        if (paymentLabel.isNotEmpty) paymentLabel,
+                      ].join(' · ');
+                      return FigmaSurface(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        children: [
+                          Item(
+                            '도매처 ${i + 1}',
+                            subtitle: headerSubtitle.isEmpty
+                                ? null
+                                : headerSubtitle,
+                            verticalPadding: TdsListRowVerticalPadding.small,
+                          ),
+                          Field(
+                            '도매처 이름',
+                            key: ValueKey(wholesalerFields[i].wholesaler),
+                            controller: wholesalerFields[i].wholesaler,
+                            verticalPadding: 4,
+                            onChanged: (_) {
+                              wholesalerFields[i].clearFavorite();
+                              changed();
+                            },
+                          ),
+                          Field(
+                            '위치',
+                            key: ValueKey(wholesalerFields[i].location),
+                            controller: wholesalerFields[i].location,
+                            verticalPadding: 4,
+                            placeholder: '예: 디오트 2층 A-18',
+                            onChanged: (_) {
+                              wholesalerFields[i].clearFavorite();
+                              changed();
+                            },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                            child: Builder(
+                              builder: (context) => TdsText(
+                                '도매처별 결제 방식',
+                                typography: TdsTypography.t7,
+                                color: TdsTheme.of(context).color('grey600'),
+                              ),
+                            ),
+                          ),
+                          Choices(
+                            options: const ['대납 요청', '직접 결제'],
+                            value: paymentLabel,
+                            onChanged: (next) {
+                              wholesalerFields[i]
+                                ..paymentMode =
+                                    conveniencePaymentModeValueFromLabel(next)
+                                ..clearFavorite();
+                              changed();
+                            },
+                            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                          ),
+                          ActionButton(
+                            favorite == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
+                            key: ValueKey(wholesalerFields[i]),
+                            weak: true,
+                            onPressed: () => toggleFavorite(app, i),
+                          ),
+                          if (wholesalerFields.length > 1)
+                            Inset(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                                vertical: 4,
+                              ),
+                              child: TdsTextButton(
+                                size: TdsTextButtonSize.small,
+                                colorToken: 'red400',
+                                onPressed: () => removeWholesaler(i),
+                                child: const Text('이 도매처 삭제'),
+                              ),
+                            ),
+                        ],
+                      );
                     },
                   ),
-                  Field(
-                    '위치',
-                    key: ValueKey(wholesalerFields[i].location),
-                    controller: wholesalerFields[i].location,
-                    verticalPadding: 4,
-                    placeholder: '예: 디오트 2층 A-18',
-                    onChanged: (_) {
-                      wholesalerFields[i].clearFavorite();
-                      changed();
-                    },
-                  ),
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(24, 8, 24, 0),
-                    child: const TdsText(
-                      '도매처별 결제 방식',
-                      typography: TdsTypography.t7,
-                      color: TdsPalette.grey600,
-                    ),
-                  ),
-                  Choices(
-                    options: const ['대납 요청', '직접 결제', '확인 필요'],
-                    value: conveniencePaymentModeLabel(
-                      wholesalerFields[i].paymentMode,
-                    ),
-                    onChanged: (next) {
-                      wholesalerFields[i]
-                        ..paymentMode = conveniencePaymentModeValueFromLabel(
-                          next,
-                        )
-                        ..clearFavorite();
-                      changed();
-                    },
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                  ),
-                  ActionButton(
-                    favoriteForIndex(i) == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
-                    key: ValueKey(wholesalerFields[i]),
-                    weak: true,
-                    onPressed: () => toggleFavorite(app, i),
-                  ),
-                  if (wholesalerFields.length > 1)
-                    Inset(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 24,
-                        vertical: 4,
-                      ),
-                      child: TdsTextButton(
-                        size: TdsTextButtonSize.small,
-                        colorToken: 'red400',
-                        onPressed: () => removeWholesaler(i),
-                        child: const Text('이 도매처 삭제'),
-                      ),
-                    ),
-                ],
               ],
             ),
           ),
@@ -1575,6 +1680,8 @@ class ProposalPage extends StatefulWidget {
 
 class _ProposalPageState extends State<ProposalPage> {
   final fields = <String, TextEditingController>{};
+  final wholesalerFields = <_WholesalerFields>[];
+  final selectedWholesalerIndexes = <int>{};
   bool ready = false;
   late int version;
   String op = newId();
@@ -1598,6 +1705,29 @@ class _ProposalPageState extends State<ProposalPage> {
     ]) {
       fields[key] = TextEditingController(text: r.s(key));
     }
+    if (widget.kind == 'change') {
+      final wholesalers = resolvedRequestWholesalers(
+        app.workspace,
+        widget.id,
+        r.data,
+      ).take(maxRequestWholesalers).toList();
+      if (wholesalers.isEmpty) {
+        wholesalerFields.add(_WholesalerFields());
+      } else {
+        for (final row in wholesalers) {
+          wholesalerFields.add(
+            _WholesalerFields(
+              wholesaler: textOf(row, 'wholesaler'),
+              location: textOf(row, 'location'),
+              paymentMode: normalizeConveniencePaymentMode(
+                textOf(row, 'paymentMode'),
+              ),
+              favoriteId: textOf(row, 'favoriteId'),
+            ),
+          );
+        }
+      }
+    }
     final d = app.workspace
         .records('deliveries')
         .where((d) => d.id == widget.deliveryId)
@@ -1620,7 +1750,103 @@ class _ProposalPageState extends State<ProposalPage> {
     for (final f in fields.values) {
       f.dispose();
     }
+    for (final row in wholesalerFields) {
+      row.dispose();
+    }
     super.dispose();
+  }
+
+  void replaceWholesalerFields(List<Data> rows) {
+    final previous = [...wholesalerFields];
+    wholesalerFields
+      ..clear()
+      ..addAll(
+        rows.isEmpty
+            ? [_WholesalerFields()]
+            : [
+                for (final row in rows.take(maxRequestWholesalers))
+                  _WholesalerFields(
+                    wholesaler: textOf(row, 'wholesaler'),
+                    location: textOf(row, 'location'),
+                    paymentMode: normalizeConveniencePaymentMode(
+                      textOf(row, 'paymentMode'),
+                    ),
+                    favoriteId: textOf(row, 'favoriteId'),
+                  ),
+              ],
+      );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final row in previous) {
+        row.dispose();
+      }
+    });
+  }
+
+  List<Data> wholesalerValues({required bool preserveEmpty}) {
+    final rows = wholesalerFields
+        .map((row) => row.toData())
+        .take(maxRequestWholesalers)
+        .toList();
+    if (preserveEmpty) {
+      return rows.isEmpty ? [<String, Object?>{}] : rows;
+    }
+    final filtered = rows.where(_hasWholesalerValue).toList(growable: false);
+    return filtered.isEmpty ? [<String, Object?>{}] : filtered;
+  }
+
+  String? get wholesalerError {
+    final rows = wholesalerValues(
+      preserveEmpty: false,
+    ).where(_hasWholesalerValue).toList(growable: false);
+    if (rows.isEmpty) return '도매처를 한 곳 이상 입력해 주세요.';
+    if (rows.any((row) => textOf(row, 'wholesaler').trim().isEmpty)) {
+      return '도매처 이름을 입력해 주세요.';
+    }
+    if (rows.any((row) => textOf(row, 'location').trim().isEmpty)) {
+      return '도매처 위치를 입력해 주세요.';
+    }
+    return _wholesalerPaymentModeError(rows);
+  }
+
+  Future<void> chooseFavoriteWholesalers() async {
+    final result = await openPage<List<Data>>(
+      context,
+      FavoriteWholesalerPicker(
+        initialRows: wholesalerValues(preserveEmpty: false),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(
+      () => replaceWholesalerFields(
+        _mergeFavoriteWholesalers(
+          currentRows: wholesalerValues(preserveEmpty: true),
+          selectedRows: result,
+        ),
+      ),
+    );
+  }
+
+  void addWholesaler() {
+    if (wholesalerFields.length >= maxRequestWholesalers) return;
+    setState(() => wholesalerFields.add(_WholesalerFields()));
+  }
+
+  void removeWholesaler(int index) {
+    if (wholesalerFields.length <= 1) return;
+    final removed = wholesalerFields.removeAt(index);
+    setState(() {
+      final shifted = selectedWholesalerIndexes
+          .where((selectedIndex) => selectedIndex != index)
+          .map(
+            (selectedIndex) =>
+                selectedIndex > index ? selectedIndex - 1 : selectedIndex,
+          )
+          .toSet();
+      selectedWholesalerIndexes
+        ..clear()
+        ..addAll(shifted);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
   }
 
   Future<void> chooseAddress() async {
@@ -1651,22 +1877,88 @@ class _ProposalPageState extends State<ProposalPage> {
         '상대방에게 확인 요청',
         bottom: true,
         onPressed: () async {
+          final requestWholesalers = resolvedRequestWholesalers(
+            app.workspace,
+            widget.id,
+            r.data,
+          ).where(_hasWholesalerValue).toList(growable: false);
+          final selectedIndexes = selectedWholesalerIndexes.toList()..sort();
+          final wholesalerOnly = isWholesalerOnlyRequest(r.data);
           final values = <String, Object?>{
-            for (final e in fields.entries)
-              e.key:
-                  [
-                    'quantity',
-                    'acquired',
-                    'received',
-                    'acquiredCancelled',
-                  ].contains(e.key)
-                  ? int.tryParse(e.value.text) ?? -1
-                  : e.value.text.trim(),
+            if (widget.kind == 'change') ...{
+              if (wholesalerOnly)
+                'requestType': 'wholesaler'
+              else ...{
+                if (r.data.containsKey('requestType'))
+                  'requestType': r.data['requestType'],
+                'product': r.s('product'),
+                'option': r.s('option'),
+                'quantity': r.quantity,
+                'photos': r.list('photos'),
+              },
+              'wholesalers': wholesalerValues(
+                preserveEmpty: false,
+              ).where(_hasWholesalerValue).toList(growable: false),
+              'address': fields['address']!.text.trim(),
+              'addressDetail': fields['addressDetail']!.text.trim(),
+              'note': fields['note']!.text.trim(),
+              'reason': fields['reason']!.text.trim(),
+            } else if (widget.kind == 'cancel') ...{
+              if (wholesalerOnly)
+                'wholesalerIndexes': selectedIndexes
+              else ...{
+                'quantity': r.quantity - r.cancelled - r.delivered,
+                'acquiredCancelled': r.available,
+              },
+              'wholesalers': [
+                for (final index in selectedIndexes)
+                  if (index < requestWholesalers.length)
+                    Map<String, Object?>.from(requestWholesalers[index]),
+              ],
+              'wholesalerNames': [
+                for (final index in selectedIndexes)
+                  if (index < requestWholesalers.length)
+                    _wholesalerLabel(
+                      requestWholesalers[index],
+                      fallback: '도매처 ${index + 1}',
+                    ),
+              ],
+              'reason': fields['reason']!.text.trim(),
+            } else
+              for (final e in fields.entries)
+                e.key:
+                    [
+                      'quantity',
+                      'acquired',
+                      'received',
+                      'acquiredCancelled',
+                    ].contains(e.key)
+                    ? int.tryParse(e.value.text) ?? -1
+                    : e.value.text.trim(),
             if (widget.deliveryId != null) 'deliveryId': widget.deliveryId,
             if (widget.kind == 'correction') 'recheck': recheck,
-            'uncleId': r.s('uncleId'),
-            'photos': r.list('photos'),
+            if (!wholesalerOnly || widget.kind == 'correction') ...{
+              'uncleId': r.s('uncleId'),
+              'photos': r.list('photos'),
+            },
           };
+          if (widget.kind == 'change') {
+            if (wholesalerError != null) throw AppFailure(wholesalerError!);
+            if (fields['address']!.text.trim().isEmpty) {
+              throw const AppFailure('배송지를 입력해 주세요.');
+            }
+            if (fields['addressDetail']!.text.trim().isEmpty) {
+              throw const AppFailure('상세주소를 입력해 주세요.');
+            }
+          }
+          if (widget.kind == 'cancel' && selectedIndexes.isEmpty) {
+            throw const AppFailure('취소할 도매처를 한 곳 이상 선택해 주세요.');
+          }
+          if (widget.kind == 'cancel' &&
+              !wholesalerOnly &&
+              selectedIndexes.length != requestWholesalers.length) {
+            throw const AppFailure('이전 형식의 요청은 도매처 전체를 선택해 취소해 주세요.');
+          }
           await app.workspace.propose(
             widget.id,
             widget.kind,
@@ -1678,51 +1970,162 @@ class _ProposalPageState extends State<ProposalPage> {
         },
       ),
       children: [
-        Info(
-          '요청 ${r.quantity} · 확보 ${r.acquired} · 전달 ${r.delivered} · 수령 ${r.received} · 취소 ${r.cancelled}',
-        ),
+        if (widget.kind == 'change' || widget.kind == 'cancel')
+          Info(
+            '현재 요청에 도매처 ${resolvedRequestWholesalers(app.workspace, widget.id, r.data).length}곳이 있어요.',
+          )
+        else
+          Info(
+            '요청 ${r.quantity} · 확보 ${r.acquired} · 전달 ${r.delivered} · 수령 ${r.received} · 취소 ${r.cancelled}',
+          ),
         FigmaSurface(
           children: [
             if (widget.kind == 'change') ...[
-              for (final e in {
-                'product': '상품명',
-                'option': '옵션',
-                'wholesaler': '도매처',
-                'location': '도매처 위치',
-                'address': '배송지',
-                'addressDetail': '상세주소',
-                'note': '요청사항',
-              }.entries)
-                if (e.key == 'address')
-                  TdsTextFieldButton(
-                    key: const ValueKey('proposal-address-selector'),
-                    variant: TdsTextFieldVariant.box,
-                    label: e.value,
-                    labelOption: TdsTextFieldLabelOption.sustain,
-                    value: fields['address']!.text,
-                    placeholder: '주소 검색',
-                    paddingTop: 10,
-                    paddingBottom: 10,
-                    onPressed: chooseAddress,
-                  )
-                else
-                  Field(e.value, controller: fields[e.key]!),
-              Field(
-                '변경 후 요청 수량',
-                controller: fields['quantity']!,
-                numeric: true,
+              const Section('도매처', padding: EdgeInsets.fromLTRB(24, 8, 24, 4)),
+              Item(
+                '즐겨찾기 도매처 불러오기',
+                leading: const FigmaIcon('store'),
+                subtitle: '입력한 내용은 유지하고, 빈 칸만 채워요.',
+                onTap: chooseFavoriteWholesalers,
               ),
+              for (var i = 0; i < wholesalerFields.length; i++) ...[
+                if (i > 0)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+                    child: TdsBorder(),
+                  ),
+                Item(
+                  '도매처 ${i + 1}',
+                  verticalPadding: TdsListRowVerticalPadding.small,
+                ),
+                Field(
+                  '도매처 이름',
+                  key: ValueKey(wholesalerFields[i].wholesaler),
+                  controller: wholesalerFields[i].wholesaler,
+                  verticalPadding: 4,
+                  onChanged: (_) {
+                    wholesalerFields[i].clearFavorite();
+                    setState(() {});
+                  },
+                ),
+                Field(
+                  '위치',
+                  key: ValueKey(wholesalerFields[i].location),
+                  controller: wholesalerFields[i].location,
+                  verticalPadding: 4,
+                  placeholder: '예: 디오트 2층 A-18',
+                  onChanged: (_) {
+                    wholesalerFields[i].clearFavorite();
+                    setState(() {});
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                  child: Builder(
+                    builder: (context) => TdsText(
+                      '도매처별 결제 방식',
+                      typography: TdsTypography.t7,
+                      color: TdsTheme.of(context).color('grey600'),
+                    ),
+                  ),
+                ),
+                Choices(
+                  options: const ['대납 요청', '직접 결제'],
+                  value: _editablePaymentModeLabel(
+                    wholesalerFields[i].paymentMode,
+                  ),
+                  onChanged: (next) {
+                    setState(() {
+                      wholesalerFields[i].paymentMode =
+                          conveniencePaymentModeValueFromLabel(next);
+                      wholesalerFields[i].clearFavorite();
+                    });
+                  },
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                ),
+                if (wholesalerFields.length > 1)
+                  Inset(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 24,
+                      vertical: 4,
+                    ),
+                    child: TdsTextButton(
+                      size: TdsTextButtonSize.small,
+                      colorToken: 'red400',
+                      onPressed: () => removeWholesaler(i),
+                      child: const Text('이 도매처 삭제'),
+                    ),
+                  ),
+              ],
+              if (wholesalerFields.length < maxRequestWholesalers)
+                ActionButton(
+                  '도매처 추가 (${wholesalerFields.length}/$maxRequestWholesalers)',
+                  icon: 'plus',
+                  weak: true,
+                  onPressed: addWholesaler,
+                )
+              else
+                const Info('도매처는 최대 10곳까지 입력할 수 있어요.'),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24, vertical: 4),
+                child: TdsBorder(),
+              ),
+              TdsTextFieldButton(
+                key: const ValueKey('proposal-address-selector'),
+                variant: TdsTextFieldVariant.box,
+                label: '배송지',
+                labelOption: TdsTextFieldLabelOption.sustain,
+                value: fields['address']!.text,
+                placeholder: '주소 검색',
+                paddingTop: 10,
+                paddingBottom: 10,
+                onPressed: chooseAddress,
+              ),
+              Field('상세주소', controller: fields['addressDetail']!),
+              Field('요청사항', controller: fields['note']!, multiline: true),
             ],
             if (widget.kind == 'cancel') ...[
-              Field('이번 취소 수량', controller: fields['quantity']!, numeric: true),
-              Field(
-                '취소 수량 중 이미 확보한 수량',
-                controller: fields['acquiredCancelled']!,
-                numeric: true,
+              const Section(
+                '취소할 도매처',
+                padding: EdgeInsets.fromLTRB(24, 8, 24, 4),
               ),
-              const Info(
-                '이미 전달한 물량은 바로 취소할 수 없어요. 확보한 물품의 처리 방법을 사유에 함께 기록해 주세요.',
-              ),
+              for (final (index, wholesaler) in resolvedRequestWholesalers(
+                app.workspace,
+                widget.id,
+                r.data,
+              ).where(_hasWholesalerValue).toList().indexed)
+                Inset(
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
+                  child: TdsCheckbox(
+                    checked: selectedWholesalerIndexes.contains(index),
+                    onChanged: (checked) {
+                      setState(() {
+                        if (checked) {
+                          selectedWholesalerIndexes.add(index);
+                        } else {
+                          selectedWholesalerIndexes.remove(index);
+                        }
+                      });
+                    },
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        TdsText(
+                          textOf(wholesaler, 'wholesaler', '도매처 ${index + 1}'),
+                          typography: TdsTypography.t6,
+                          fontWeight: TdsFontWeight.semibold,
+                        ),
+                        const TdsSpacing(4),
+                        TdsText(
+                          _wholesalerSubtitle(wholesaler),
+                          typography: TdsTypography.t7,
+                          color: TdsTheme.of(context).color('grey600'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const Info('선택한 도매처만 취소 협의해요. 이미 진행한 후속 처리는 사유에 함께 적어 주세요.'),
             ],
             if (widget.kind == 'correction') ...[
               if (widget.deliveryId != null)
@@ -1775,6 +2178,13 @@ class ProposalCard extends StatelessWidget {
     final app = AppScope.of(context),
         v = mapOf(p.data, 'values'),
         own = p.s('proposerId') == app.session.current!.id;
+    final snapshot = <String, Object?>{
+      ...v,
+      for (final key in ['wholesalers', 'wholesalerNames'])
+        if (p.data.containsKey(key)) key: p.data[key],
+    };
+    final wholesalerRows = _proposalWholesalerRows(snapshot);
+    final wholesalerSummary = _proposalWholesalerSummary(snapshot);
     final label = switch (p.s('kind')) {
       'cancel' => '취소',
       'change' => '변경',
@@ -1789,21 +2199,43 @@ class ProposalCard extends StatelessWidget {
             'withdrawn' => '철회',
             _ => '거절',
           }}',
-          subtitle: '${textOf(v, 'reason')}\n${displayTime(p.s('createdAt'))}',
+          subtitle:
+              [
+                    wholesalerSummary,
+                    textOf(v, 'reason'),
+                    displayTime(p.s('createdAt')),
+                  ]
+                  .whereType<String>()
+                  .where((line) => line.trim().isNotEmpty)
+                  .join('\n'),
           onTap: () => openPage(
             context,
             PageFrame(
               title: '$label 내용',
               children: [
+                if (wholesalerRows.isNotEmpty)
+                  for (var i = 0; i < wholesalerRows.length; i++)
+                    Item(
+                      textOf(wholesalerRows[i], 'wholesaler', '도매처 ${i + 1}'),
+                      subtitle: _wholesalerSubtitle(wholesalerRows[i]),
+                    )
+                else if (wholesalerSummary != null)
+                  Item(
+                    p.s('kind') == 'cancel' ? '취소 도매처' : '도매처',
+                    subtitle: wholesalerSummary,
+                  ),
                 for (final e in {
-                  'product': '상품',
-                  'option': '옵션',
-                  'quantity': '수량',
+                  if (wholesalerSummary == null) ...{
+                    'product': '상품',
+                    'option': '옵션',
+                    'quantity': '수량',
+                  },
                   'acquired': '누적 확보',
                   'received': '이번 수령 확인',
                   'acquiredCancelled': '확보분 취소',
                   'address': '배송지',
                   'addressDetail': '상세주소',
+                  'note': '요청사항',
                   'reason': '사유',
                   'recheck': '미송 재확인일',
                 }.entries)
@@ -1821,7 +2253,9 @@ class ProposalCard extends StatelessWidget {
                 if (await confirm(
                   context,
                   '협의한 내용을 확정할까요?',
-                  '변경 전후 내용과 수량을 확인해 주세요. 확정 후 최신 기록에 반영돼요.',
+                  p.s('kind') == 'correction'
+                      ? '정정 전후 수량과 전달 기록을 확인해 주세요. 확정 후 최신 기록에 반영돼요.'
+                      : '선택한 도매처와 처리 내용을 확인해 주세요. 확정 후 최신 기록에 반영돼요.',
                 )) {
                   await app.workspace.respondProposal(
                     p.id,

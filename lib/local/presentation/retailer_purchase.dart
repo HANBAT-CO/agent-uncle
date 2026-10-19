@@ -1,31 +1,18 @@
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
-import 'common.dart';
-import 'requests.dart';
+import 'retailer_orders.dart';
 
 class RetailerPurchaseTab extends StatelessWidget {
-  const RetailerPurchaseTab({super.key});
+  const RetailerPurchaseTab({this.ordersKey, super.key});
+
+  final GlobalKey<RetailerOrdersSectionState>? ordersKey;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const TdsSpacing(56),
-      const Inset(
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FigmaIcon('bag', selected: true, size: 44),
-        ),
-      ),
-      const PageHeading(
-        '필요한 상품을\n삼촌에게 부탁해요',
-      ),
-      const TdsSpacing(16),
-      ActionButton(
-        '삼촌한테 사입하기',
-        onPressed: () => openPage(context, const RequestEditor()),
-      ),
+      RetailerOrdersSection(key: ordersKey),
       const TdsSpacing(32),
     ],
   );

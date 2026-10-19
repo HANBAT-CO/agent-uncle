@@ -94,7 +94,11 @@ Data reusableRequestFields(Data data) => {
 String requestTitle(Data data) {
   final product = textOf(data, 'product').trim();
   if (!isWholesalerOnlyRequest(data) && product.isNotEmpty) return product;
-  final names = requestWholesalers(data)
+  var entries = requestWholesalers(data);
+  if (entries.isEmpty && data['cancelledWholesalers'] is List) {
+    entries = requestWholesalers({'wholesalers': data['cancelledWholesalers']});
+  }
+  final names = entries
       .map((entry) => textOf(entry, 'wholesaler'))
       .where((name) => name.isNotEmpty)
       .toList();

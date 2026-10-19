@@ -13,6 +13,7 @@ import 'billing_commands.dart';
 import 'team_commands.dart';
 import 'convenience_commands.dart';
 import 'local_store.dart';
+import 'wholesaler_request_helper.dart';
 
 class LocalWorkspaceRepository extends WorkspaceRepository {
   LocalWorkspaceRepository(this.store, this.session) {
@@ -723,7 +724,7 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
           raw.any((entry) => entry is! Map)) {
         throw const AppFailure('도매처는 최대 10곳까지 입력할 수 있어요.');
       }
-      final wholesalers = requestWholesalers(input);
+      final wholesalers = storedWholesalerRows(input, preserveEmpty: true);
       fields['wholesalers'] = wholesalers;
       fields['wholesaler'] = wholesalers.isEmpty
           ? ''
@@ -1149,6 +1150,17 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
       if (textOf(values, 'reason').trim().isEmpty) {
         throw const AppFailure('변경 사유와 협의할 처리 방법을 입력해 주세요.');
       }
+      final wholesalerChange =
+          kind == 'change' &&
+          isWholesalerOnlyRequest(r) &&
+          (textOf(values, 'requestType') == 'wholesaler' ||
+              values.containsKey('wholesalers'));
+      final wholesalerCancel =
+          kind == 'cancel' &&
+          isWholesalerOnlyRequest(r) &&
+          values.containsKey('wholesalerIndexes');
+      Data storedValues = values;
+      final proposalExtras = <String, Object?>{};
       if (kind == 'correction') {
         _role(r, user, 'uncle');
         if ([
@@ -1194,36 +1206,75 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
           throw const AppFailure('정정 후 남은 미송의 재확인일을 입력해 주세요.');
         }
       } else if (kind == 'cancel') {
-        final qty = numberOf(values, 'quantity'),
-            picked = numberOf(values, 'acquiredCancelled');
-        final q = RequestRecord(requestId, r);
-        if (qty <= 0 ||
-            qty > q.quantity - q.cancelled - q.delivered ||
-            picked < 0 ||
-            picked > qty ||
-            picked > q.available ||
-            qty - picked > q.remaining) {
-          throw const AppFailure('취소 수량과 그중 확보한 수량을 다시 확인해 주세요.');
+        if (wholesalerCancel) {
+          if (numberOf(r, 'delivered') > 0 || numberOf(r, 'received') > 0) {
+            throw const AppFailure('전달이 시작된 도매처형 요청은 취소 협의를 진행할 수 없어요.');
+          }
+          final activeRows = storedWholesalerRows(r);
+          final indexes = sanitizeWholesalerCancelIndexes(
+            values,
+            activeRows.length,
+          );
+          final selectedRows = [for (final index in indexes) activeRows[index]];
+          storedValues = {
+            'wholesalerIndexes': indexes,
+            'reason': textOf(values, 'reason').trim(),
+          };
+          proposalExtras.addAll({
+            'wholesalers': selectedRows,
+            'wholesalerNames': wholesalerNames(selectedRows),
+          });
+        } else {
+          final qty = numberOf(values, 'quantity'),
+              picked = numberOf(values, 'acquiredCancelled');
+          final q = RequestRecord(requestId, r);
+          if (qty <= 0 ||
+              qty > q.quantity - q.cancelled - q.delivered ||
+              picked < 0 ||
+              picked > qty ||
+              picked > q.available ||
+              qty - picked > q.remaining) {
+            throw const AppFailure('취소 수량과 그중 확보한 수량을 다시 확인해 주세요.');
+          }
         }
       } else {
-        final candidate = {...r, ..._fields(values), 'uncleId': r['uncleId']};
-        _validateRequest(s, candidate, textOf(r, 'retailerId'));
-        _finish(candidate);
+        if (wholesalerChange) {
+          storedValues = sanitizeWholesalerChangeValues(values);
+          final candidate = applyWholesalerChange(r, storedValues);
+          _validateRequest(s, candidate, textOf(r, 'retailerId'));
+          _finish(candidate);
+          proposalExtras.addAll({
+            'wholesalers': storedWholesalerRows(
+              storedValues,
+              preserveEmpty: true,
+            ),
+            'wholesalerNames': wholesalerNames(
+              storedWholesalerRows(storedValues, preserveEmpty: true),
+            ),
+          });
+        } else {
+          final candidate = {...r, ..._fields(values), 'uncleId': r['uncleId']};
+          _validateRequest(s, candidate, textOf(r, 'retailerId'));
+          _finish(candidate);
+        }
       }
       final q = RequestRecord(requestId, r);
       final held = kind == 'cancel'
-          ? numberOf(values, 'acquiredCancelled')
+          ? wholesalerCancel
+                ? 0
+                : numberOf(storedValues, 'acquiredCancelled')
           : q.available;
       final id = newId();
       s.put('proposals', id, {
         'requestId': requestId,
         'kind': kind,
-        'values': values,
+        'values': storedValues,
         'proposerId': user,
         'status': 'pending',
         'held': held,
         'version': 0,
         'createdAt': DateTime.now().toIso8601String(),
+        ...proposalExtras,
       });
       final next = {...r, 'proposalId': id, 'held': numberOf(r, 'held') + held};
       _putRequest(
@@ -1267,26 +1318,96 @@ class LocalWorkspaceRepository extends WorkspaceRepository {
         'held': max(0, numberOf(r, 'held') - numberOf(p, 'held')),
       };
       final values = mapOf(p, 'values');
+      final wholesalerChange =
+          textOf(p, 'kind') == 'change' &&
+          isWholesalerOnlyRequest(r) &&
+          (textOf(values, 'requestType') == 'wholesaler' ||
+              values.containsKey('wholesalers'));
+      final wholesalerCancel =
+          textOf(p, 'kind') == 'cancel' &&
+          isWholesalerOnlyRequest(r) &&
+          values.containsKey('wholesalerIndexes');
       if (approve) {
         switch (textOf(p, 'kind')) {
           case 'cancel':
-            next['cancelled'] =
-                numberOf(r, 'cancelled') + numberOf(values, 'quantity');
-            next['acquiredCancelled'] =
-                numberOf(r, 'acquiredCancelled') +
-                numberOf(values, 'acquiredCancelled');
-            if (RequestRecord(id, next).remaining == 0) {
-              next['needsReply'] = false;
-              next['recheck'] = '';
+            if (wholesalerCancel) {
+              if (numberOf(r, 'delivered') > 0 || numberOf(r, 'received') > 0) {
+                throw const AppFailure('전달이 시작된 도매처형 요청은 취소할 수 없어요.');
+              }
+              final activeRows = storedWholesalerRows(r);
+              final indexes = sanitizeWholesalerCancelIndexes(
+                values,
+                activeRows.length,
+              );
+              final selectedRows = [
+                for (final index in indexes) activeRows[index],
+              ];
+              final removedIndexes = indexes.toSet();
+              final remainingRows = [
+                for (var index = 0; index < activeRows.length; index++)
+                  if (!removedIndexes.contains(index)) activeRows[index],
+              ];
+              next.addAll(applyWholesalerRows(next, remainingRows));
+              next['cancelledWholesalers'] = appendCancelledWholesalerSnapshots(
+                r,
+                selectedRows,
+                indexes: indexes,
+                reason: textOf(values, 'reason').trim(),
+                actor: user,
+                proposalId: proposalId,
+                now: DateTime.now(),
+              );
+              if (remainingRows.isEmpty) {
+                final cancelledQuantity = max(
+                  0,
+                  numberOf(r, 'quantity') - numberOf(r, 'cancelled'),
+                );
+                final outstandingAcquired = max(
+                  0,
+                  numberOf(r, 'acquired') -
+                      numberOf(r, 'acquiredCancelled') -
+                      numberOf(r, 'delivered'),
+                );
+                next['cancelled'] =
+                    numberOf(r, 'cancelled') + cancelledQuantity;
+                next['acquiredCancelled'] =
+                    numberOf(r, 'acquiredCancelled') +
+                    min(cancelledQuantity, outstandingAcquired);
+                if (RequestRecord(id, next).remaining == 0) {
+                  next['needsReply'] = false;
+                  next['recheck'] = '';
+                }
+              }
+            } else {
+              next['cancelled'] =
+                  numberOf(r, 'cancelled') + numberOf(values, 'quantity');
+              next['acquiredCancelled'] =
+                  numberOf(r, 'acquiredCancelled') +
+                  numberOf(values, 'acquiredCancelled');
+              if (RequestRecord(id, next).remaining == 0) {
+                next['needsReply'] = false;
+                next['recheck'] = '';
+              }
             }
+            break;
           case 'change':
-            next.addAll(_fields(values));
-            next['uncleId'] = r['uncleId'];
-            _validateRequest(s, next, textOf(r, 'retailerId'));
-            if (RequestRecord(id, next).remaining > 0 &&
-                flagOf(r, 'resultShared')) {
-              next['needsReply'] = true;
+            if (wholesalerChange) {
+              next.addAll(applyWholesalerChange(next, values));
+              _validateRequest(s, next, textOf(r, 'retailerId'));
+              if (RequestRecord(id, next).remaining > 0 &&
+                  flagOf(r, 'resultShared')) {
+                next['needsReply'] = true;
+              }
+            } else {
+              next.addAll(_fields(values));
+              next['uncleId'] = r['uncleId'];
+              _validateRequest(s, next, textOf(r, 'retailerId'));
+              if (RequestRecord(id, next).remaining > 0 &&
+                  flagOf(r, 'resultShared')) {
+                next['needsReply'] = true;
+              }
             }
+            break;
           case 'correction':
             final deliveryId = textOf(values, 'deliveryId');
             next['acquired'] = numberOf(values, 'acquired');

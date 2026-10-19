@@ -81,6 +81,18 @@ class Fixture {
     return id;
   }
 
+  Future<String> wholesalerRequest({required List<Data> wholesalers}) async {
+    await session.signIn(retailer);
+    final id = newId();
+    await workspace.saveDraft(id, {
+      'uncleId': uncle,
+      'requestType': 'wholesaler',
+      'wholesalers': wholesalers,
+    });
+    await workspace.sendDraft(id, 'send-$id');
+    return id;
+  }
+
   Future<void> accept(String id) async {
     await session.signIn(uncle);
     await workspace.act(
@@ -374,6 +386,249 @@ void main() {
       );
       await f.receive(await f.deliver(id, 2), 2);
       expect(f.workspace.request(id)!.s('status'), 'completed');
+    },
+  );
+  test(
+    'wholesaler change proposal replaces active rows and stores snapshots',
+    () async {
+      final id = await f.wholesalerRequest(
+        wholesalers: [
+          {
+            'wholesaler': '기존 도매처',
+            'location': 'A동 1층',
+            'paymentMode': 'advance',
+            'favoriteId': 'fav-old',
+          },
+        ],
+      );
+      await f.accept(id);
+      await f.session.signIn(f.retailer);
+      await f.workspace.propose(
+        id,
+        'change',
+        {
+          'requestType': 'wholesaler',
+          'wholesalers': [
+            {
+              'wholesaler': '동평화',
+              'location': 'B동 1층',
+              'paymentMode': 'direct',
+              'favoriteId': 'fav-new-1',
+            },
+            {'wholesaler': '남평화', 'location': 'C동 2층', 'paymentMode': 'review'},
+          ],
+          'note': '정문 앞 전달',
+          'reason': '픽업 동선 변경',
+        },
+        f.workspace.request(id)!.version,
+        newId(),
+      );
+      final proposal = f.workspace.records('proposals').single;
+      expect(proposal.data['wholesalerNames'], ['동평화 · B동 1층', '남평화 · C동 2층']);
+      expect(proposal.data['wholesalers'], [
+        {
+          'wholesaler': '동평화',
+          'location': 'B동 1층',
+          'paymentMode': 'direct',
+          'favoriteId': 'fav-new-1',
+        },
+        {'wholesaler': '남평화', 'location': 'C동 2층', 'paymentMode': 'review'},
+      ]);
+      await f.session.signIn(f.uncle);
+      await f.workspace.respondProposal(
+        proposal.id,
+        true,
+        proposal.version,
+        newId(),
+      );
+      final request = f.workspace.request(id)!;
+      expect(request.s('wholesaler'), '동평화');
+      expect(request.s('location'), 'B동 1층');
+      expect(request.s('note'), '정문 앞 전달');
+      expect(request.data['wholesalers'], [
+        {
+          'wholesaler': '동평화',
+          'location': 'B동 1층',
+          'paymentMode': 'direct',
+          'favoriteId': 'fav-new-1',
+        },
+        {'wholesaler': '남평화', 'location': 'C동 2층', 'paymentMode': 'review'},
+      ]);
+      expect(request.n('quantity'), 1);
+    },
+  );
+  test(
+    'wholesaler partial cancel removes selected rows and keeps aggregate counters',
+    () async {
+      final id = await f.wholesalerRequest(
+        wholesalers: [
+          {
+            'wholesaler': '남평화',
+            'location': '1층',
+            'paymentMode': 'advance',
+            'favoriteId': 'fav-a',
+          },
+          {
+            'wholesaler': '동평화',
+            'location': '2층',
+            'paymentMode': 'direct',
+            'favoriteId': 'fav-b',
+          },
+        ],
+      );
+      await f.accept(id);
+      await f.result(id, 1, 0);
+      await f.session.signIn(f.retailer);
+      await f.workspace.propose(
+        id,
+        'cancel',
+        {
+          'wholesalerIndexes': [1],
+          'reason': '한 곳만 취소',
+        },
+        f.workspace.request(id)!.version,
+        newId(),
+      );
+      final proposal = f.workspace.records('proposals').single;
+      expect(proposal.data['wholesalers'], [
+        {
+          'wholesaler': '동평화',
+          'location': '2층',
+          'paymentMode': 'direct',
+          'favoriteId': 'fav-b',
+        },
+      ]);
+      await f.session.signIn(f.uncle);
+      await f.workspace.respondProposal(
+        proposal.id,
+        true,
+        proposal.version,
+        newId(),
+      );
+      final request = f.workspace.request(id)!;
+      expect(request.data['wholesalers'], [
+        {
+          'wholesaler': '남평화',
+          'location': '1층',
+          'paymentMode': 'advance',
+          'favoriteId': 'fav-a',
+        },
+      ]);
+      final cancelledWholesalers =
+          (request.data['cancelledWholesalers'] as List).cast<Data>();
+      expect(cancelledWholesalers, hasLength(1));
+      expect(cancelledWholesalers.single['wholesaler'], '동평화');
+      expect(cancelledWholesalers.single['location'], '2층');
+      expect(cancelledWholesalers.single['paymentMode'], 'direct');
+      expect(cancelledWholesalers.single['favoriteId'], 'fav-b');
+      expect(cancelledWholesalers.single['originalIndex'], 1);
+      expect(cancelledWholesalers.single['reason'], '한 곳만 취소');
+      expect(cancelledWholesalers.single['cancelledBy'], f.uncle);
+      expect(cancelledWholesalers.single['proposalId'], proposal.id);
+      expect(cancelledWholesalers.single['cancelledAt'], isA<String>());
+      expect(request.cancelled, 0);
+      expect(request.acquiredCancelled, 0);
+      expect(request.available, 1);
+    },
+  );
+  test(
+    'wholesaler full cancel converts to aggregate cancellation only when all rows are removed',
+    () async {
+      final id = await f.wholesalerRequest(
+        wholesalers: [
+          {'wholesaler': '남평화', 'location': '1층', 'paymentMode': 'review'},
+          {'wholesaler': '동평화', 'location': '2층', 'paymentMode': 'advance'},
+        ],
+      );
+      await f.accept(id);
+      await f.result(id, 1, 0);
+      await f.session.signIn(f.retailer);
+      await f.workspace.propose(
+        id,
+        'cancel',
+        {
+          'wholesalerIndexes': [0, 1],
+          'reason': '전체 취소',
+        },
+        f.workspace.request(id)!.version,
+        newId(),
+      );
+      final proposal = f.workspace.records('proposals').single;
+      await f.session.signIn(f.uncle);
+      await f.workspace.respondProposal(
+        proposal.id,
+        true,
+        proposal.version,
+        newId(),
+      );
+      final request = f.workspace.request(id)!;
+      expect(request.data['wholesalers'], isEmpty);
+      expect(request.cancelled, 1);
+      expect(request.acquiredCancelled, 1);
+      expect(request.s('status'), 'cancelled');
+      expect(request.data['cancelledWholesalers'], hasLength(2));
+    },
+  );
+  test(
+    'wholesaler cancel proposal is blocked after delivery has started',
+    () async {
+      final id = await f.wholesalerRequest(
+        wholesalers: [
+          {'wholesaler': '남평화', 'location': '1층', 'paymentMode': 'review'},
+        ],
+      );
+      await f.accept(id);
+      await f.result(id, 1, 0);
+      await f.deliver(id, 1);
+      await f.session.signIn(f.retailer);
+      await expectLater(
+        f.workspace.propose(
+          id,
+          'cancel',
+          {
+            'wholesalerIndexes': [0],
+            'reason': '전달 후 취소 시도',
+          },
+          f.workspace.request(id)!.version,
+          newId(),
+        ),
+        throwsA(isA<AppFailure>()),
+      );
+    },
+  );
+  test(
+    'wholesaler cancel approval revalidates after delivery starts',
+    () async {
+      final id = await f.wholesalerRequest(
+        wholesalers: [
+          {'wholesaler': '남평화', 'location': '1층', 'paymentMode': 'review'},
+        ],
+      );
+      await f.accept(id);
+      await f.result(id, 1, 0);
+      await f.session.signIn(f.retailer);
+      await f.workspace.propose(
+        id,
+        'cancel',
+        {
+          'wholesalerIndexes': [0],
+          'reason': '승인 전 전달 시작',
+        },
+        f.workspace.request(id)!.version,
+        newId(),
+      );
+      final proposal = f.workspace.records('proposals').single;
+      await f.session.signIn(f.uncle);
+      await f.deliver(id, 1);
+      await expectLater(
+        f.workspace.respondProposal(
+          proposal.id,
+          true,
+          proposal.version,
+          newId(),
+        ),
+        throwsA(isA<AppFailure>()),
+      );
     },
   );
   test(

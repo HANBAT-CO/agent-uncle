@@ -58,16 +58,16 @@ void main() {
     }
 
     tables['requests']!['r1']!['status'] = 'pending';
-    expectLabels('대기', '사입 요청');
+    expectLabels('사입 대기', '사입 요청');
     tables['requests']!['r1']!['status'] = 'accepted';
-    expectLabels('진행 중', '사입 중');
+    expectLabels('사입 중', '사입 중');
     tables['requests']!['r1']!['status'] = 'completed';
     tables['invoices']!['i1']!['reportedReceiptAmount'] = 0;
-    expectLabels('수령(입금 전)', '완료(입금 전)');
+    expectLabels('수령 완료', '완료(입금 전)');
     tables['invoices']!['i1']!['reportedReceiptAmount'] = 100;
     expectLabels('입금 완료', '입금 완료');
     tables['requests']!['r1']!['openIssues'] = 1;
-    expectLabels('진행 중', '사입 중');
+    expectLabels('사입 중', '사입 중');
   });
 
   test('합산 현장 지급에서도 각 청구의 고객 배분만 요청에 연결한다', () {

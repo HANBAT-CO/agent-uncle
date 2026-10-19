@@ -8,6 +8,7 @@ import '../app_services.dart';
 import '../domain/convenience_models.dart';
 import '../domain/models.dart';
 import '../domain/order_payment.dart';
+import 'bank_account.dart';
 import 'billing.dart';
 import 'common.dart';
 import 'address_search.dart';
@@ -164,6 +165,139 @@ String _wholesalerSubtitle(Data row) {
   final location = textOf(row, 'location').trim();
   final payment = conveniencePaymentModeLabel(textOf(row, 'paymentMode'));
   return location.isEmpty ? '결제 방식 · $payment' : '$location · 결제 방식 $payment';
+}
+
+String _detailAddress(String primary, String detail) {
+  final left = primary.trim(), right = detail.trim();
+  if (left.isEmpty) return right;
+  if (right.isEmpty) return left;
+  return '$left $right';
+}
+
+String _retailerShopName(Account? profile, RequestRecord request) {
+  final businessName = profile?.s('businessName').trim() ?? '';
+  if (businessName.isNotEmpty) return businessName;
+  final receivingShop = request.s('receivingShop').trim();
+  if (receivingShop.isNotEmpty) return receivingShop;
+  final name = profile?.name.trim() ?? '';
+  return name.isEmpty ? '소매업자' : name;
+}
+
+String _retailerContactName(Account? profile) {
+  final contact = profile?.s('contact').trim() ?? '';
+  if (contact.isNotEmpty) return contact;
+  final name = profile?.name.trim() ?? '';
+  return name.isEmpty ? '담당자 정보 없음' : name;
+}
+
+String? _requestAcceptedAt(
+  AppServices app,
+  String requestId,
+  RequestRecord request,
+) {
+  final acceptedAt = request.s('acceptedAt').trim();
+  if (acceptedAt.isNotEmpty) return acceptedAt;
+  final events =
+      app.workspace
+          .records('events')
+          .where(
+            (event) =>
+                event.s('requestId') == requestId &&
+                event.s('title').startsWith('요청을 수락했어요'),
+          )
+          .toList()
+        ..sort(
+          (left, right) => left.s('createdAt').compareTo(right.s('createdAt')),
+        );
+  return events.firstOrNull?.s('createdAt');
+}
+
+bool _sameRetailerAddress(Account? profile, RequestRecord request) {
+  final profileAddress = _detailAddress(
+    profile?.s('address') ?? '',
+    profile?.s('addressDetail') ?? '',
+  );
+  final requestAddress = _detailAddress(
+    request.s('address'),
+    request.s('addressDetail'),
+  );
+  return profileAddress == requestAddress;
+}
+
+ActionButton _waitingPrimary(String label) =>
+    ActionButton(label, bottom: true, enabled: false, onPressed: () async {});
+
+String _wholesalerDetailSubtitle(Data row) {
+  final location = textOf(row, 'location').trim();
+  final payment = _summaryPaymentModeLabel(textOf(row, 'paymentMode'));
+  if (location.isEmpty) return payment;
+  return '$location · $payment';
+}
+
+List<Widget> _summaryRows(List<({String label, String value})> rows) {
+  final visible = rows
+      .where((row) => row.value.trim().isNotEmpty)
+      .toList(growable: false);
+  if (visible.isEmpty) return const [];
+  return [
+    for (final row in visible)
+      QuantityRow(row.label, row.value.trim(), leftRatio: 32),
+  ];
+}
+
+List<Widget> _retailerDetailItems({
+  required Account? profile,
+  required RequestRecord request,
+  required String timestampLabel,
+  required String timestampValue,
+}) {
+  final shopName = _retailerShopName(profile, request);
+  final contactName = _retailerContactName(profile);
+  final phone = profile?.s('phone').trim() ?? '';
+  final profileAddress = _detailAddress(
+    profile?.s('address') ?? '',
+    profile?.s('addressDetail') ?? '',
+  );
+  final requestAddress = _detailAddress(
+    request.s('address'),
+    request.s('addressDetail'),
+  );
+  final receivingShop = request.s('receivingShop').trim();
+  final subtitle = [
+    contactName,
+    if (phone.isNotEmpty) phone,
+  ].where((value) => value.trim().isNotEmpty).join(' · ');
+  return [
+    Item(shopName, subtitle: subtitle.isEmpty ? null : subtitle),
+    ..._summaryRows([
+      if (profileAddress.isNotEmpty) (label: '기본 주소', value: profileAddress),
+      if (!_sameRetailerAddress(profile, request) && requestAddress.isNotEmpty)
+        (label: '이번 요청 수령지', value: requestAddress),
+      if (receivingShop.isNotEmpty && receivingShop != shopName)
+        (label: '수령 상호', value: receivingShop),
+      (label: timestampLabel, value: displayTime(timestampValue)),
+    ]),
+  ];
+}
+
+List<Widget> _wholesalerDetailItems(
+  List<Data> wholesalers,
+  RequestRecord request,
+) {
+  final items = <Widget>[
+    for (var i = 0; i < wholesalers.length; i++)
+      Item(
+        textOf(wholesalers[i], 'wholesaler').trim().isEmpty
+            ? '도매처 ${i + 1}'
+            : textOf(wholesalers[i], 'wholesaler').trim(),
+        subtitle: _wholesalerDetailSubtitle(wholesalers[i]),
+      ),
+  ];
+  final note = request.s('note').trim();
+  if (note.isNotEmpty) {
+    items.add(Item('요청 메모', subtitle: note));
+  }
+  return items;
 }
 
 class RequestEditor extends StatefulWidget {
@@ -806,17 +940,23 @@ class RequestDetailPage extends StatelessWidget {
       );
     }
     final wholesalerOnly = isWholesalerOnlyRequest(r.data);
+    final currentId = app.session.current?.id;
+    // 본인 완료 확인 이후에는 모든 진입 경로에서 청구 단계로 바로 이어진다.
+    if (wholesalerOnly &&
+        ['accepted', 'completed'].contains(r.s('status')) &&
+        ((currentId == r.s('uncleId') && r.unclePurchaseComplete) ||
+            (currentId == r.s('retailerId') && r.retailerReceiptConfirmed))) {
+      return OrderInvoicePage(requestId: id);
+    }
     final wholesalers = resolvedRequestWholesalers(
       app.workspace,
       id,
       r.data,
     ).where(_hasWholesalerValue).toList();
-    final title = requestTitle(r.data);
     final retailer = app.session.current!.id == r.s('retailerId'),
         peer = r.s(retailer ? 'uncleId' : 'retailerId');
-    final stageLabel = r.stageLabelFor(
-      retailer ? AppRole.retailer : AppRole.uncle,
-    );
+    final role = retailer ? AppRole.retailer : AppRole.uncle;
+    final stageLabel = r.stageLabelFor(role);
     final invoiceIds = r.list('paymentInvoiceIds');
     final deliveries = app.workspace
         .records('deliveries')
@@ -830,7 +970,79 @@ class RequestDetailPage extends StatelessWidget {
     final awaiting = deliveries
         .where((d) => !d.b('receiptRecorded'))
         .firstOrNull;
-    final primary = !r.ended && !retailer && r.s('status') == 'pending'
+    final completionComplete = r.receiptComplete;
+    final canConfirmCompletion =
+        wholesalerOnly &&
+        r.s('status') == 'accepted' &&
+        !r.needsReply &&
+        r.n('held') == 0 &&
+        r.n('openIssues') == 0 &&
+        r.s('proposalId').isEmpty;
+    final actorHasConfirmed = switch (role) {
+      AppRole.retailer => r.retailerReceiptConfirmed,
+      AppRole.uncle => r.unclePurchaseComplete,
+    };
+    final completionHint = r.completionHintFor(role);
+    final uncleWholesalerDetail =
+        wholesalerOnly &&
+        !retailer &&
+        ['pending', 'accepted'].contains(r.s('status'));
+    final retailerProfile = app.workspace.profile(r.s('retailerId'));
+    final retailerShopName = _retailerShopName(retailerProfile, r);
+    final acceptedAt = _requestAcceptedAt(app, id, r);
+    final primary =
+        completionComplete &&
+            ((!retailer && wholesalerOnly) || invoiceIds.isNotEmpty)
+        ? ActionButton(
+            retailer
+                ? '청구서 확인·입금하기'
+                : invoiceIds.isEmpty
+                ? '청구서 작성'
+                : '청구서 보기',
+            bottom: true,
+            onPressed: () => openPage(context, OrderInvoicePage(requestId: id)),
+          )
+        : canConfirmCompletion && actorHasConfirmed
+        ? _waitingPrimary(completionHint)
+        : canConfirmCompletion && !retailer
+        ? ActionButton(
+            '사입 완료',
+            bottom: true,
+            onPressed: () async {
+              if (!await confirm(
+                context,
+                '사입을 모두 마치셨나요?',
+                '도매처 결제와 전달 준비가 끝났다면 사입 완료로 기록해 주세요. 바로 청구서를 작성하고, 소매업자가 수령 완료를 확인하면 발행할 수 있어요.',
+              )) {
+                return;
+              }
+              await app.workspace.workflow('wf.billing.completeOrderPurchase', {
+                'requestId': id,
+                'version': r.version,
+              }, 'order-purchase:$id:${r.version}');
+            },
+          )
+        : canConfirmCompletion && retailer
+        ? ActionButton(
+            '수령 완료',
+            bottom: true,
+            onPressed: () async {
+              if (!await confirm(
+                context,
+                '상품을 모두 수령하셨나요?',
+                '이 주문의 상품을 모두 받았다면 수령을 완료해 주세요. 이후에는 사입삼촌의 청구서를 기다리면 돼요.',
+              )) {
+                return;
+              }
+              await app.workspace.workflow('wf.billing.completeOrderReceipt', {
+                'requestId': id,
+                'version': r.version,
+              }, 'order-receipt:$id:${r.version}');
+            },
+          )
+        : wholesalerOnly && r.s('status') == 'accepted'
+        ? _waitingPrimary('재확인 내용을 먼저 처리해 주세요')
+        : !r.ended && !retailer && r.s('status') == 'pending'
         ? ActionButton(
             '요청 수락',
             bottom: true,
@@ -866,18 +1078,144 @@ class RequestDetailPage extends StatelessWidget {
             ),
           )
         : null;
+
+    final detailInfo = completionHint.isNotEmpty
+        ? completionHint
+        : retailer && r.needsReply
+        ? '남은 미송 ${r.backorder}장을 결정해 주세요'
+        : canConfirmCompletion && !completionComplete
+        ? (retailer ? '상품을 모두 받았다면 수령 완료를 눌러 주세요.' : '사입을 마쳤다면 사입 완료를 눌러 주세요.')
+        : r.s('status') == 'pending'
+        ? (retailer ? '사입삼촌의 확인을 기다려요' : '새 사입 요청을 확인해 주세요')
+        : r.delivered > r.received
+        ? '받은 상품을 확인해 주세요'
+        : completionComplete
+        ? (r.paymentComplete
+              ? r.paymentLabel
+              : invoiceIds.isNotEmpty
+              ? '청구서에서 금액과 입금 정보를 확인해 주세요.'
+              : retailer
+              ? '사입 완료와 수령 완료가 확인됐어요. 사입삼촌의 청구서를 기다려 주세요.'
+              : '사입 완료와 수령 완료가 확인됐어요. 상품값과 배송비를 청구해 주세요.')
+        : r.ended
+        ? '요청 처리를 마쳤어요'
+        : '사입 진행 상황을 확인해요';
+
+    if (uncleWholesalerDetail) {
+      final retailerItems = _retailerDetailItems(
+        profile: retailerProfile,
+        request: r,
+        timestampLabel: r.s('status') == 'pending' ? '요청 시각' : '수락 시각',
+        timestampValue: r.s('status') == 'pending'
+            ? r.s('createdAt')
+            : (acceptedAt ?? '수락 기록을 확인할 수 없어요'),
+      );
+      final wholesalerItems = _wholesalerDetailItems(wholesalers, r);
+      return PageFrame(
+        title:
+            '$retailerShopName님의 ${r.s('status') == 'pending' ? '사입 요청' : '사입'}',
+        navigationSubtitle: stageLabel,
+        bottom: primary,
+        children: [
+          if (r.s('status') == 'pending') ...[
+            const Section('소매업자 정보'),
+            FigmaSurface(children: retailerItems),
+            Info(detailInfo),
+            const Section('도매처 정보'),
+            FigmaSurface(children: wholesalerItems),
+          ] else ...[
+            const Section('도매처 정보'),
+            FigmaSurface(children: wholesalerItems),
+            const Section('소매업자 정보'),
+            FigmaSurface(children: retailerItems),
+            Info(detailInfo),
+          ],
+          if (completionComplete) ...[
+            const Section('입금·정산'),
+            FigmaSurface(
+              children: [
+                const QuantityRow('입금 은행', platformBankName),
+                const PlatformBankAccount(),
+                const QuantityRow('예금주', platformBankHolder),
+                Info(
+                  r.b('platformPayoutComplete')
+                      ? '사입삼촌 지급 완료'
+                      : r.b('paymentConfirmed')
+                      ? '운영 입금 확인 · 사입삼촌 지급 대기'
+                      : r.paymentComplete
+                      ? '송금 신고 완료 · 운영 확인 대기'
+                      : invoiceIds.isEmpty
+                      ? '수령한 주문의 상품값과 배송비를 입력해 청구서를 발행해 주세요.'
+                      : '청구서에서 금액을 확인하고 입금 후 송금 알림을 남겨 주세요.',
+                ),
+                if (invoiceIds.isEmpty)
+                  Item(
+                    '청구서 작성',
+                    onTap: () =>
+                        openPage(context, OrderInvoicePage(requestId: id)),
+                  ),
+                for (final invoiceId in invoiceIds)
+                  Item(
+                    '청구·입금 현황 보기',
+                    onTap: () => openPage(
+                      context,
+                      InvoiceDetailPage(invoiceId: invoiceId),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const Section('요청 관리'),
+          FigmaSurface(
+            children: [
+              Item(
+                '채팅 열기',
+                leading: const FigmaIcon('chat'),
+                onTap: () => openPage(context, ChatPage(peer, requestId: id)),
+              ),
+              if (!r.ended && r.s('status') == 'pending')
+                Item(
+                  '요청 거절',
+                  leading: const FigmaIcon('x_circle'),
+                  onTap: () =>
+                      openPage(context, RequestActionPage(id, 'reject')),
+                ),
+              if (!r.ended && r.s('status') == 'accepted') ...[
+                Item(
+                  '상품수량배송지 변경 협의',
+                  leading: const FigmaIcon('pencil'),
+                  subtitle: r.s('proposalId').isEmpty
+                      ? null
+                      : '진행 중인 협의를 먼저 확인해 주세요',
+                  onTap: r.s('proposalId').isEmpty
+                      ? () => openPage(context, ProposalPage(id, 'change'))
+                      : null,
+                ),
+                Item(
+                  '취소 협의',
+                  leading: const FigmaIcon('x_circle'),
+                  subtitle: r.s('proposalId').isEmpty
+                      ? null
+                      : '진행 중인 협의를 먼저 확인해 주세요',
+                  onTap: r.s('proposalId').isEmpty
+                      ? () => openPage(context, ProposalPage(id, 'cancel'))
+                      : null,
+                ),
+              ],
+            ],
+          ),
+          if (proposals.isNotEmpty) const Section('변경·취소·정정'),
+          for (final p in proposals) ProposalCard(p),
+          if (issues.isNotEmpty) const Section('문제와 조치'),
+          for (final issue in issues) IssueCard(issue),
+        ],
+      );
+    }
     return PageFrame(
       title: '사입 요청 상세',
-      navigationSubtitle: '$title · $stageLabel',
+      navigationSubtitle: stageLabel,
       bottom: primary,
       children: [
-        if (!r.ended &&
-            r.s('status') == 'accepted' &&
-            app.push?.liveSupported == true)
-          ActionButton(
-            '잠금화면에서 진행 보기',
-            onPressed: () => app.push!.startActivity(id),
-          ),
         FigmaSurface(
           children: [
             Inset(
@@ -898,15 +1236,6 @@ class RequestDetailPage extends StatelessWidget {
                 ],
               ),
             ),
-            PageHeading(
-              title,
-              description: wholesalerOnly
-                  ? (wholesalerOnly && wholesalers.length > 1
-                        ? '도매처 ${wholesalers.length}곳'
-                        : null)
-                  : '${r.s('option')} · 요청 ${r.quantity}장',
-            ),
-            const TdsBorder(),
             Item(
               app.workspace.profile(peer)?.name ?? '거래처',
               leading: const FigmaIcon('store'),
@@ -915,27 +1244,13 @@ class RequestDetailPage extends StatelessWidget {
             ),
           ],
         ),
-        Info(
-          retailer && r.needsReply
-              ? '남은 미송 ${r.backorder}장을 결정해 주세요'
-              : r.s('status') == 'pending'
-              ? (retailer ? '사입삼촌의 확인을 기다려요' : '새 사입 요청을 확인해 주세요')
-              : r.delivered > r.received
-              ? '받은 상품을 확인해 주세요'
-              : r.receiptComplete
-              ? (r.paymentComplete
-                    ? r.paymentLabel
-                    : '수령 확인을 마쳤어요. 운영 계좌 입금이 남아 있어요.')
-              : r.ended
-              ? '요청 처리를 마쳤어요'
-              : '사입 진행 상황을 확인해요',
-        ),
-        if (r.receiptComplete) ...[
+        Info(detailInfo),
+        if (completionComplete) ...[
           const Section('입금·정산'),
           FigmaSurface(
             children: [
               const QuantityRow('입금 은행', platformBankName),
-              const QuantityRow('계좌번호', platformBankAccount),
+              const PlatformBankAccount(),
               const QuantityRow('예금주', platformBankHolder),
               Info(
                 r.b('platformPayoutComplete')
@@ -945,9 +1260,17 @@ class RequestDetailPage extends StatelessWidget {
                     : r.paymentComplete
                     ? '송금 신고 완료 · 운영 확인 대기'
                     : invoiceIds.isEmpty
-                    ? '청구서 발행을 기다리고 있어요. 청구 금액 확인 후 입금해 주세요.'
+                    ? retailer
+                          ? '청구서 발행을 기다리고 있어요. 청구 금액 확인 후 입금해 주세요.'
+                          : '수령한 주문의 상품값과 배송비를 입력해 청구서를 발행해 주세요.'
                     : '청구서에서 금액을 확인하고 입금 후 송금 알림을 남겨 주세요.',
               ),
+              if (!retailer && wholesalerOnly && invoiceIds.isEmpty)
+                Item(
+                  '청구서 작성',
+                  onTap: () =>
+                      openPage(context, OrderInvoicePage(requestId: id)),
+                ),
               for (final invoiceId in invoiceIds)
                 Item(
                   retailer ? '청구 금액 확인·입금하기' : '청구·입금 현황 보기',
@@ -1008,7 +1331,7 @@ class RequestDetailPage extends StatelessWidget {
               ),
             ],
           ),
-        Section(wholesalerOnly ? '도매처 정보' : '사입·배송 정보'),
+        const Section('도매처 정보'),
         FigmaSurface(
           children: [
             if (wholesalerOnly)
@@ -1019,31 +1342,29 @@ class RequestDetailPage extends StatelessWidget {
                       : textOf(wholesalers[i], 'wholesaler').trim(),
                   subtitle: _wholesalerSubtitle(wholesalers[i]),
                 )
-            else
+            else ...[
               Item(
-                '사입할 곳',
-                subtitle: '${r.s('wholesaler')} · ${r.s('location')}',
+                r.s('wholesaler').trim().isEmpty ? '사입할 곳' : r.s('wholesaler'),
+                subtitle: r.s('location').trim().isEmpty
+                    ? null
+                    : r.s('location'),
               ),
-            Item(
-              '이번 요청 수령지',
-              subtitle: '${r.s('address')} ${r.s('addressDetail')}',
-            ),
-            if (r.s('receivingShop').isNotEmpty)
-              Item('수령 상호', subtitle: r.s('receivingShop')),
-            if (r.b('destinationOverride'))
-              const Item('수령지 변경', subtitle: '기본 배송지 대신 요청서에 입력한 수령지를 사용해요.'),
-            if (r.s('roundLabel').isNotEmpty)
-              Item('영업 회차', subtitle: r.s('roundLabel')),
+              ..._summaryRows([
+                (
+                  label: '이번 요청 수령지',
+                  value: '${r.s('address')} ${r.s('addressDetail')}'.trim(),
+                ),
+                if (r.s('receivingShop').isNotEmpty)
+                  (label: '수령 상호', value: r.s('receivingShop')),
+                if (r.b('destinationOverride'))
+                  (label: '수령지 변경', value: '기본 배송지 대신 요청서에 입력한 수령지를 사용해요.'),
+                if (r.s('roundLabel').isNotEmpty)
+                  (label: '영업 회차', value: r.s('roundLabel')),
+              ]),
+            ],
             if (r.s('note').isNotEmpty) Item('요청사항', subtitle: r.s('note')),
           ],
         ),
-        if (!wholesalerOnly && r.list('photos').isNotEmpty)
-          FigmaSurface(
-            children: [
-              for (final photo in r.list('photos'))
-                AttachmentPreview(photo, compact: true),
-            ],
-          ),
         const Section('요청 관리'),
         FigmaSurface(
           children: [
@@ -1098,7 +1419,7 @@ class RequestDetailPage extends StatelessWidget {
                   ),
                 if (r.s('proposalId').isEmpty) ...[
                   Item(
-                    '상품·수량·배송지 변경 협의',
+                    '도매처·수령지 변경 협의',
                     leading: const FigmaIcon('pencil'),
                     onTap: () => openPage(context, ProposalPage(id, 'change')),
                   ),
@@ -1145,26 +1466,25 @@ class RequestDetailPage extends StatelessWidget {
         ),
         if (proposals.isNotEmpty) const Section('변경·취소·정정'),
         for (final p in proposals) ProposalCard(p),
-        const Section('전달·수령 내역'),
-        if (deliveries.isEmpty)
-          const FigmaSurface(children: [Info('아직 전달 기록이 없어요.')]),
+        if (deliveries.isNotEmpty) const Section('전달·수령 내역'),
         for (final d in deliveries) DeliveryCard(d),
         if (issues.isNotEmpty) const Section('문제와 조치'),
         for (final issue in issues) IssueCard(issue),
-        const Section('처리 이력'),
-        FigmaSurface(
-          children: [
-            for (final e
-                in app.workspace
-                    .records('events')
-                    .where((e) => e.s('requestId') == id))
-              Item(
-                e.s('title'),
-                subtitle: displayTime(e.s('createdAt')),
-                onTap: () => openPage(context, EventPage(e)),
-              ),
-          ],
-        ),
+        if (!wholesalerOnly) const Section('처리 이력'),
+        if (!wholesalerOnly)
+          FigmaSurface(
+            children: [
+              for (final e
+                  in app.workspace
+                      .records('events')
+                      .where((e) => e.s('requestId') == id))
+                Item(
+                  e.s('title'),
+                  subtitle: displayTime(e.s('createdAt')),
+                  onTap: () => openPage(context, EventPage(e)),
+                ),
+            ],
+          ),
       ],
     );
   }
@@ -2320,12 +2640,16 @@ class DeliveryCard extends StatelessWidget {
           subtitle: isWholesalerOnlyRequest(r.data) ? null : d.s('option'),
           onTap: () => openPage(context, RequestDetailPage(r.id)),
         ),
-        QuantityRow('이번 전달', '${d.n('quantity')}장'),
-        QuantityRow('확인한 수량', '${d.n('received')}장'),
-        if (d.data.containsKey('actual'))
-          QuantityRow('실제 받은 수량', '${d.n('actual')}장'),
-        const TdsBorder(),
-        Item('수령지', subtitle: '${d.s('address')} ${d.s('addressDetail')}'),
+        ..._summaryRows([
+          (
+            label: '수령지',
+            value: '${d.s('address')} ${d.s('addressDetail')}'.trim(),
+          ),
+          (label: '이번 전달', value: '${d.n('quantity')}장'),
+          (label: '확인한 수량', value: '${d.n('received')}장'),
+          if (d.data.containsKey('actual'))
+            (label: '실제 받은 수량', value: '${d.n('actual')}장'),
+        ]),
         Item(
           '관련 채팅',
           leading: const FigmaIcon('chat'),

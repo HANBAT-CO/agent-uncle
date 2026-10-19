@@ -5,6 +5,11 @@ import '../domain/models.dart';
 import 'common.dart';
 import 'requests.dart';
 
+String _groupAddress(RequestRecord request) => [
+  request.s('address').trim(),
+  request.s('addressDetail').trim(),
+].where((value) => value.isNotEmpty).join(' ');
+
 class DeliveryList extends StatefulWidget {
   const DeliveryList({this.peerId, this.onWork, super.key});
   final String? peerId;
@@ -15,6 +20,7 @@ class DeliveryList extends StatefulWidget {
 
 class _DeliveryListState extends State<DeliveryList> {
   String filter = '전달할 물품';
+
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context),
@@ -67,8 +73,7 @@ class _DeliveryListState extends State<DeliveryList> {
                   app.workspace.profile(group.first.s('retailerId'))?.name ??
                       '거래처',
                   leading: const FigmaIcon('store'),
-                  subtitle:
-                      '${group.first.s('address')} ${group.first.s('addressDetail')}',
+                  subtitle: _groupAddress(group.first),
                   onTap: () => openPage(
                     context,
                     DeliveryBatchPage(group.map((r) => r.id).toList()),
@@ -78,6 +83,10 @@ class _DeliveryListState extends State<DeliveryList> {
                 QuantityRow(
                   '전달 가능',
                   '${group.fold<int>(0, (sum, r) => sum + r.available)}장',
+                ),
+                QuantityRow(
+                  '남은 미송',
+                  '${group.fold<int>(0, (sum, r) => sum + r.backorder)}장',
                 ),
               ],
             ),
@@ -92,6 +101,7 @@ class _DeliveryListState extends State<DeliveryList> {
                   subtitle: '변경·취소·문제 처리 후 전달할 수 있어요.',
                   onTap: () => openPage(context, RequestDetailPage(r.id)),
                 ),
+                QuantityRow('보류 수량', '${r.n('held')}장'),
               ],
             ),
         ] else ...[
@@ -183,9 +193,10 @@ class _DeliveryBatchPageState extends State<DeliveryBatchPage> {
                     isWholesalerOnlyRequest(r.data)
                         ? requestTitle(r.data)
                         : '${requestTitle(r.data)} · ${r.s('option')}',
-                    subtitle:
-                        '${r.s('address')} ${r.s('addressDetail')}\n전달 가능 ${r.available}개',
+                    subtitle: _groupAddress(r),
                   ),
+                  QuantityRow('전달 가능', '${r.available}장'),
+                  QuantityRow('남은 미송', '${r.backorder}장'),
                   const Section('이번 전달'),
                   Center(
                     child: TdsNumericSpinner(
@@ -204,7 +215,6 @@ class _DeliveryBatchPageState extends State<DeliveryBatchPage> {
                     '${r.delivered}장 → ${r.delivered + count}장',
                   ),
                   QuantityRow('확보 후 전달 대기', '${r.available - count}장'),
-                  QuantityRow('남은 미송', '${r.backorder}장'),
                 ],
               );
             },

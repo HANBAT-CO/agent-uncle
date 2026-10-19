@@ -1457,12 +1457,18 @@ class _NoticesPageState extends State<NoticesPage> {
             typography: TdsTypography.t5,
             fontWeight: unread ? TdsFontWeight.semibold : TdsFontWeight.regular,
           ),
-          const TdsSpacing(6),
+        ],
+      ),
+      right: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
           TdsText(
             time,
             typography: TdsTypography.t7,
             color: theme.color('grey600'),
           ),
+          if (unread) ...[const TdsSpacing(6), const StatusBadge('새 알림')],
         ],
       ),
       onPressed: () async {

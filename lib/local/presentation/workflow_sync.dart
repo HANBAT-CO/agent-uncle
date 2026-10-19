@@ -30,7 +30,10 @@ class WorkflowSyncPage extends StatelessWidget {
     return PageFrame(
       title: '동기화 대기',
       children: [
-        if (pending.isEmpty) const Info('확인 대기 중인 작업이 없어요.'),
+        if (pending.isEmpty)
+          const EmptyState.titleOnly('확인 대기 중인 작업이 없어요', icon: 'refresh'),
+        if (pending.isNotEmpty)
+          Section('확인이 필요한 작업', count: '${pending.length}건'),
         for (final record in pending)
           FigmaSurface(
             children: [
@@ -41,7 +44,11 @@ class WorkflowSyncPage extends StatelessWidget {
                   record.s('status') == 'rejected' ? '입력 확인 필요' : '서버 확인 대기',
                 ),
               ),
-              if (record.s('error').isNotEmpty) Info(record.s('error')),
+              if (record.s('error').isNotEmpty)
+                Info(
+                  record.s('error'),
+                  error: record.s('status') == 'rejected',
+                ),
               ActionButton(
                 '같은 작업 다시 확인',
                 onPressed: () async {

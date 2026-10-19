@@ -45,7 +45,8 @@ void main() {
       ),
     );
     await settle(tester);
-    final directory = find.byKey(const ValueKey('uncle-partner-directory'));
+    expect(find.text('거래처 검색'), findsNothing);
+    final directory = find.widgetWithText(TdsButton, '소매 거래처 추가');
     await tester.ensureVisible(directory);
     await tester.tap(directory);
     await settle(tester);

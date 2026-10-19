@@ -35,10 +35,8 @@ void main() {
         );
         await settle(tester);
 
-        for (final tab in ['사입 내역', '채팅', '사입삼촌']) {
-          if (tab != '사입 내역') {
-            await tester.tap(find.widgetWithText(TdsTextButton, tab));
-          }
+        for (final tab in ['업무', '대화하기', '사입삼촌']) {
+          await tester.tap(find.widgetWithText(TdsTextButton, tab));
           await settle(tester);
           final search = find.byType(TdsSearchField);
           await tester.ensureVisible(search);
@@ -69,7 +67,7 @@ void main() {
           );
 
           // 앞뒤 공백이 있는 검색어도 원래 결과를 찾는다.
-          final matchingQuery = tab == '사입 내역' ? '셔츠' : '사입 업체';
+          final matchingQuery = tab == '업무' ? '도매상' : '사입 업체';
           await tester.enterText(input, '  $matchingQuery  ');
           await settle(tester);
           expect(find.text('검색 결과가 없어요'), findsNothing);
@@ -99,7 +97,7 @@ void main() {
           expect(find.text('검색 결과가 없어요'), findsNothing);
           expect(find.textContaining(matchingQuery), findsWidgets);
           expect(tester.takeException(), isNull);
-          if (tab == '사입 내역') {
+          if (tab == '업무') {
             FocusManager.instance.primaryFocus?.unfocus();
             await settle(tester);
           }

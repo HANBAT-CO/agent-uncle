@@ -225,7 +225,6 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     final nickname = account.s('nickname').trim();
     final title = nickname.isEmpty ? account.name : nickname;
     final subtitle = [
-      account.s('publicCode'),
       if (nickname.isNotEmpty && nickname != account.name) account.name,
       account.role!.label,
     ].where((value) => value.isNotEmpty).join(' · ');
@@ -237,14 +236,51 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     return FigmaSurface(
       key: ValueKey('partner-${account.id}'),
       children: [
-        Item(title, subtitle: subtitle, leading: ProfileAvatar(account)),
-        if (regions.isNotEmpty)
-          Item('활동 지역', subtitle: regions, leading: const FigmaIcon('pin')),
-        if (account.role == AppRole.uncle)
-          Item(
-            '거래 수수료',
-            subtitle: fee is num ? '${fee.toInt()}원 / 건' : '상대방과 협의',
+        TdsListRow(
+          left: ProfileAvatar(account),
+          contents: TdsListRowTexts(
+            type: TdsListRowTextType.row2TypeA,
+            top: Text(title),
+            bottom: Text(subtitle),
+            topProps: const TdsListRowTextStyle(
+              typography: TdsTypography.t5,
+              fontWeight: TdsFontWeight.bold,
+            ),
           ),
+          right: connected != null
+              ? const StatusBadge('연결 완료')
+              : incoming
+              ? const StatusBadge('수락 필요', attention: true)
+              : pending != null || recentlySent
+              ? const StatusBadge('대기 중')
+              : null,
+        ),
+        Inset(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (account.s('publicCode').isNotEmpty)
+                QuantityRow('검색 코드', account.s('publicCode')),
+              if (regions.isNotEmpty)
+                QuantityRow('활동 지역', regions)
+              else if (account.role != AppRole.uncle)
+                QuantityRow(
+                  '기본 주소',
+                  account.s('address').trim().isEmpty
+                      ? '등록 전'
+                      : [
+                          account.s('address'),
+                          account.s('addressDetail'),
+                        ].where((value) => value.trim().isNotEmpty).join(' '),
+                ),
+              if (account.role == AppRole.uncle)
+                QuantityRow(
+                  '거래 수수료',
+                  fee is num ? '${fee.toInt()}원 / 건' : '상대방과 협의',
+                ),
+            ],
+          ),
+        ),
         if (account.s('intro').trim().isNotEmpty) Info(account.s('intro')),
         if (connected != null)
           ActionButton(
@@ -334,7 +370,10 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
           ],
         ),
     ],
-    Section(retailer ? '함께할 사입삼촌' : '함께할 소매업자'),
+    Section(
+      retailer ? '검색 결과' : '거래처 검색 결과',
+      count: !_loading && _searchError == null ? '${_results.length}명' : null,
+    ),
     if (_loading && _results.isEmpty) const Info('거래처를 찾고 있어요…'),
     if (!_loading && _searchError == null && _results.isEmpty)
       const EmptyState.titleOnly('검색 결과가 없어요', icon: 'store'),
@@ -360,10 +399,8 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     const Section('내 초대 코드'),
     FigmaSurface(
       children: [
-        Item(
-          me.s('code'),
-          subtitle: '유효기간 ${displayTime(me.s('codeExpires'))}',
-        ),
+        Item('초대 코드 ${me.s('code')}'),
+        Inset(child: QuantityRow('유효기간', displayTime(me.s('codeExpires')))),
         ActionButton(
           '초대 코드 복사',
           icon: 'copy',
@@ -413,7 +450,6 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     return PageFrame(
       title: '상대방 연결',
       children: [
-        const PageHeading('함께할 거래처를 찾아요'),
         if (me.s('publicCode').isNotEmpty)
           FigmaSurface(
             children: [

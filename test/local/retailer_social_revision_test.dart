@@ -6,6 +6,7 @@ import 'package:agent_uncle/local/data/local_session.dart';
 import 'package:agent_uncle/local/data/local_store.dart';
 import 'package:agent_uncle/local/data/local_workspace.dart';
 import 'package:agent_uncle/local/domain/models.dart';
+import 'package:agent_uncle/local/presentation/common.dart';
 import 'package:agent_uncle/local/presentation/social.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,7 +97,9 @@ void main() {
     await tester.pumpWidget(
       AppScope(
         services: fixture.services,
-        child: branded(const ConnectionsList()),
+        child: branded(
+          const PageFrame(title: '사입삼촌', children: [ConnectionsList()]),
+        ),
       ),
     );
     await settle(tester);
@@ -104,6 +107,7 @@ void main() {
     expect(find.text('아직 함께하는 사입삼촌이 없어요'), findsOneWidget);
     expect(find.widgetWithText(TdsButton, '거래처 연결하기'), findsOneWidget);
 
+    await tester.ensureVisible(find.widgetWithText(TdsButton, '거래처 연결하기'));
     await tester.tap(find.widgetWithText(TdsButton, '거래처 연결하기'));
     await settle(tester);
 
@@ -121,7 +125,9 @@ void main() {
     await tester.pumpWidget(
       AppScope(
         services: connected.services,
-        child: branded(const ConnectionsList()),
+        child: branded(
+          const PageFrame(title: '사입삼촌', children: [ConnectionsList()]),
+        ),
       ),
     );
     await settle(tester);
@@ -142,7 +148,9 @@ void main() {
     await tester.pumpWidget(
       AppScope(
         services: empty.services,
-        child: branded(const ConnectionsList()),
+        child: branded(
+          const PageFrame(title: '사입삼촌', children: [ConnectionsList()]),
+        ),
       ),
     );
     await settle(tester);
@@ -169,6 +177,28 @@ void main() {
 
     expect(find.text('대화할 사입삼촌이 없어요'), findsOneWidget);
     expect(find.text('거래처 연결을 수락하면 1:1 채팅을 시작할 수 있어요.'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await drainClose(tester, fixture.close());
+  });
+
+  testWidgets('연결된 거래처 카드는 채팅 대신 대화하기 버튼을 노출한다', (tester) async {
+    final fixture = _RetailerSocialFixture();
+    await tester.runAsync(() => fixture.start(acceptedConnection: true));
+
+    await tester.pumpWidget(
+      AppScope(
+        services: fixture.services,
+        child: branded(
+          const PageFrame(title: '사입삼촌', children: [ConnectionsList()]),
+        ),
+      ),
+    );
+    await settle(tester);
+
+    expect(find.widgetWithText(TdsButton, '대화하기'), findsOneWidget);
+    expect(find.widgetWithText(TdsButton, '채팅'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(const SizedBox());

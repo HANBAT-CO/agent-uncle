@@ -45,8 +45,8 @@ class _ConnectionsListState extends State<ConnectionsList> {
     final audienceTabs = TdsTab(
       semanticLabel: '연결 대상',
       items: [
-        TdsTabItem(text: '거래처', selected: audience == 0),
-        TdsTabItem(text: '사입 동료', selected: audience == 1),
+        TdsTabItem(text: '거래처 연결', selected: audience == 0),
+        TdsTabItem(text: '사입 동료 연결', selected: audience == 1),
       ],
       onChanged: (index) => setState(() => audience = index),
     );
@@ -113,7 +113,7 @@ class _ConnectionsListState extends State<ConnectionsList> {
                   const TdsSpacing(8),
                   TdsText(
                     '$accepted${retailer ? '명' : '곳'}',
-                    typography: TdsTypography.t1,
+                    typography: TdsTypography.t3,
                     fontWeight: TdsFontWeight.bold,
                   ),
                 ],
@@ -131,7 +131,8 @@ class _ConnectionsListState extends State<ConnectionsList> {
                 child: TdsBorder(),
               ),
               Item(
-                '받은 연결 요청 $incoming건',
+                '확인할 연결 요청',
+                subtitle: '$incoming건',
                 leading: const FigmaIcon('bell', selected: true),
                 onTap: () => setState(() => filter = '연결 대기'),
               ),
@@ -143,17 +144,6 @@ class _ConnectionsListState extends State<ConnectionsList> {
           AppSearchField(
             placeholder: '사입삼촌 이름으로 검색',
             onChanged: (v) => setState(() => query = v),
-          )
-        else
-          FigmaSurface(
-            children: [
-              Item(
-                '거래처 검색',
-                key: const ValueKey('uncle-partner-directory'),
-                leading: const TdsAssetIcon(name: 'icn-searchfield', size: 24),
-                onTap: () => openPage(context, const AddConnectionPage()),
-              ),
-            ],
           ),
         TdsTab(
           semanticLabel: '연결 상태',
@@ -222,7 +212,7 @@ class ConnectionCard extends StatelessWidget {
         color: TdsButtonColor.dark,
         variant: TdsButtonVariant.weak,
         onPressed: () => openPage(context, ChatPage(peerId)),
-        child: const Text('채팅'),
+        child: const Text('대화하기'),
       ),
       TdsButton(
         display: TdsButtonDisplay.block,
@@ -243,7 +233,7 @@ class ConnectionCard extends StatelessWidget {
     return FigmaSurface(
       children: [
         TdsListRow(
-          left: peer == null ? null : ProfileAvatar(peer, size: 64),
+          left: peer == null ? null : ProfileAvatar(peer, size: 48),
           contents: TdsListRowTexts(
             type: TdsListRowTextType.row2TypeA,
             top: Text(peer?.name ?? '거래처'),
@@ -253,65 +243,75 @@ class ConnectionCard extends StatelessWidget {
             ),
             bottom: Text(
               connected && peer != null && peer.s('contact').isNotEmpty
-                  ? '${peer.s('contact')} · 담당자'
-                  : status,
+                  ? '${peer.s('contact')} · ${peer.role?.label ?? '거래처'}'
+                  : peer?.role?.label ?? status,
             ),
           ),
           withArrow: true,
           onPressed: () => openPage(context, PartnerPage(peerId)),
         ),
-        if (connected && peer != null) ...[
-          Inset(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    TdsBadge(
-                      size: TdsBadgeSize.small,
-                      variant: TdsBadgeVariant.weak,
-                      color: peer.role == AppRole.uncle && !peer.b('working')
-                          ? TdsBadgeColor.elephant
-                          : TdsBadgeColor.blue,
-                      child: Text(status),
+        Inset(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TdsBadge(
+                    size: TdsBadgeSize.small,
+                    variant: TdsBadgeVariant.weak,
+                    color:
+                        connected &&
+                            peer?.role == AppRole.uncle &&
+                            peer?.b('working') == false
+                        ? TdsBadgeColor.elephant
+                        : own || connected
+                        ? TdsBadgeColor.blue
+                        : TdsBadgeColor.red,
+                    child: Text(status),
+                  ),
+                  if (connected &&
+                      peer?.role == AppRole.uncle &&
+                      peer!.s('deadline').isNotEmpty)
+                    TdsText(
+                      '요청 마감 ${peer.s('deadline')}',
+                      typography: TdsTypography.t7,
+                      color: theme.color('grey600'),
                     ),
-                    if (peer.role == AppRole.uncle &&
-                        peer.s('deadline').isNotEmpty)
-                      TdsText(
-                        '요청 마감 ${peer.s('deadline')}',
-                        typography: TdsTypography.t7,
-                        color: theme.color('grey600'),
-                      ),
-                  ],
+                ],
+              ),
+              if (peer == null)
+                TdsText(
+                  status,
+                  typography: TdsTypography.t6,
+                  color: theme.color('grey600'),
                 ),
-                const TdsSpacing(12),
-                if (peer.role == AppRole.uncle) ...[
-                  TdsText(
-                    '픽업  ${peer.s('pickupArea').isEmpty ? '등록 전' : peer.s('pickupArea')}',
-                    typography: TdsTypography.t6,
-                    color: theme.color('grey700'),
-                  ),
-                  const TdsSpacing(4),
-                  TdsText(
-                    '배송  ${peer.s('deliveryArea').isEmpty ? '등록 전' : peer.s('deliveryArea')}',
-                    typography: TdsTypography.t6,
-                    color: theme.color('grey700'),
-                  ),
-                ] else
-                  TdsText(
-                    [
-                      peer.s('address'),
-                      peer.s('addressDetail'),
-                    ].where((part) => part.trim().isNotEmpty).join(' '),
-                    typography: TdsTypography.t6,
-                    color: theme.color('grey700'),
-                  ),
-              ],
-            ),
+            ],
           ),
+        ),
+        if (peer?.role == AppRole.uncle) ...[
+          QuantityRow(
+            '픽업',
+            peer!.s('pickupArea').isEmpty ? '등록 전' : peer.s('pickupArea'),
+            leftRatio: 32,
+          ),
+          QuantityRow(
+            '배송',
+            peer.s('deliveryArea').isEmpty ? '등록 전' : peer.s('deliveryArea'),
+            leftRatio: 32,
+          ),
+        ] else if (peer != null)
+          QuantityRow(
+            '기본 주소',
+            [
+              peer.s('address'),
+              peer.s('addressDetail'),
+            ].where((part) => part.trim().isNotEmpty).join(' '),
+            leftRatio: 32,
+          ),
+        if (connected && peer != null) ...[
           Inset(
             child: theme.platform.fontScale > 130
                 ? Column(
@@ -377,7 +377,7 @@ class PartnerPage extends StatelessWidget {
       title: a.role == AppRole.uncle ? '사입삼촌 정보' : '거래처 정보',
       bottom: connected
           ? ActionButton(
-              '1:1 채팅',
+              '대화하기',
               bottom: true,
               onPressed: () => openPage(context, ChatPage(id)),
             )

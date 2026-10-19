@@ -298,7 +298,7 @@ void main() {
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('Android: 활성 상세만 시스템 뒤로가기로 닫고 루트에서는 종료를 위임한다', (tester) async {
+  testWidgets('Android: 활성 상세를 닫고 홈에서는 종료 안내를 표시한다', (tester) async {
     final f = await startApp(tester, role: AppRole.retailer);
     unawaited(
       openPage<void>(
@@ -314,7 +314,9 @@ void main() {
     expect(find.byType(ChatPage), findsNothing);
     expect(find.byType(TdsLiquidTabBar), findsOneWidget);
 
-    expect(await tester.binding.handlePopRoute(), isFalse);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settle(tester);
+    expect(find.text('한번 더 누르면 사입삼촌이 종료됩니다'), findsOneWidget);
     expect(find.byType(HomeShell), findsOneWidget);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -335,7 +337,9 @@ void main() {
     await settle(tester);
     expect(find.byType(ChatPage, skipOffstage: false), findsOneWidget);
 
-    expect(await tester.binding.handlePopRoute(), isFalse);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await settle(tester);
+    expect(find.text('한번 더 누르면 사입삼촌이 종료됩니다'), findsOneWidget);
     expect(find.byType(ChatPage, skipOffstage: false), findsOneWidget);
 
     await home.selectTab(AppTab.chat.index);

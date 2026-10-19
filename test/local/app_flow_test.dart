@@ -11,6 +11,7 @@ import 'package:agent_uncle/local/data/local_session.dart';
 import 'package:agent_uncle/local/data/local_store.dart';
 import 'package:agent_uncle/local/data/local_workspace.dart';
 import 'package:agent_uncle/local/domain/models.dart';
+import 'package:agent_uncle/local/presentation/entry.dart';
 import 'package:agent_uncle/local/presentation/requests.dart';
 import 'package:agent_uncle/local/presentation/common.dart';
 import 'workspace_test.dart' show Fixture;
@@ -67,9 +68,24 @@ Future<void> enter(WidgetTester tester, String label, String text) async {
     of: find.byWidgetPredicate((w) => w is Field && w.label == label),
     matching: find.byType(EditableText),
   );
-  await tester.ensureVisible(field);
-  await tester.enterText(field, text);
-  await settle(tester);
+  if (field.evaluate().isNotEmpty) {
+    await tester.ensureVisible(field);
+    await tester.enterText(field, text);
+    await settle(tester);
+    return;
+  }
+  final selector = find.byWidgetPredicate(
+    (w) => w is TdsTextFieldButton && w.label == label,
+  );
+  if (selector.evaluate().isNotEmpty) {
+    await tester.ensureVisible(selector);
+    await tester.tap(selector);
+    await settle(tester);
+    await tester.tap(find.text(text).last);
+    await settle(tester);
+    return;
+  }
+  fail('입력 필드 또는 선택 버튼을 찾지 못했어요: $label');
 }
 
 Future<void> drainWork(WidgetTester tester, Future<void> work) async {
@@ -102,7 +118,7 @@ Future<void> drainClose(WidgetTester tester, Future<void> closing) =>
     drainWork(tester, closing);
 
 void main() {
-  testWidgets('empty install onboarding, local signup, role tabs and relogin', (
+  testWidgets('empty install local signup, role tabs and relogin', (
     tester,
   ) async {
     final store = LocalStore(await databaseFactoryMemory.openDatabase(newId()));
@@ -121,10 +137,7 @@ void main() {
     );
     await tester.pumpWidget(AgentUncleApp(services: app));
     await settle(tester);
-    expect(find.text('상품과 수량을 정확하게 전달해요'), findsOneWidget);
-    await tapButton(tester, '다음');
-    await tapButton(tester, '다음');
-    await tapButton(tester, '시작하기');
+    expect(find.byType(LocalLoginPage), findsOneWidget);
     await enter(tester, '계정 이름', '첫 매장');
     await tapButton(tester, '로컬 계정 만들기');
     await tester.tap(find.text('소매업자'));
@@ -170,13 +183,14 @@ void main() {
     }
     await tapButton(tester, '가입 완료');
     expect(session.current!.complete, true);
-    expect(find.text('원하는 상품을\n정확하게 전달해요'), findsOneWidget);
+    expect(find.text('도매처 위치를\n정확하게 전달해요'), findsOneWidget);
     await tapButton(tester, '건너뛰기');
     for (final label in AppRole.retailer.tabs) {
       expect(find.widgetWithText(TdsTextButton, label), findsOneWidget);
     }
-    expect(find.text('주문 넣기'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TdsTextButton, '내 프로필'));
+    expect(find.text('내 사입 현황'), findsOneWidget);
+    expect(find.text('주문 넣기'), findsNothing);
+    await tester.tap(find.widgetWithText(TdsTextButton, '내 정보'));
     await settle(tester);
     await tapButton(tester, '로그아웃');
     await tester.tap(find.text('확인').last);
@@ -186,7 +200,7 @@ void main() {
     await tester.ensureVisible(find.text('첫 매장'));
     await tester.tap(find.text('첫 매장'));
     await settle(tester);
-    expect(find.text('주문 넣기'), findsOneWidget);
+    expect(find.text('내 사입 현황'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await drainClose(tester, store.close());
@@ -205,19 +219,19 @@ void main() {
       );
       await tester.pumpWidget(AgentUncleApp(services: app));
       await settle(tester);
-      await tester.tap(find.widgetWithText(TdsTextButton, '사입하기'));
+      await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
       await settle(tester);
-      await tester.tap(find.text('삼촌한테 사입하기'));
+      await tester.tap(find.widgetWithText(TdsButton, '사입하기'));
       await settle(tester);
       await enter(tester, '도매처 이름', '자동 저장 셔츠');
       await tapButton(tester, '초안 저장 후 닫기');
-      await tester.tap(find.widgetWithText(TdsTextButton, '채팅'));
+      await tester.tap(find.widgetWithText(TdsTextButton, '대화하기'));
       await settle(tester);
       expect(find.byType(RequestEditor), findsNothing);
-      await tester.tap(find.widgetWithText(TdsTextButton, '홈'));
+      await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
       await settle(tester);
-      await tester.ensureVisible(find.text('임시저장 1건'));
-      await tester.tap(find.text('임시저장 1건'));
+      await tester.ensureVisible(find.text('임시저장'));
+      await tester.tap(find.text('임시저장'));
       await settle(tester);
       await tester.tap(find.text('자동 저장 셔츠'));
       await settle(tester);
@@ -254,6 +268,10 @@ void main() {
       for (final e in {'도매처 이름': '도매', '위치': '상가 1층'}.entries) {
         await enter(tester, e.key, e.value);
       }
+      final paymentChoice = find.widgetWithText(TdsChipItem, '대납 요청');
+      await tester.ensureVisible(paymentChoice);
+      await tester.tap(paymentChoice);
+      await settle(tester);
       final choose = find.text('담당 삼촌 변경');
       await tester.ensureVisible(choose);
       await tester.tap(choose);
@@ -300,17 +318,17 @@ void main() {
     expect(find.widgetWithText(TdsTextButton, '사입하기'), findsNothing);
     await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
     await settle(tester);
-    await tester.tap(find.text('사입 업무 시작하기'));
-    await settle(tester);
-    await tester.ensureVisible(find.text('전달 가능 0장'));
-    await tester.tap(find.text('전달 가능 0장'));
-    await settle(tester);
-    expect(find.text('지금 전달할 물품이 없어요'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is TdsChipItem && w.text == '전체 내역'),
+      findsOneWidget,
+    );
+    expect(find.text('아직 사입 요청이 없어요'), findsOneWidget);
+    expect(find.text('전달 가능'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await drainClose(tester, f.close());
   });
-  testWidgets('홈 사입 내역은 요청 상세에서 돌아왔을 때 스크롤 위치를 유지한다', (tester) async {
+  testWidgets('업무 사입 내역은 요청 상세에서 돌아왔을 때 스크롤 위치를 유지한다', (tester) async {
     final f = Fixture();
     await tester.runAsync(() async {
       await f.start();
@@ -334,6 +352,8 @@ void main() {
       expect(positions[i], greaterThan(positions[i - 1]));
     }
     expect(find.byType(TdsLiquidTabBar), findsOneWidget);
+    await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
+    await settle(tester);
     final scroller = find.byWidgetPredicate(
       (widget) =>
           widget is SingleChildScrollView &&
@@ -350,7 +370,7 @@ void main() {
         .position
         .pixels;
     expect(offset, greaterThan(0));
-    final card = find.text('셔츠 · 흰색 M').hitTestable().first;
+    final card = find.text('도매상 · 상가 2층').hitTestable().first;
     await tester.tap(card);
     await settle(tester);
     final requestId = tester
@@ -363,7 +383,7 @@ void main() {
       tester.state<ScrollableState>(scrollable.first).position.pixels,
       offset,
     );
-    await tester.tap(find.widgetWithText(TdsTextButton, '채팅'));
+    await tester.tap(find.widgetWithText(TdsTextButton, '대화하기'));
     await settle(tester);
     await tester.tap(find.widgetWithText(TdsTextButton, '홈'));
     await settle(tester);
@@ -447,9 +467,9 @@ void main() {
     );
     await tester.pumpWidget(AgentUncleApp(services: app));
     await settle(tester);
-    await tester.tap(find.widgetWithText(TdsTextButton, '사입하기'));
+    await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
     await settle(tester);
-    await tester.tap(find.text('삼촌한테 사입하기'));
+    await tester.tap(find.widgetWithText(TdsButton, '사입하기'));
     await settle(tester);
     f.store.failNextWrite = true;
     await enter(tester, '도매처 이름', '저장 실패 후 복원');

@@ -19,7 +19,7 @@ import 'chat_media_navigation_test.dart' show FakeNativeMediaPicker;
 
 void main() {
   testWidgets(
-    'chat icon controls keep request, photo and retry behavior accessible',
+    'chat photo preview and retry controls stay accessible with request context',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 844);
@@ -46,6 +46,7 @@ void main() {
           tester.element(find.byType(HomeTabPage).first),
           ChatPage(
             f.uncle,
+            requestId: request,
             mediaPicker: FakeNativeMediaPicker(
               NativeMediaSelection(
                 name: 'photo.png',
@@ -57,7 +58,8 @@ void main() {
         ),
       );
       await settle(tester);
-      for (final label in ['새 사입 요청', '사진 첨부', '요청 연결', '메시지 전송']) {
+      expect(find.bySemanticsLabel('요청 연결'), findsNothing);
+      for (final label in ['새 사입 요청', '사진 첨부', '메시지 전송']) {
         final button = find.bySemanticsLabel(label);
         expect(button.hitTestable(), findsOneWidget);
         final rect = tester.getRect(button);
@@ -76,25 +78,26 @@ void main() {
           ),
         );
       }
-      await tester.tap(find.bySemanticsLabel('요청 연결'));
-      await settle(tester);
-      await tester.tap(find.text('셔츠'));
-      await settle(tester);
-      expect(find.text('연결된 요청 보기'), findsOneWidget);
-      await tester.tap(find.bySemanticsLabel('연결된 요청 변경'));
-      await settle(tester);
-      await tester.tap(find.text('요청 연결 안 함'));
-      await settle(tester);
-      expect(find.text('연결된 요청 보기'), findsNothing);
-      await tester.tap(find.bySemanticsLabel('요청 연결'));
-      await settle(tester);
-      await tester.tap(find.text('셔츠'));
-      await settle(tester);
+      expect(find.text('관련 요청'), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('사진 첨부'));
       await settle(tester);
       await tester.tap(find.text('갤러리에서 선택'));
       await settle(tester);
-      expect(find.bySemanticsLabel('사진 추가, 1장 첨부됨'), findsOneWidget);
+      expect(find.text('사진 확인'), findsOneWidget);
+      expect(
+        f.workspace
+            .records('messages')
+            .where((m) => m.list('attachments').isNotEmpty),
+        isEmpty,
+      );
+      await tester.tap(find.text('사진 전송'));
+      await settle(tester);
+      final photoMessage = f.workspace
+          .records('messages')
+          .singleWhere((m) => m.list('attachments').isNotEmpty);
+      expect(photoMessage.s('requestId'), request);
+      expect(photoMessage.s('body'), isEmpty);
+      expect(photoMessage.list('attachments'), hasLength(1));
       final input = find.descendant(
         of: find.byType(ChatPage),
         matching: find.byType(EditableText),
@@ -107,7 +110,6 @@ void main() {
         tester.widget<EditableText>(input).controller.text,
         '첨부 사진을 확인해 주세요',
       );
-      expect(find.bySemanticsLabel('사진 추가, 1장 첨부됨'), findsOneWidget);
       await tester.tap(find.bySemanticsLabel('메시지 전송'));
       await settle(tester);
       final sent = f.workspace
@@ -115,7 +117,11 @@ void main() {
           .where((m) => m.s('body') == '첨부 사진을 확인해 주세요');
       expect(sent, hasLength(1));
       expect(sent.single.s('requestId'), request);
-      expect(sent.single.list('attachments'), hasLength(1));
+      expect(sent.single.list('attachments'), isEmpty);
+      expect(
+        f.workspace.records('messages').where((m) => m.id == photoMessage.id),
+        hasLength(1),
+      );
       expect(tester.widget<EditableText>(input).controller.text, isEmpty);
       expect(find.bySemanticsLabel('사진 첨부'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -288,7 +294,7 @@ void main() {
         final bar = tester.getRect(find.byType(TdsLiquidTabBar));
         final bottomGap = 844 - bar.bottom;
         expect(bottomGap, closeTo(gap, .01));
-        await tester.tap(find.widgetWithText(TdsTextButton, '채팅'));
+        await tester.tap(find.widgetWithText(TdsTextButton, '대화하기'));
         await settle(tester);
         expect(find.byType(ChatList), findsOneWidget);
         expect(tester.takeException(), isNull);

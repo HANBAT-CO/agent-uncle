@@ -157,19 +157,25 @@ private final class GlassControl: NSObject, FlutterPlatformView, UITabBarControl
           return content
         }
       }
+      container.setNeedsLayout()
     }
+    // 스와이프의 선택 갱신에서는 바뀌지 않은 외관을 다시 적용하지 않는다.
     for (index, item) in items.enumerated() {
       let count = item["badge"] as? Int ?? 0
-      controller.tabs[index].badgeValue = count > 0 ? String(count) : nil
+      let badge = count > 0 ? String(count) : nil
+      if controller.tabs[index].badgeValue != badge {
+        controller.tabs[index].badgeValue = badge
+      }
     }
-    controller.tabBar.tintColor = tint
+    if controller.tabBar.tintColor != tint {
+      controller.tabBar.tintColor = tint
+    }
     let nextSelected = min(max(data["selected"] as? Int ?? 0, 0), items.count - 1)
     selected = nextSelected
     let nextTab = controller.tabs[nextSelected]
     if controller.selectedTab !== nextTab {
       controller.selectedTab = nextTab
     }
-    container.setNeedsLayout()
   }
 
   func tabBarController(_ tabBarController: UITabBarController, shouldSelectTab tab: UITab) -> Bool
@@ -183,7 +189,9 @@ private final class GlassControl: NSObject, FlutterPlatformView, UITabBarControl
       self.selectionPending = false
       if accepted as? Bool == true {
         self.selected = index
-        self.controller?.selectedTab = tab
+        if self.controller?.selectedTab !== tab {
+          self.controller?.selectedTab = tab
+        }
       }
     }
     // The Flutter draft-save guard must complete before UIKit commits a tab.
@@ -229,7 +237,12 @@ private final class GlassContainer: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    content?.frame = bounds.insetBy(dx: 2, dy: 2)
-    embeddedController?.view.frame = bounds
+    let contentFrame = bounds.insetBy(dx: 2, dy: 2)
+    if let content, content.frame != contentFrame {
+      content.frame = contentFrame
+    }
+    if let view = embeddedController?.view, view.frame != bounds {
+      view.frame = bounds
+    }
   }
 }

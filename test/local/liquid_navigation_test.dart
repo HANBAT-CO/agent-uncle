@@ -55,70 +55,60 @@ void main() {
           expect(home.dx, lessThan(business.dx));
           expect(bar.items.map((i) => i.label), [
             '홈',
-            '사입하기',
-            '채팅',
+            '업무',
+            '대화하기',
             '사입삼촌',
-            '내 프로필',
+            '내 정보',
           ]);
         } else {
           expect(bar.items.map((i) => i.label), [
             '홈',
             '업무',
-            '대화',
+            '대화하기',
             '연결',
             '내 정보',
           ]);
         }
         if (role == AppRole.retailer) {
-          expect(find.byType(RetailerOrdersSection), findsOneWidget);
-          final waiting = find.widgetWithText(TdsListRow, '대기');
+          expect(find.byType(RetailerOrdersSection), findsNothing);
+          expect(find.text('청구, 입금 현황'), findsOneWidget);
+          final waiting = find.widgetWithText(TdsListRow, '사입 대기');
           await tester.ensureVisible(waiting);
           await tester.tap(waiting);
           await settle(tester);
           expect(find.byType(TdsLiquidTabBar), findsOneWidget);
-          expect(find.text('사입 내역'), findsOneWidget);
+          expect(find.byType(RetailerPurchaseTab), findsOneWidget);
+          expect(find.byType(RetailerOrdersSection), findsOneWidget);
+          expect(find.text('사입 내역'), findsNothing);
           expect(find.byType(TdsTopNavigationBackButton), findsNothing);
+          expect(find.text('청구, 입금 현황'), findsNothing);
           expect(
             tester
                 .widget<TdsLiquidTabBar>(find.byType(TdsLiquidTabBar))
                 .selectedIndex,
-            homeIndex,
+            AppRole.retailer.tabOrder.indexOf(AppTab.business),
           );
-          await tester.ensureVisible(find.text('주문 넣기'));
-          await tester.tap(find.text('주문 넣기'));
-          await settle(tester);
-          expect(find.byType(RetailerPurchaseTab), findsOneWidget);
         } else {
           final waiting = find.byKey(const ValueKey('uncle-status-incoming'));
           await tester.ensureVisible(waiting);
           await tester.tap(waiting);
           await settle(tester);
           expect(find.byType(TdsLiquidTabBar), findsOneWidget);
-          expect(find.byType(UncleOrdersSection), findsOneWidget);
-          expect(find.byType(TdsTopNavigationBackButton), findsNothing);
-          expect(
-            tester
-                .widget<TdsLiquidTabBar>(find.byType(TdsLiquidTabBar))
-                .selectedIndex,
-            homeIndex,
-          );
-          await tester.ensureVisible(find.text('업무 시작하기'));
-          await tester.tap(find.text('업무 시작하기'));
-          await settle(tester);
           expect(find.byType(UncleWorkTab), findsOneWidget);
-          expect(find.text('내 업무 현황'), findsNothing);
-          expect(find.text('업무 내역 전체 보기'), findsNothing);
-          await tester.tap(find.text('사입 업무 시작하기'));
-          await settle(tester);
           expect(find.byType(UncleOrdersSection), findsOneWidget);
-          expect(find.text('사입 내역').hitTestable(), findsOneWidget);
           expect(find.byType(TdsTopNavigationBackButton), findsNothing);
+          expect(find.text('내 업무 현황'), findsNothing);
+          expect(find.text('청구·회수 현황'), findsNothing);
+          expect(find.text('업무 시작하기'), findsNothing);
+          expect(find.text('사입 업무 시작하기'), findsNothing);
           expect(
             tester
                 .widget<TdsLiquidTabBar>(find.byType(TdsLiquidTabBar))
                 .selectedIndex,
-            homeIndex,
+            AppRole.uncle.tabOrder.indexOf(AppTab.business),
           );
+          expect(find.text('사입 내역'), findsNothing);
+          expect(find.byType(AppSearchField).hitTestable(), findsOneWidget);
         }
         await tester.tap(
           find.widgetWithText(TdsTextButton, role.tabLabel(AppTab.chat)),

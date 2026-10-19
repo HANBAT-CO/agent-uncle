@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/navigation/app_page_route.dart';
@@ -9,8 +10,11 @@ import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
 import 'entry.dart';
+import 'foreground_notices.dart';
 import 'retailer_home.dart';
+import 'retailer_orders.dart';
 import 'retailer_purchase.dart';
+import 'requests.dart';
 import 'social.dart';
 import 'uncle_home.dart';
 import 'uncle_orders.dart';
@@ -28,8 +32,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool ready = false;
   bool openingPush = false;
   Timer? timer;
+  static const exitConfirmationDuration = Duration(seconds: 2);
+  Timer? exitConfirmationTimer;
+  TdsToastController? exitToast;
+  final pages = PageController(keepPage: false);
   final navigators = List.generate(5, (_) => GlobalKey<NavigatorState>());
   final uncleOrdersKey = GlobalKey<UncleOrdersSectionState>();
+  final retailerOrdersKey = GlobalKey<RetailerOrdersSectionState>();
   final guards = List.generate(5, (_) => TabSaveGuard());
   final detailOpen = List.filled(5, false);
   late final observers = List.generate(
@@ -37,7 +46,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     (index) => _TabRouteObserver((open) {
       void update() {
         if (mounted && detailOpen[index] != open) {
+          if (open && index == selected) resetExitConfirmation();
           setState(() => detailOpen[index] = open);
+          if (open && index == selected) showSelectedPage();
         }
       }
 
@@ -53,25 +64,157 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   Future<bool> selectTab(int index) async {
     if (index < 0 || index >= navigators.length || changingTab) return false;
-    if (index == selected) return true;
-    changingTab = true;
+    if (index == selected) {
+      showSelectedPage();
+      return true;
+    }
+    resetExitConfirmation();
+    final save = guards[selected].save;
+    setState(() => changingTab = true);
     try {
-      await guards[selected].save?.call();
+      // 저장할 초안이 없으면 비동기 대기 없이 같은 호출에서 화면을 전환한다.
+      if (save != null) await save();
       if (!mounted) return false;
       FocusManager.instance.primaryFocus?.unfocus();
       setState(() => selected = index);
+      showSelectedPage();
       return true;
     } catch (_) {
-      // Both UIKit and TDS keep the active tab if the draft cannot be saved.
+      // 탭 터치와 스와이프 모두 저장 실패 시 원래 탭과 화면으로 돌아간다.
+      if (mounted) showSelectedPage();
       return false;
     } finally {
-      changingTab = false;
+      if (mounted) setState(() => changingTab = false);
     }
   }
 
-  Future<void> openHomeOrders() async {
-    if (!await selectTab(AppTab.home.index) || !mounted) return;
-    uncleOrdersKey.currentState?.showFilter(UncleOrderFilter.all);
+  void resetExitConfirmation() {
+    exitConfirmationTimer?.cancel();
+    exitConfirmationTimer = null;
+    exitToast?.closeToast();
+    exitToast = null;
+  }
+
+  Future<void> handleSystemBack() async {
+    if (handlingSystemBack || changingTab || openingPush) return;
+    final currentTab = selected;
+    final navigator = navigators[currentTab].currentState;
+    if (navigator == null) return;
+    handlingSystemBack = true;
+    try {
+      // 상세 화면의 뒤로가기·저장 보호를 먼저 처리한다.
+      final handled = await navigator.maybePop();
+      if (!mounted || selected != currentTab || changingTab || openingPush) {
+        return;
+      }
+      if (handled || detailOpen[selected]) {
+        resetExitConfirmation();
+        return;
+      }
+      if (TdsTheme.of(context).platform.os != TdsOS.android) return;
+      if (selected != AppTab.home.index) {
+        await selectTab(AppTab.home.index);
+        return;
+      }
+      if (exitConfirmationTimer?.isActive == true) {
+        resetExitConfirmation();
+        await SystemNavigator.pop();
+        return;
+      }
+      exitToast = TdsToastProvider.of(navigator.context);
+      exitToast!.openToast(
+        '한번 더 누르면 사입삼촌이 종료됩니다',
+        options: const TdsToastOptions(
+          duration: exitConfirmationDuration,
+          higherThanCTA: true,
+        ),
+      );
+      exitConfirmationTimer = Timer(
+        exitConfirmationDuration,
+        resetExitConfirmation,
+      );
+    } finally {
+      handlingSystemBack = false;
+    }
+  }
+
+  void showSelectedPage() {
+    if (!pages.hasClients) return;
+    final order = AppScope.read(context).session.current!.role!.tabOrder;
+    final page = order.indexOf(AppTab.values[selected]);
+    if (!pages.position.hasViewportDimension || pages.page != page.toDouble()) {
+      pages.jumpToPage(page);
+    }
+  }
+
+  void onPageChanged(int page) {
+    if (changingTab || openingPush || detailOpen[selected]) return;
+    // 저장이 필요한 화면은 스크롤 종료 후 기존 가드에서 전환을 확정한다.
+    if (guards[selected].save != null) return;
+    final order = AppScope.read(context).session.current!.role!.tabOrder;
+    final index = order[page].index;
+    if (selected == index) return;
+    resetExitConfirmation();
+    FocusManager.instance.primaryFocus?.unfocus();
+    // 페이지의 중심이 넘어가는 즉시 TDS/네이티브 유리 탭의 선택을 갱신한다.
+    // jumpToPage를 호출하지 않아 드래그·되돌리기·기본 스냅 동작을 유지한다.
+    setState(() => selected = index);
+  }
+
+  bool onPageScrollEnd(ScrollEndNotification notification) {
+    // 주문 상태 탭 등 내부 스크롤은 하단 탭 선택에 영향을 주지 않는다.
+    if (notification.depth != 0 || changingTab) return false;
+    // 저장 가드와 최종 위치만 스냅 이후 확인한다. 일반 탭의 선택 표시는
+    // onPageChanged에서 이미 반영해 스크롤 종료까지 기다리지 않는다.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || changingTab || !pages.hasClients) return;
+      if (pages.position.isScrollingNotifier.value) return;
+      if (detailOpen[selected] || openingPush) {
+        showSelectedPage();
+        return;
+      }
+      final order = AppScope.read(context).session.current!.role!.tabOrder;
+      final page = pages.page?.round();
+      if (page != null && page >= 0 && page < order.length) {
+        unawaited(selectTab(order[page].index));
+      }
+    });
+    return false;
+  }
+
+  Future<void> openWorkOrders(UncleOrderFilter filter) async {
+    final index = AppTab.business.index;
+    if (!await selectTab(index) || !mounted) return;
+    try {
+      await guards[index].save?.call();
+      if (!mounted) return;
+      // 처음 방문한 페이지도 Navigator와 목록이 만들어진 뒤 필터를 적용한다.
+      if (navigators[index].currentState == null) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || selected != index) return;
+      }
+      navigators[index].currentState?.popUntil((route) => route.isFirst);
+      uncleOrdersKey.currentState?.showFilter(filter);
+    } catch (_) {
+      // 저장 실패 시 작성 중인 상세 화면을 유지한다.
+    }
+  }
+
+  Future<void> openRetailerWorkOrders(RetailerOrderFilter filter) async {
+    final index = AppTab.business.index;
+    if (!await selectTab(index) || !mounted) return;
+    try {
+      await guards[index].save?.call();
+      if (!mounted) return;
+      if (navigators[index].currentState == null) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || selected != index) return;
+      }
+      navigators[index].currentState?.popUntil((route) => route.isFirst);
+      retailerOrdersKey.currentState?.showFilter(filter);
+    } catch (_) {
+      // 저장 실패 시 작성 중인 상세 화면을 유지한다.
+    }
   }
 
   @override
@@ -94,16 +237,22 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> openPendingDestinations({bool initial = false}) async {
+  Future<void> openPendingDestinations({
+    bool initial = false,
+    bool draftSaved = false,
+  }) async {
     try {
-      if (initial) await refresh();
+      // 알림 갱신의 네트워크 응답을 기다리느라 탭 전환을 잠그지 않는다.
+      // openingPush는 실제 알림 목적지를 여는 동안에만 유지한다.
+      if (initial) unawaited(refresh());
       while (true) {
         if (!mounted) return;
         final pending = AppScope.read(context).session.pendingDestination;
         if (pending == null || (!initial && !pending.b('fromPush'))) break;
         final attempted = jsonEncode(pending.data);
         try {
-          if (!initial) await guards[selected].save?.call();
+          if (!initial && !draftSaved) await guards[selected].save?.call();
+          draftSaved = false;
           if (!mounted) return;
           final target = navigators[selected].currentState?.overlay?.context;
           if (target == null || !target.mounted) break;
@@ -133,14 +282,45 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  Future<bool> openForegroundNotice(Record notice) async {
+    if (openingPush || changingTab) return false;
+    final app = AppScope.read(context);
+    if (notice.s('ownerId') != app.session.current?.id) return false;
+    openingPush = true;
+    try {
+      await guards[selected].save?.call();
+      if (!mounted || notice.s('ownerId') != app.session.current?.id) {
+        return false;
+      }
+      await app.session.setDestination({
+        ...notice.data,
+        'noticeId': notice.id,
+        'fromPush': true,
+      });
+      await openPendingDestinations(draftSaved: true);
+      return app.session.pendingDestination?.s('noticeId') != notice.id;
+    } catch (error) {
+      if (mounted) await confirm(context, '알림을 열지 못했어요', error.toString());
+      return false;
+    } finally {
+      openingPush = false;
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) refresh();
+    if (state == AppLifecycleState.resumed) {
+      refresh();
+    } else {
+      resetExitConfirmation();
+    }
   }
 
   @override
   void dispose() {
     timer?.cancel();
+    resetExitConfirmation();
+    pages.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -190,137 +370,165 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     ];
     return TdsToastProvider(
       child: TdsDialogProvider(
-        child: PopScope(
-          canPop: !detailOpen[selected],
-          onPopInvokedWithResult: (didPop, result) {
-            if (didPop || handlingSystemBack) return;
-            final navigator = navigators[selected].currentState;
-            if (navigator == null) return;
-            handlingSystemBack = true;
-            unawaited(
-              navigator.maybePop().whenComplete(() {
-                handlingSystemBack = false;
-              }),
-            );
-          },
-          child: HomeBackdrop(
-            child: SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  if (app.session.syncError != null)
-                    Semantics(
-                      liveRegion: true,
-                      child: FigmaSurface(
-                        tinted: true,
+        child: ForegroundNoticeHost(
+          onOpen: openForegroundNotice,
+          child: PopScope(
+            canPop:
+                TdsTheme.of(context).platform.os != TdsOS.android &&
+                !detailOpen[selected],
+            onPopInvokedWithResult: (didPop, result) {
+              if (!didPop) unawaited(handleSystemBack());
+            },
+            child: HomeBackdrop(
+              child: SafeArea(
+                bottom: false,
+                child: Column(
+                  children: [
+                    if (app.session.syncError != null)
+                      Semantics(
+                        liveRegion: true,
+                        child: FigmaSurface(
+                          tinted: true,
+                          children: [
+                            TdsListRow(
+                              contents: TdsText(
+                                app.session.syncError!,
+                                typography: TdsTypography.t5,
+                                fontWeight: TdsFontWeight.semibold,
+                              ),
+                              left: const ExcludeSemantics(
+                                child: FigmaIcon('refresh', selected: true),
+                              ),
+                              onPressed: () async {
+                                try {
+                                  await app.session.retrySync();
+                                } catch (_) {}
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    Expanded(
+                      child: Stack(
                         children: [
-                          TdsListRow(
-                            contents: TdsText(
-                              app.session.syncError!,
-                              typography: TdsTypography.t5,
-                              fontWeight: TdsFontWeight.semibold,
+                          Positioned.fill(
+                            // 비활성 탭의 알림이 앱의 뒤로가기 상태를 바꾸지 않게
+                            // 선택된 탭의 상태만 위 PopScope에서 전달한다.
+                            child: NotificationListener<NavigationNotification>(
+                              onNotification: (_) => true,
+                              child: NotificationListener<ScrollEndNotification>(
+                                onNotification: onPageScrollEnd,
+                                child: IgnorePointer(
+                                  ignoring: changingTab,
+                                  child: PageView(
+                                    key: const ValueKey('home-tab-pages'),
+                                    controller: pages,
+                                    onPageChanged: onPageChanged,
+                                    physics: detailOpen[selected] || changingTab
+                                        ? const NeverScrollableScrollPhysics()
+                                        : null,
+                                    children: [
+                                      for (final tab in order)
+                                        _RetainedTabPage(
+                                          key: ValueKey(tab),
+                                          child: ExcludeSemantics(
+                                            excluding: selected != tab.index,
+                                            child: ExcludeFocus(
+                                              excluding: selected != tab.index,
+                                              child: TickerMode(
+                                                enabled: selected == tab.index,
+                                                child: TabSaveScope(
+                                                  guard: guards[tab.index],
+                                                  child: Navigator(
+                                                    key: navigators[tab.index],
+                                                    observers: [
+                                                      observers[tab.index],
+                                                    ],
+                                                    onGenerateRoute:
+                                                        (
+                                                          settings,
+                                                        ) => appPageRoute<void>(
+                                                          settings: settings,
+                                                          builder: (context) => HomeTabPage(
+                                                            index: tab.index,
+                                                            onTab: selectTab,
+                                                            onOpenRetailerOrders:
+                                                                openRetailerWorkOrders,
+                                                            onOpenOrders:
+                                                                openWorkOrders,
+                                                            uncleOrdersKey:
+                                                                uncleOrdersKey,
+                                                            retailerOrdersKey:
+                                                                retailerOrdersKey,
+                                                          ),
+                                                        ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
-                            left: const ExcludeSemantics(
-                              child: FigmaIcon('refresh', selected: true),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: tabBottom,
+                            // Keep the native selection lens alive on detail pages.
+                            // Hidden controls cannot paint, receive focus or taps,
+                            // appear in semantics, or keep fallback tickers active.
+                            child: Visibility(
+                              visible: !detailOpen[selected],
+                              maintainState: true,
+                              child: TdsFontScaleLimit(
+                                limit: MediaQuery.sizeOf(context).width < 360
+                                    ? 100
+                                    : 110,
+                                child: TdsLiquidTabBar(
+                                  selectedIndex: order.indexOf(
+                                    AppTab.values[selected],
+                                  ),
+                                  onSelected: (index) =>
+                                      selectTab(order[index].index),
+                                  fontAsset:
+                                      'assets/fonts/Paperlogy-5Medium.ttf',
+                                  items: [
+                                    for (final tab in order)
+                                      TdsLiquidTab(
+                                        label: a.role!.tabLabel(tab),
+                                        symbol: const [
+                                          'bag',
+                                          'bubble.left.and.bubble.right',
+                                          'house',
+                                          'storefront',
+                                          'person.crop.circle',
+                                        ][tab.index],
+                                        icon: FigmaIcon(
+                                          const [
+                                            'bag',
+                                            'chat',
+                                            'home',
+                                            'store',
+                                            'person',
+                                          ][tab.index],
+                                          selected: selected == tab.index,
+                                        ),
+                                        badge: badges[tab.index],
+                                      ),
+                                  ],
+                                ),
+                              ),
                             ),
-                            onPressed: () async {
-                              try {
-                                await app.session.retrySync();
-                              } catch (_) {}
-                            },
                           ),
                         ],
                       ),
                     ),
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          // 비활성 탭의 알림이 앱의 뒤로가기 상태를 바꾸지 않게
-                          // 선택된 탭의 상태만 위 PopScope에서 전달한다.
-                          child: NotificationListener<NavigationNotification>(
-                            onNotification: (_) => true,
-                            child: IndexedStack(
-                              index: selected,
-                              children: [
-                                for (var i = 0; i < order.length; i++)
-                                  TickerMode(
-                                    enabled: selected == i,
-                                    child: TabSaveScope(
-                                      guard: guards[i],
-                                      child: Navigator(
-                                        key: navigators[i],
-                                        observers: [observers[i]],
-                                        onGenerateRoute: (settings) =>
-                                            appPageRoute<void>(
-                                              settings: settings,
-                                              builder: (context) => HomeTabPage(
-                                                index: i,
-                                                onTab: selectTab,
-                                                onOpenOrders: openHomeOrders,
-                                                uncleOrdersKey: uncleOrdersKey,
-                                              ),
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: tabBottom,
-                          // Keep the native selection lens alive on detail pages.
-                          // Hidden controls cannot paint, receive focus or taps,
-                          // appear in semantics, or keep fallback tickers active.
-                          child: Visibility(
-                            visible: !detailOpen[selected],
-                            maintainState: true,
-                            child: TdsFontScaleLimit(
-                              limit: MediaQuery.sizeOf(context).width < 360
-                                  ? 100
-                                  : 110,
-                              child: TdsLiquidTabBar(
-                                selectedIndex: order.indexOf(
-                                  AppTab.values[selected],
-                                ),
-                                onSelected: (index) =>
-                                    selectTab(order[index].index),
-                                fontAsset: 'assets/fonts/Paperlogy-5Medium.ttf',
-                                items: [
-                                  for (final tab in order)
-                                    TdsLiquidTab(
-                                      label: a.role!.tabLabel(tab),
-                                      symbol: const [
-                                        'bag',
-                                        'bubble.left.and.bubble.right',
-                                        'house',
-                                        'storefront',
-                                        'person.crop.circle',
-                                      ][tab.index],
-                                      icon: FigmaIcon(
-                                        const [
-                                          'bag',
-                                          'chat',
-                                          'home',
-                                          'store',
-                                          'person',
-                                        ][tab.index],
-                                        selected: selected == tab.index,
-                                      ),
-                                      badge: badges[tab.index],
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -330,18 +538,43 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 }
 
+// PageView에서 멀어진 탭도 상세 스택·입력·스크롤 위치를 그대로 보관한다.
+class _RetainedTabPage extends StatefulWidget {
+  const _RetainedTabPage({required this.child, super.key});
+  final Widget child;
+
+  @override
+  State<_RetainedTabPage> createState() => _RetainedTabPageState();
+}
+
+class _RetainedTabPageState extends State<_RetainedTabPage>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
 class HomeTabPage extends StatelessWidget {
   const HomeTabPage({
     required this.index,
     required this.onTab,
+    required this.onOpenRetailerOrders,
     required this.onOpenOrders,
     required this.uncleOrdersKey,
+    required this.retailerOrdersKey,
     super.key,
   });
   final int index;
   final ValueChanged<int> onTab;
-  final VoidCallback onOpenOrders;
+  final ValueChanged<RetailerOrderFilter> onOpenRetailerOrders;
+  final ValueChanged<UncleOrderFilter> onOpenOrders;
   final GlobalKey<UncleOrdersSectionState> uncleOrdersKey;
+  final GlobalKey<RetailerOrdersSectionState> retailerOrdersKey;
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context), a = app.session.current!;
@@ -360,11 +593,14 @@ class HomeTabPage extends StatelessWidget {
     final page = switch (index) {
       0 =>
         a.role == AppRole.retailer
-            ? const RetailerPurchaseTab()
-            : BusinessList(onOpenOrders: onOpenOrders),
+            ? RetailerPurchaseTab(ordersKey: retailerOrdersKey)
+            : BusinessList(ordersKey: uncleOrdersKey),
       1 => const ChatList(),
       2 => BackdropGroup(
-        child: Dashboard(onTab: onTab, uncleOrdersKey: uncleOrdersKey),
+        child: Dashboard(
+          onOpenRetailerOrders: onOpenRetailerOrders,
+          onOpenOrders: onOpenOrders,
+        ),
       ),
       3 => const ConnectionsList(),
       _ => const MyPage(),
@@ -373,6 +609,7 @@ class HomeTabPage extends StatelessWidget {
       title: isHome ? homeName : a.role!.tabLabel(AppTab.values[index]),
       back: false,
       showHeaderDivider: false,
+      compactHeader: index == AppTab.business.index,
       navigationLeading: isHome ? const AppLogo(width: 40) : null,
       navigationSubtitle: isHome ? a.role!.label : null,
       trailing: isHome
@@ -383,6 +620,12 @@ class HomeTabPage extends StatelessWidget {
               unreadCount: notices,
               onPressed: () => openPage(context, const NoticesPage()),
             )
+          : a.role == AppRole.retailer && index == AppTab.business.index
+          ? TdsButton(
+              size: TdsButtonSize.large,
+              onPressed: () => openPage(context, const RequestEditor()),
+              child: const Text('사입하기'),
+            )
           : null,
       scrollKey: '${a.id}-tab-$index',
       children: [if (isHome) const TdsSpacing(8), page, const TdsSpacing(88)],
@@ -391,24 +634,27 @@ class HomeTabPage extends StatelessWidget {
 }
 
 class Dashboard extends StatelessWidget {
-  const Dashboard({required this.onTab, this.uncleOrdersKey, super.key});
-  final ValueChanged<int> onTab;
-  final GlobalKey<UncleOrdersSectionState>? uncleOrdersKey;
+  const Dashboard({
+    required this.onOpenRetailerOrders,
+    required this.onOpenOrders,
+    super.key,
+  });
+  final ValueChanged<RetailerOrderFilter> onOpenRetailerOrders;
+  final ValueChanged<UncleOrderFilter> onOpenOrders;
 
   @override
   Widget build(BuildContext context) =>
       AppScope.of(context).session.current!.role == AppRole.retailer
-      ? RetailerDashboard(onTab: onTab)
-      : UncleDashboard(onTab: onTab, ordersKey: uncleOrdersKey);
+      ? RetailerDashboard(onOpenOrders: onOpenRetailerOrders)
+      : UncleDashboard(onOpenOrders: onOpenOrders);
 }
 
 class BusinessList extends StatelessWidget {
-  const BusinessList({required this.onOpenOrders, super.key});
-  final VoidCallback onOpenOrders;
+  const BusinessList({this.ordersKey, super.key});
+  final GlobalKey<UncleOrdersSectionState>? ordersKey;
 
   @override
-  Widget build(BuildContext context) =>
-      UncleWorkTab(onOpenOrders: onOpenOrders);
+  Widget build(BuildContext context) => UncleWorkTab(ordersKey: ordersKey);
 }
 
 /// The Figma tab bar belongs to root screens. Each tab still owns its stack,

@@ -73,10 +73,10 @@ void main() {
           expect(tester.getRect(text).right, lessThanOrEqualTo(bounds.right));
         }
         for (final (label, destination) in <(String, Type)>[
-          ('사입하기', RetailerPurchaseTab),
-          ('채팅', ChatList),
+          ('업무', RetailerPurchaseTab),
+          ('대화하기', ChatList),
           ('사입삼촌', ConnectionsList),
-          ('내 프로필', MyPage),
+          ('내 정보', MyPage),
           ('홈', Dashboard),
         ]) {
           await tester.tap(find.widgetWithText(TdsTextButton, label));

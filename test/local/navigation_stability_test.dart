@@ -58,6 +58,7 @@ void main() {
           );
           final homeBell = tester.getRect(find.byType(TdsGlassIconButton));
           Rect? compactHeader;
+          Rect? businessHeader;
           for (final label in role.tabs) {
             await tester.tap(find.widgetWithText(TdsTextButton, label));
             await settle(tester);
@@ -84,10 +85,25 @@ void main() {
               expect(find.byType(TdsGlassIconButton), findsNothing);
               expect(titleRect.right, lessThanOrEqualTo(currentHeader.right));
               expect(currentHeader.height, lessThan(homeHeader.height));
-              compactHeader ??= currentHeader;
-              expect(currentHeader, compactHeader);
+              if (label == '업무') {
+                businessHeader = currentHeader;
+                if (role == AppRole.retailer) {
+                  final action = tester.getRect(
+                    find.widgetWithText(TdsButton, '사입하기'),
+                  );
+                  expect(action.height, greaterThanOrEqualTo(44));
+                  expect(titleRect.right, lessThanOrEqualTo(action.left));
+                  expect(action.right, lessThanOrEqualTo(currentHeader.right));
+                }
+              } else {
+                compactHeader ??= currentHeader;
+                expect(currentHeader, compactHeader);
+              }
             }
             expect(tester.takeException(), isNull);
+          }
+          if (role == AppRole.uncle) {
+            expect(businessHeader!.height, lessThan(compactHeader!.height));
           }
 
           await tester.pumpWidget(const SizedBox());

@@ -1,0 +1,256 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:agent_uncle/features/order_summary/summary_app.dart';
+import 'package:agent_uncle/features/order_summary/summary_service.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ControlledService implements SummaryTransport {
+  final response = Completer<Object?>();
+  List<OrderFile>? submitted;
+  int cancellations = 0;
+  @override
+  Future<Object?> extract(List<OrderFile> files) {
+    submitted = files;
+    return response.future;
+  }
+
+  @override
+  void cancel() {
+    cancellations++;
+  }
+}
+
+final png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5xkAAAAASUVORK5CYII=',
+);
+XFile sample(String name) => XFile.fromData(png, name: name, path: name);
+Json fixture() =>
+    jsonDecode(
+          File('test/fixtures/order_summary_response.json').readAsStringSync(),
+        )
+        as Json;
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final captureKey = GlobalKey();
+  setUpAll(() async {
+    final fonts = FontLoader('Paperlogy');
+    for (final weight in ['4Regular', '6SemiBold']) {
+      fonts.addFont(rootBundle.load('assets/fonts/Paperlogy-$weight.ttf'));
+    }
+    await fonts.load();
+    await rootBundle.loadString(
+      'supabase/functions/order-summary/contract/v1/result.schema.json',
+    );
+  });
+  Future<void> start(
+    WidgetTester t,
+    SummaryTransport service,
+    Future<List<XFile>> Function() pick,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: captureKey,
+        child: OrderSummaryApp(transport: service, picker: (_, _, _) => pick()),
+      ),
+    );
+    await t.pumpAndSettle();
+  }
+
+  Future<void> capture(WidgetTester t, String name) async {
+    const output = String.fromEnvironment('SUMMARY_CAPTURE_DIR');
+    if (output.isEmpty) return;
+    final context = t.element(find.byType(Scaffold).first);
+    await t.runAsync(() async {
+      for (final path in [
+        'assets/images/summary_loading.png',
+        'assets/images/summary_brand.png',
+      ]) {
+        await precacheImage(AssetImage(path), context);
+      }
+    });
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      final boundary =
+          captureKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final frame = await boundary.toImage(pixelRatio: 1);
+      final bytes = await frame.toByteData(format: ui.ImageByteFormat.png);
+      await File('$output/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
+      frame.dispose();
+    });
+  }
+
+  test('스키마와 업무 규칙은 행을 보존하고 잘못된 결과를 거부한다', () async {
+    final good = await OrderSummary.parse(fixture(), ['b1-1']);
+    expect(good.rows.length, 3);
+    for (final change in [
+      {'extra': true},
+      {'quantity': '2'},
+      {'quantity': -1},
+      {'source_id': 'foreign'},
+      {'product': null},
+    ]) {
+      final doc = fixture();
+      (doc['rows'][0] as Map).addAll(change);
+      await expectLater(
+        OrderSummary.parse(doc, ['b1-1']),
+        throwsA(isA<SummaryFailure>()),
+      );
+    }
+    final empty = fixture()..['rows'] = [];
+    await expectLater(
+      OrderSummary.parse(empty, ['b1-1']),
+      throwsA(isA<SummaryFailure>()),
+    );
+    expect(
+      await OrderSummary.parse(
+        empty
+          ..['sources'] = [
+            {
+              'id': 'b1-1',
+              'notes': ['판독 가능한 품목 없음'],
+            },
+          ],
+        ['b1-1'],
+      ),
+      isA<OrderSummary>(),
+    );
+  });
+  testWidgets('빈 상태, 단일 파일, 분석 중, 도매처와 품목 상세를 실제 앱에서 확인한다', (t) async {
+    final service = ControlledService();
+    await start(t, service, () async => [sample('합성 주문.png')]);
+    final choose = find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부');
+    expect(choose, findsOneWidget);
+    expect(
+      t.getSize(find.byKey(const ValueKey('order-upload-outline'))),
+      const Size(200, 200),
+    );
+    await capture(t, '01-empty');
+    await t.tap(choose);
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    expect(find.text('합성 주문.png'), findsOneWidget);
+    await capture(t, '02-single');
+    await t.tap(find.text('추가 완료'));
+    await t.pumpAndSettle();
+    expect(find.text('잠시만 기다려주세요'), findsOneWidget);
+    expect(service.submitted!.single.bytes, png);
+    expect(service.submitted!.single.id, 'b1-1');
+    await capture(t, '05-loading');
+    service.response.complete(fixture());
+    // AssetBundle resolves the bundled schema using the engine's I/O thread.
+    await t.pump();
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await t.pumpAndSettle();
+    expect(
+      find.text('가상 위치 가 (3)'),
+      findsOneWidget,
+      reason: t
+          .widgetList<Text>(find.byType(Text))
+          .map((w) => w.data)
+          .join(' / '),
+    );
+    await capture(t, '06-results');
+    await t.tap(find.text('가상 위치 가 (3)'));
+    await t.pumpAndSettle();
+    expect(find.text('시험용 물품 · 파랑 · 작음'), findsNWidgets(2));
+    expect(find.textContaining('옵션별 수량이 구분되지 않음'), findsOneWidget);
+    await capture(t, '07-review');
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('혼합 첨부 오류와 삭제, 다중 첨부 스크롤을 처리한다', (t) async {
+    var count = 0;
+    await start(
+      t,
+      ControlledService(),
+      () async => count++ == 0
+          ? [sample('합성 손상.xlsx'), sample('합성 정상.png')]
+          : [for (var i = 0; i < 5; i++) sample('합성 추가$i.png')],
+    );
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('(업로드 실패)'), findsOneWidget);
+    await capture(t, '03-error');
+    await t.tap(find.byKey(const ValueKey('remove-b1-1')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('파일 더 추가하기'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    await capture(t, '04-multiple');
+    await t.drag(find.text('합성 정상.png'), const Offset(0, -225));
+    await t.pumpAndSettle();
+    expect(find.text('파일 더 추가하기').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('취소한 작업이 늦게 완료되어도 결과를 노출하지 않는다', (t) async {
+    final service = ControlledService();
+    await start(t, service, () async => [sample('합성.png')]);
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('추가 완료'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('취소'));
+    await t.pumpAndSettle();
+    service.response.complete(fixture());
+    await t.pumpAndSettle();
+    expect(find.text('가상 위치 가 (3)'), findsNothing);
+    expect(service.cancellations, greaterThan(0));
+  });
+  testWidgets('미연결 앱은 입력을 보존하고 실제 오류를 표시한다', (t) async {
+    await start(
+      t,
+      ProjectSummaryTransport(
+        project: Uri.https('project.invalid'),
+        publishableKey: 'test',
+        accessToken: () async => null,
+      ),
+      () async => [sample('합성.png')],
+    );
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('추가 완료'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('분석 요청'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('파일은 전송되지 않았어요'), findsOneWidget);
+    expect(find.text('합성.png'), findsOneWidget);
+    expect(find.text('가상 위치 가 (3)'), findsNothing);
+  });
+  testWidgets('30초를 넘긴 요청을 닫고 첨부를 보존하며 늦은 결과를 무시한다', (t) async {
+    final service = ControlledService();
+    await start(t, service, () async => [sample('합성.png')]);
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('추가 완료'));
+    await t.pump(const Duration(seconds: 31));
+    await t.pumpAndSettle();
+    expect(find.textContaining('30초 안에 응답하지 않았어요'), findsOneWidget);
+    expect(find.text('합성.png'), findsOneWidget);
+    expect(service.cancellations, greaterThan(0));
+    service.response.complete(fixture());
+    await t.pumpAndSettle();
+    expect(find.text('가상 위치 가 (3)'), findsNothing);
+  });
+}

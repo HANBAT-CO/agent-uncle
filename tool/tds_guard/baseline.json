@@ -3,8 +3,10 @@
   "dependencies": [
     "cupertino_icons",
     "file_selector",
+    "file_selector_platform_interface",
     "flutter",
     "flutter_lints",
+    "flutter_svg",
     "flutter_test",
     "http",
     "integration_test",
@@ -19,13 +21,48 @@
     "lib/features/auth/presentation/google_auth_app.dart": {
       "raw-decoration": 2
     },
+    "lib/features/order_summary/account_settings.dart": {
+      "material-import": 1,
+      "raw-icon": 6,
+      "raw-overlay": 2,
+      "raw-text-style": 1
+    },
+    "lib/features/order_summary/import_dialog.dart": {
+      "material-import": 1,
+      "raw-color": 4,
+      "raw-decoration": 7,
+      "raw-gesture": 3,
+      "raw-image": 1,
+      "raw-overlay": 2,
+      "raw-paint": 5
+    },
+    "lib/features/order_summary/summary_app.dart": {
+      "material-import": 1,
+      "raw-color": 3,
+      "raw-decoration": 9,
+      "raw-gesture": 3,
+      "raw-image": 1,
+      "raw-overlay": 1
+    },
+    "lib/features/order_summary/summary_session.dart": {
+      "material-import": 1
+    },
+    "lib/features/order_summary/summary_style.dart": {
+      "material-import": 1,
+      "raw-color": 8,
+      "raw-decoration": 2,
+      "raw-image": 1,
+      "raw-text-style": 4
+    },
+    "lib/legacy_bootstrap.dart": {
+      "raw-decoration": 1
+    },
     "lib/local/presentation/common.dart": {
       "raw-decoration": 1,
       "raw-image": 1,
       "raw-overlay": 3
     },
     "lib/local/presentation/home.dart": {
-      "raw-color": 1,
       "raw-paint": 1
     },
     "lib/local/presentation/layout.dart": {
@@ -35,9 +72,6 @@
       "raw-decoration": 22,
       "raw-icon": 4,
       "raw-paint": 4
-    },
-    "lib/main.dart": {
-      "raw-decoration": 1
     },
     "lib/tds_gallery.dart": {
       "raw-color": 4,

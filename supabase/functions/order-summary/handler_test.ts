@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import JSZip from "jszip";
 import { model, summaryHandler } from "./handler.ts";
 import {
+  emptySourceNote,
   instructions,
   missingValueReason,
   schema,
@@ -363,7 +364,7 @@ Deno.test("진단은 규격 경로·원인·상태·생성한 ID만 기록하며
   }
 });
 
-Deno.test("숫자 0과 사유가 있는 null을 구분하고, 미판독 원본은 notes를 요구한다", async () => {
+Deno.test("숫자 0과 사유가 있는 null을 구분하고, 메모 없는 미판독 원본에는 기본 메모를 붙인다", async () => {
   const zero = structuredClone(result);
   zero.rows[0].quantity = 0;
   const unknown = structuredClone(result);
@@ -385,8 +386,41 @@ Deno.test("숫자 0과 사유가 있는 null을 구분하고, 미판독 원본�
     assert.deepEqual(await r.json(), value);
   }
   const empty = { ...result, rows: [], sources: [{ id: "b1-1", notes: [] }] };
-  const s = scenario([ok(user), ok(true), ok(message(empty))]);
-  assert.equal((await s.handler(request())).status, 502);
+  const diagnostics: unknown[] = [];
+  const responses = [ok(user), ok(true), ok(message(empty))];
+  const handler = summaryHandler(
+    config,
+    () => responses.shift()!,
+    25000,
+    (e) => diagnostics.push(e),
+  );
+  const r = await handler(request());
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), {
+    ...empty,
+    sources: [{ id: "b1-1", notes: [emptySourceNote] }],
+  });
+  assert.deepEqual(diagnostics, []);
+});
+
+Deno.test("여러 원본 중 일부만 비어도 나머지 결과를 버리지 않는다", async () => {
+  const two = {
+    version,
+    files: [file(png, "image/png", "b1-1"), file(png, "image/png", "b1-2")],
+  };
+  const partial = {
+    ...result,
+    sources: [{ id: "b1-1", notes: [] }, { id: "b1-2", notes: [] }],
+  };
+  const s = scenario([ok(user), ok(true), ok(message(partial))]);
+  const r = await s.handler(request(two));
+  assert.equal(r.status, 200);
+  const body = await r.json();
+  assert.deepEqual(body.rows, result.rows);
+  assert.deepEqual(body.sources, [
+    { id: "b1-1", notes: [] },
+    { id: "b1-2", notes: [emptySourceNote] },
+  ]);
 });
 
 Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 검토 사유를 붙여 돌려준다", async () => {

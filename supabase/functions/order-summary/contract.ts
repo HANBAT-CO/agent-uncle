@@ -96,6 +96,7 @@ type Row = Record<string, unknown> & {
 // 사유만 빠뜨렸다고 요청 전체를 버리지 않고 원본 대조가 필요하다는 표시를 붙인다.
 // 품명·수량은 주문의 핵심 값이므로 사유 누락을 계속 계약 위반으로 본다.
 export const missingValueReason = "원본에서 확인되지 않음";
+export const emptySourceNote = "읽을 수 있는 주문 품목을 찾지 못함";
 const optionalFields = new Set([
   "market",
   "vendor",
@@ -139,16 +140,11 @@ export function validated(value: unknown, ids: string[]) {
       }
     }
   }
-  if (
-    sources.some((s) =>
-      !s.notes.length && !rows.some((r) => r.source_id === s.id)
-    )
-  ) {
-    throw new InvalidResult(
-      "domain",
-      "empty_source_without_note",
-      "$.sources[].notes",
-    );
+  // 품목을 못 찾은 원본에 메모가 없다고 다른 원본의 결과까지 버리지 않는다.
+  for (const source of sources) {
+    if (!source.notes.length && !rows.some((r) => r.source_id === source.id)) {
+      source.notes.push(emptySourceNote);
+    }
   }
   return value;
 }

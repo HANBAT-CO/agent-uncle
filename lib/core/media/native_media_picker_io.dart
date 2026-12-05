@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../../local/domain/models.dart';
 import 'native_media_picker_base.dart';
 
-const _channel = MethodChannel('agent_uncle/native_media_picker');
+import 'native_gallery_batch.dart' show nativeMediaChannel;
 
 NativeMediaPicker createNativeMediaPicker() =>
     const _ChannelNativeMediaPicker();
@@ -16,7 +16,7 @@ class _ChannelNativeMediaPicker implements NativeMediaPicker {
     required NativeMediaSource source,
   }) async {
     try {
-      final payload = await _channel.invokeMethod<Object?>(
+      final payload = await nativeMediaChannel.invokeMethod<Object?>(
         source == NativeMediaSource.camera
             ? 'pickCameraImage'
             : 'pickGalleryImage',

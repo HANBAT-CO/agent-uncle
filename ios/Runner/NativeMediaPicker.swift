@@ -10,6 +10,7 @@ final class NativeMediaPicker: NSObject {
   private weak var activeController: UIViewController?
   private var pendingResult: FlutterResult?
   private var activeSessionID: Int = 0
+  private var galleryBatch: (limit: Int, budget: Int)?
   private let maxPayloadBytes = 10 * 1024 * 1024
   private let thumbnailMaxPixelSize = 2_560
   private let jpegQualities: [CGFloat] = [0.92, 0.82, 0.72, 0.62, 0.52, 0.42]
@@ -52,9 +53,19 @@ final class NativeMediaPicker: NSObject {
       let sessionID = self.activeSessionID
       self.pendingResult = result
 
+      self.galleryBatch = nil
       switch call.method {
       case "pickCameraImage":
         self.presentCamera(sessionID: sessionID)
+      case "pickGalleryImages":
+        guard let args = call.arguments as? [String: Any],
+              let limit = args["limit"] as? Int, (1...20).contains(limit),
+              let budget = args["budget"] as? Int, (1...(20 * 1024 * 1024)).contains(budget) else {
+          self.finishError(sessionID: sessionID, code: "limit", message: "첨부 가능한 개수나 용량을 초과했어요.")
+          return
+        }
+        self.galleryBatch = (limit, budget)
+        self.presentGallery(sessionID: sessionID)
       case "pickGalleryImage":
         self.presentGallery(sessionID: sessionID)
       default:
@@ -113,15 +124,61 @@ final class NativeMediaPicker: NSObject {
       return
     }
 
-    var configuration = PHPickerConfiguration(photoLibrary: .shared())
+    var configuration = galleryBatch == nil ? PHPickerConfiguration(photoLibrary: .shared()) : PHPickerConfiguration()
     configuration.filter = .images
-    configuration.selectionLimit = 1
-    configuration.preferredAssetRepresentationMode = .compatible
+    configuration.selectionLimit = galleryBatch?.limit ?? 1
+    if galleryBatch != nil {
+      configuration.selection = .ordered
+      configuration.preferredAssetRepresentationMode = .current
+    } else {
+      configuration.preferredAssetRepresentationMode = .compatible
+    }
 
     let picker = PHPickerViewController(configuration: configuration)
     picker.delegate = self
     activeController = picker
     presenter.present(picker, animated: true)
+  }
+
+  // Read in picker order. The provider's temporary URL is valid inside its completion block.
+  private func readGalleryBatch(_ items: ArraySlice<PHPickerResult>, accumulated: [[String: Any]],
+                                remaining: Int, sessionID: Int) {
+    guard sessionID == activeSessionID, pendingResult != nil else { return }
+    guard let provider = items.first?.itemProvider else {
+      finish(sessionID: sessionID, payload: accumulated)
+      return
+    }
+    provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] url, error in
+      guard let self else { return }
+      let selection: SelectionResult = autoreleasepool {
+        guard error == nil, let url else {
+          return .failure(code: "read_failed", message: "사진을 불러오지 못했어요. 다시 선택해 주세요.")
+        }
+        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let identifier = CGImageSourceGetType(imageSource),
+              let type = UTType(identifier as String),
+              [UTType.jpeg, .png, .heic, .heif].contains(where: { type.conforms(to: $0) }) else {
+          return .failure(code: "unsupported_type", message: "JPEG, PNG, HEIC 또는 HEIF 사진을 선택해 주세요.")
+        }
+        return self.makeSelection(fromFileAt: url, suggestedName: provider.suggestedName ?? url.lastPathComponent)
+      }
+      DispatchQueue.main.async {
+        guard self.activeSessionID == sessionID, self.pendingResult != nil else { return }
+        switch selection {
+        case let .failure(code, message):
+          self.finishError(sessionID: sessionID, code: code, message: message)
+        case let .success(data, name, mime):
+          guard data.count <= remaining else {
+            self.finishError(sessionID: sessionID, code: "limit", message: "첨부 파일의 합계는 20MB까지예요.")
+            return
+          }
+          let entry: [String: Any] = ["name": self.normalizedFilename(from: name, mime: mime),
+                                      "mime": mime, "bytes": FlutterStandardTypedData(bytes: data)]
+          self.readGalleryBatch(items.dropFirst(), accumulated: accumulated + [entry],
+                                remaining: remaining - data.count, sessionID: sessionID)
+        }
+      }
+    }
   }
 
   private func activePresenter() -> UIViewController? {
@@ -177,7 +234,7 @@ final class NativeMediaPicker: NSObject {
     }
   }
 
-  private func finish(sessionID: Int, payload: [String: Any]?) {
+  private func finish(sessionID: Int, payload: Any?) {
     guard sessionID == activeSessionID, let result = pendingResult else { return }
     activeController = nil
     pendingResult = nil
@@ -438,6 +495,14 @@ extension NativeMediaPicker: PHPickerViewControllerDelegate {
     let sessionID = activeSessionID
     picker.dismiss(animated: true) { [weak self] in
       guard let self else { return }
+      if let batch = self.galleryBatch {
+        guard results.count <= batch.limit else {
+          self.finishError(sessionID: sessionID, code: "limit", message: "첨부할 수 있는 사진 수를 초과했어요.")
+          return
+        }
+        self.readGalleryBatch(results[...], accumulated: [], remaining: batch.budget, sessionID: sessionID)
+        return
+      }
       guard let item = results.first else {
         self.finish(sessionID: sessionID, payload: nil)
         return

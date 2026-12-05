@@ -12,6 +12,9 @@ import {
 
 type Config = { projectUrl: string; publicKey: string; openaiKey: string };
 export const model = "gpt-5.4-mini-2026-03-17";
+// 사진 여러 장과 긴 구조화 출력은 25초를 넘겨 504가 났다 (2026-12-04 운영).
+// Supabase Edge 요청 유휴 한도 150초 안에서 오류 응답을 보낼 여유를 남긴다.
+export const defaultDeadlineMs = 120_000;
 const headers = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "POST, OPTIONS",
@@ -111,7 +114,7 @@ export function summaryHandler(
     url: string | URL,
     options: RequestInit,
   ) => Response | Promise<Response> = fetch,
-  deadlineMs = 25_000,
+  deadlineMs = defaultDeadlineMs,
   reportInvalid: (entry: ResultDiagnostic) => void = (entry) =>
     console.warn(JSON.stringify(entry)),
 ) {

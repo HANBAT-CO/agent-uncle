@@ -441,3 +441,18 @@ Deno.test("품명·수량 null의 사유 누락은 계속 계약 위반으로 �
     assert.deepEqual(await response.json(), { error: "invalid_result" });
   }
 });
+
+Deno.test("기본 제한 시간은 Edge 요청 유휴 한도 150초 안에서 여유 있게 길다", () => {
+  const original = AbortSignal.timeout;
+  let deadline = 0;
+  AbortSignal.timeout = (ms: number) => {
+    deadline = ms;
+    return original.call(AbortSignal, ms);
+  };
+  try {
+    void summaryHandler(config, () => ok({}))(request(packet, ""));
+  } finally {
+    AbortSignal.timeout = original;
+  }
+  assert.ok(deadline >= 90_000 && deadline <= 120_000, String(deadline));
+});

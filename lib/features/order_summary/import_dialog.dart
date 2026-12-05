@@ -145,7 +145,7 @@ class _ImportDialogState extends State<ImportDialog> {
     try {
       final result = await widget.service
           .extract(List.unmodifiable(files))
-          .timeout(const Duration(seconds: 30));
+          .timeout(summaryRequestTimeout);
       final summary = await OrderSummary.parse(result, [
         for (final file in files) file.id,
       ]);
@@ -156,7 +156,7 @@ class _ImportDialogState extends State<ImportDialog> {
         widget.service.cancel();
         setState(() {
           loading = false;
-          notice = '30초 안에 응답하지 않았어요. 다시 시도해 주세요.';
+          notice = '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
         });
       }
     } catch (e) {
@@ -215,7 +215,7 @@ class _ImportDialogState extends State<ImportDialog> {
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
                 const SizedBox(height: 2),
                 Text(
-                  '사입삼춘이 장끼를 정리중이에요.\n(최대 30초 소요)',
+                  '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 소요)',
                   style: type(14, color: muted),
                   textAlign: TextAlign.center,
                 ),

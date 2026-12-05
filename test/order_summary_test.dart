@@ -236,7 +236,7 @@ void main() {
     expect(find.text('합성.png'), findsOneWidget);
     expect(find.text('가상 위치 가 (3)'), findsNothing);
   });
-  testWidgets('30초를 넘긴 요청을 닫고 첨부를 보존하며 늦은 결과를 무시한다', (t) async {
+  testWidgets('서버 제한 시간(120초)까지 기다린 뒤 요청을 닫고 첨부를 보존하며 늦은 결과를 무시한다', (t) async {
     final service = ControlledService();
     await start(t, service, () async => [sample('합성.png')]);
     await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
@@ -244,9 +244,12 @@ void main() {
     await t.tap(find.text('사진 보관함'));
     await t.pumpAndSettle();
     await t.tap(find.text('추가 완료'));
-    await t.pump(const Duration(seconds: 31));
+    await t.pump(const Duration(seconds: 121));
+    expect(find.textContaining('응답하지 않았어요'), findsNothing);
+    expect(service.cancellations, 0);
+    await t.pump(const Duration(seconds: 10));
     await t.pumpAndSettle();
-    expect(find.textContaining('30초 안에 응답하지 않았어요'), findsOneWidget);
+    expect(find.textContaining('2분 넘게 응답하지 않았어요'), findsOneWidget);
     expect(find.text('합성.png'), findsOneWidget);
     expect(service.cancellations, greaterThan(0));
     service.response.complete(fixture());

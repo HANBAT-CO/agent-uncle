@@ -118,6 +118,10 @@ abstract interface class SummaryTransport {
 
 const contractVersion = 'order-summary.v1';
 
+/// 서버 함수는 120초 안에 결과나 504(timeout)를 돌려준다. 앱은 그 응답을 받을
+/// 수 있도록 조금 더 기다린 뒤 요청을 취소한다.
+const summaryRequestTimeout = Duration(seconds: 130);
+
 class ProjectSummaryTransport implements SummaryTransport {
   ProjectSummaryTransport({
     required this.project,

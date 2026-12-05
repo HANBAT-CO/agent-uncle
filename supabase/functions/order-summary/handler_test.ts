@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import JSZip from "jszip";
 import { model, summaryHandler } from "./handler.ts";
-import { instructions, schema, version } from "./contract.ts";
+import {
+  instructions,
+  missingValueReason,
+  schema,
+  version,
+} from "./contract.ts";
 import { visibleCells } from "./workbook.ts";
 import { modelInput } from "./inputs.ts";
 
@@ -382,4 +387,57 @@ Deno.test("숫자 0과 사유가 있는 null을 구분하고, 미판독 원본�
   const empty = { ...result, rows: [], sources: [{ id: "b1-1", notes: [] }] };
   const s = scenario([ok(user), ok(true), ok(message(empty))]);
   assert.equal((await s.handler(request())).status, 502);
+});
+
+Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 검토 사유를 붙여 돌려준다", async () => {
+  for (
+    const field of [
+      "market",
+      "vendor",
+      "address",
+      "color",
+      "size",
+      "unit_price",
+      "amount",
+      "kind",
+    ]
+  ) {
+    const changed = structuredClone(result);
+    changed.rows[0][field] = null;
+    changed.rows[0].review = changed.rows[0].review.filter((
+      r: { field: string },
+    ) => r.field !== field);
+    const expected = structuredClone(changed);
+    expected.rows[0].review.push({ field, reason: missingValueReason });
+    const diagnostics: unknown[] = [];
+    const responses = [ok(user), ok(true), ok(message(changed))];
+    const handler = summaryHandler(
+      config,
+      () => responses.shift()!,
+      25000,
+      (e) => diagnostics.push(e),
+    );
+    const response = await handler(request());
+    assert.equal(response.status, 200, field);
+    assert.deepEqual(await response.json(), expected);
+    assert.deepEqual(diagnostics, []);
+  }
+});
+
+Deno.test("모델이 적은 null 사유는 그대로 두고 중복 사유를 만들지 않는다", async () => {
+  const s = scenario([ok(user), ok(true), ok(message())]);
+  const response = await s.handler(request());
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), result);
+});
+
+Deno.test("품명·수량 null의 사유 누락은 계속 계약 위반으로 거부한다", async () => {
+  for (const field of ["product", "quantity"]) {
+    const changed = structuredClone(result);
+    changed.rows[0][field] = null;
+    const s = scenario([ok(user), ok(true), ok(message(changed))]);
+    const response = await s.handler(request());
+    assert.equal(response.status, 502, field);
+    assert.deepEqual(await response.json(), { error: "invalid_result" });
+  }
 });

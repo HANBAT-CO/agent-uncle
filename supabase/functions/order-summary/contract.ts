@@ -90,8 +90,22 @@ function validateShape(node: Shape, value: unknown, path: string): void {
 }
 type Row = Record<string, unknown> & {
   source_id: string;
-  review: { field: string }[];
+  review: { field: string; reason: string }[];
 };
+// 시장·도매처·주소·옵션·가격·구분은 원본에 원래 없는 경우가 흔하다. 모델이
+// 사유만 빠뜨렸다고 요청 전체를 버리지 않고 원본 대조가 필요하다는 표시를 붙인다.
+// 품명·수량은 주문의 핵심 값이므로 사유 누락을 계속 계약 위반으로 본다.
+export const missingValueReason = "원본에서 확인되지 않음";
+const optionalFields = new Set([
+  "market",
+  "vendor",
+  "address",
+  "color",
+  "size",
+  "unit_price",
+  "amount",
+  "kind",
+]);
 export function validated(value: unknown, ids: string[]) {
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
   validateShape(schema, value, "$");
@@ -110,6 +124,10 @@ export function validated(value: unknown, ids: string[]) {
     // validateShape above rejects unknown keys before any key can enter a diagnostic.
     for (const [key, v] of Object.entries(row)) {
       if (v === null && !row.review.some((r) => r.field === key)) {
+        if (optionalFields.has(key)) {
+          row.review.push({ field: key, reason: missingValueReason });
+          continue;
+        }
         throw new InvalidResult(
           "domain",
           "missing_null_review",

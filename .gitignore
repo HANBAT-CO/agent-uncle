@@ -50,3 +50,7 @@ app.*.map.json
 # Claude Code personal overrides
 .claude/settings.local.json
 android/app/google-services.json
+
+# 로컬 Flutter 공개 설정
+/.env
+/supabase/functions/.env

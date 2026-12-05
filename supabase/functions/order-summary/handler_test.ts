@@ -456,3 +456,93 @@ Deno.test("기본 제한 시간은 Edge 요청 유휴 한도 150초 안에서 �
   }
   assert.ok(deadline >= 90_000 && deadline <= 120_000, String(deadline));
 });
+
+Deno.test("OpenAI 오류·미완료·예상 밖 예외는 고정 식별자만 진단 로그에 남긴다", async () => {
+  const marker = "PRIVATE_SYNTHETIC_TEXT";
+  for (
+    const [res, status, code, category, path] of [
+      [
+        Response.json({
+          error: {
+            type: "invalid_request_error",
+            code: "model_not_found",
+            message: marker,
+          },
+        }, { status: 404 }),
+        502,
+        "upstream",
+        "http_404",
+        "invalid_request_error/model_not_found",
+      ],
+      [
+        new Response(marker, { status: 500 }),
+        502,
+        "upstream",
+        "http_500",
+        "unknown/unknown",
+      ],
+      [
+        new Response(marker, { status: 429 }),
+        429,
+        "rate_limited",
+        "http_429",
+        "unknown/unknown",
+      ],
+      [
+        ok({
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          output: [],
+        }),
+        502,
+        "incomplete",
+        "incomplete",
+        "max_output_tokens",
+      ],
+      [
+        ok({ status: "failed", error: { code: marker + " " }, output: [] }),
+        502,
+        "incomplete",
+        "incomplete",
+        "unknown",
+      ],
+    ] as [Response, number, string, string, string][]
+  ) {
+    const responses = [ok(user), ok(true), res];
+    const diagnostics: unknown[] = [];
+    const handler = summaryHandler(
+      config,
+      () => responses.shift()!,
+      25000,
+      (e) => diagnostics.push(e),
+    );
+    const response = await handler(request());
+    const id = response.headers.get("x-order-summary-request-id");
+    assert.match(id ?? "", /^[a-f0-9-]{36}$/);
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error: code });
+    assert.deepEqual(diagnostics, [{
+      request_id: id,
+      status,
+      stage: "upstream",
+      category,
+      path,
+    }]);
+    assert.ok(!JSON.stringify(diagnostics).includes(marker));
+  }
+  const diagnostics: unknown[] = [];
+  const handler = summaryHandler(
+    config,
+    () => {
+      throw new TypeError(marker);
+    },
+    25000,
+    (e) => diagnostics.push(e),
+  );
+  const response = await handler(request());
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "unavailable" });
+  assert.equal((diagnostics[0] as { stage: string }).stage, "internal");
+  assert.equal((diagnostics[0] as { category: string }).category, "TypeError");
+  assert.ok(!JSON.stringify(diagnostics).includes(marker));
+});

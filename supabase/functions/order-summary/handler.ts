@@ -51,7 +51,12 @@ function finalOutputText(output: unknown): string {
       throw new SummaryError(422, "refused");
     }
     if (item.status === "incomplete" || item.status === "in_progress") {
-      throw new SummaryError(502, "incomplete");
+      throw new UpstreamFailure(
+        502,
+        "incomplete",
+        "incomplete",
+        "message_" + item.status,
+      );
     }
     if (item.status !== "completed") {
       throw new InvalidResult(
@@ -100,10 +105,34 @@ function finalOutputText(output: unknown): string {
   return final;
 }
 
+// 진단 로그에는 계약 키·OpenAI 오류 코드처럼 고정된 식별자만 남긴다.
+// 원본 파일, 모델 출력 본문, 사용자 정보는 기록하지 않는다.
+const label = (value: unknown) =>
+  typeof value === "string" && /^[\w.-]{1,64}$/.test(value) ? value : "unknown";
+class UpstreamFailure extends SummaryError {
+  constructor(
+    status: number,
+    code: string,
+    readonly category: string,
+    readonly path: string,
+  ) {
+    super(status, code);
+  }
+}
+async function upstreamError(r: Response) {
+  try {
+    const body = await jsonOf(r, 64_000);
+    const error = record(body) && record(body.error) ? body.error : {};
+    return label(error.type) + "/" + label(error.code);
+  } catch {
+    return "unknown/unknown";
+  }
+}
+
 export type ResultDiagnostic = {
   request_id: string;
-  status: 502;
-  stage: InvalidResult["stage"];
+  status: number;
+  stage: InvalidResult["stage"] | "upstream" | "internal";
   category: string;
   path: string;
 };
@@ -223,8 +252,13 @@ export function summaryHandler(
           },
         }),
       });
-      if (upstream.status === 429) throw new SummaryError(429, "rate_limited");
-      if (!upstream.ok) throw new SummaryError(502, "upstream");
+      if (!upstream.ok) {
+        const detail = await upstreamError(upstream);
+        const category = "http_" + upstream.status;
+        throw upstream.status === 429
+          ? new UpstreamFailure(429, "rate_limited", category, detail)
+          : new UpstreamFailure(502, "upstream", category, detail);
+      }
       let raw;
       try {
         raw = await jsonOf(upstream, 2_000_000);
@@ -235,7 +269,19 @@ export function summaryHandler(
         !record(raw) || raw.status !== "completed" || raw.error ||
         raw.incomplete_details
       ) {
-        throw new SummaryError(502, "incomplete");
+        const reason = record(raw) && record(raw.incomplete_details)
+          ? raw.incomplete_details.reason
+          : record(raw) && record(raw.error)
+          ? raw.error.code
+          : record(raw)
+          ? raw.status
+          : undefined;
+        throw new UpstreamFailure(
+          502,
+          "incomplete",
+          "incomplete",
+          label(reason),
+        );
       }
       const text = finalOutputText(raw.output);
       let result;
@@ -254,18 +300,30 @@ export function summaryHandler(
       return reply(200, validated(result, ids));
     } catch (e) {
       if (signal.aborted) return reply(504, { error: "timeout" });
-      if (e instanceof InvalidResult) {
+      const diagnosed = (
+        status: number,
+        body: unknown,
+        entry: Omit<ResultDiagnostic, "request_id" | "status">,
+      ) => {
         const requestId = crypto.randomUUID();
-        reportInvalid({
-          request_id: requestId,
-          status: 502,
+        reportInvalid({ request_id: requestId, status, ...entry });
+        const response = reply(status, body);
+        response.headers.set("x-order-summary-request-id", requestId);
+        return response;
+      };
+      if (e instanceof InvalidResult) {
+        return diagnosed(e.status, { error: e.code }, {
           stage: e.stage,
           category: e.category,
           path: e.path,
         });
-        const response = reply(e.status, { error: e.code });
-        response.headers.set("x-order-summary-request-id", requestId);
-        return response;
+      }
+      if (e instanceof UpstreamFailure) {
+        return diagnosed(e.status, { error: e.code }, {
+          stage: "upstream",
+          category: e.category,
+          path: e.path,
+        });
       }
       if (e instanceof SummaryError) {
         return reply(e.status, {
@@ -273,7 +331,11 @@ export function summaryHandler(
           ...(e.source ? { source: e.source } : {}),
         });
       }
-      return reply(503, { error: "unavailable" });
+      return diagnosed(503, { error: "unavailable" }, {
+        stage: "internal",
+        category: label(e instanceof Error ? e.name : typeof e),
+        path: "$",
+      });
     }
   };
 }

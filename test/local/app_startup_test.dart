@@ -9,7 +9,7 @@ import 'package:agent_uncle/local/data/local_store.dart';
 import 'package:agent_uncle/local/data/local_workspace.dart';
 import 'package:agent_uncle/local/domain/models.dart';
 import 'package:agent_uncle/local/presentation/entry.dart';
-import 'package:agent_uncle/main.dart';
+import 'package:agent_uncle/legacy_bootstrap.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';

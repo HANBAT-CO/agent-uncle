@@ -9,7 +9,7 @@ import 'package:agent_uncle/local/data/local_workspace.dart';
 import 'package:agent_uncle/local/domain/models.dart';
 import 'package:agent_uncle/local/presentation/common.dart';
 import 'package:agent_uncle/local/presentation/entry.dart';
-import 'package:agent_uncle/main.dart' show LocalBootstrap;
+import 'package:agent_uncle/legacy_bootstrap.dart' show LocalBootstrap;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -8,6 +8,12 @@ project_id = "lisbon"
 [functions.delete-account]
 verify_jwt = false
 
+# 기존 delete-account와 동일하게 함수 안에서 Auth 서버가 사용자 토큰을 확인한다.
+[functions.order-summary]
+verify_jwt = false
+import_map = "./functions/order-summary/deno.json"
+static_files = ["./functions/order-summary/contract/v1/*"]
+
 [api]
 enabled = true
 # Port to use for the API URL.

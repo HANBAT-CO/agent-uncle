@@ -1,0 +1,276 @@
+import { batchLimit, modelInput } from "./inputs.ts";
+import {
+  instructions,
+  InvalidResult,
+  readLimited,
+  record,
+  schema,
+  SummaryError,
+  validated,
+  version,
+} from "./contract.ts";
+
+type Config = { projectUrl: string; publicKey: string; openaiKey: string };
+export const model = "gpt-5.4-mini-2026-03-17";
+const headers = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-allow-headers":
+    "authorization, apikey, content-type, x-client-info",
+  "cache-control": "no-store",
+  "content-type": "application/json; charset=utf-8",
+};
+function reply(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers });
+}
+async function jsonOf(r: Response, max: number) {
+  return JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      await readLimited(r.body, max),
+    ),
+  );
+}
+
+function finalOutputText(output: unknown): string {
+  if (!Array.isArray(output)) {
+    throw new InvalidResult("response", "output_array", "$.output");
+  }
+  let final: string | undefined;
+  for (const item of output) {
+    if (record(item) && item.type === "reasoning") continue;
+    if (
+      !record(item) || item.type !== "message" || item.role !== "assistant" ||
+      !Array.isArray(item.content)
+    ) {
+      throw new InvalidResult("response", "message_shape", "$.output[]");
+    }
+    if (item.content.some((p: unknown) => record(p) && p.type === "refusal")) {
+      throw new SummaryError(422, "refused");
+    }
+    if (item.status === "incomplete" || item.status === "in_progress") {
+      throw new SummaryError(502, "incomplete");
+    }
+    if (item.status !== "completed") {
+      throw new InvalidResult(
+        "response",
+        "message_status",
+        "$.output[].status",
+      );
+    }
+    if (final !== undefined) {
+      throw new InvalidResult("response", "ambiguous_final", "$.output");
+    }
+    if (item.phase === "commentary") {
+      if (
+        !item.content.length ||
+        !item.content.every((p: unknown) =>
+          record(p) && p.type === "output_text" && typeof p.text === "string"
+        )
+      ) {
+        throw new InvalidResult(
+          "response",
+          "content_shape",
+          "$.output[].content",
+        );
+      }
+      continue;
+    }
+    if (item.phase != null && item.phase !== "final_answer") {
+      throw new InvalidResult("response", "unknown_phase", "$.output[].phase");
+    }
+    const [part] = item.content;
+    if (
+      item.content.length !== 1 || !record(part) ||
+      part.type !== "output_text" || typeof part.text !== "string"
+    ) {
+      throw new InvalidResult(
+        "response",
+        "content_shape",
+        "$.output[].content",
+      );
+    }
+    final = part.text;
+  }
+  if (final === undefined) {
+    throw new InvalidResult("response", "missing_final", "$.output");
+  }
+  return final;
+}
+
+export type ResultDiagnostic = {
+  request_id: string;
+  status: 502;
+  stage: InvalidResult["stage"];
+  category: string;
+  path: string;
+};
+
+export function summaryHandler(
+  config: Config,
+  send: (
+    url: string | URL,
+    options: RequestInit,
+  ) => Response | Promise<Response> = fetch,
+  deadlineMs = 25_000,
+  reportInvalid: (entry: ResultDiagnostic) => void = (entry) =>
+    console.warn(JSON.stringify(entry)),
+) {
+  return async (request: Request): Promise<Response> => {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers });
+    }
+    if (request.method !== "POST") return reply(405, { error: "method" });
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const signal = AbortSignal.any([deadline, request.signal]);
+    try {
+      const token = /^Bearer ([^\s,]{1,8192})$/i.exec(
+        request.headers.get("authorization") ?? "",
+      )?.[1];
+      if (!token) throw new SummaryError(401, "auth");
+      if (!config.projectUrl || !config.publicKey || !config.openaiKey) {
+        throw new SummaryError(503, "unavailable");
+      }
+      const authHeaders = {
+        apikey: config.publicKey,
+        authorization: "Bearer " + token,
+      };
+      const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
+        headers: authHeaders,
+        redirect: "error",
+        signal,
+      });
+      if (!auth.ok) {
+        throw new SummaryError(
+          auth.status === 401 || auth.status === 403 ? 401 : 503,
+          auth.status === 401 || auth.status === 403 ? "auth" : "unavailable",
+        );
+      }
+      const user = await jsonOf(auth, 64_000);
+      if (
+        !record(user) || typeof user.id !== "string" ||
+        !/^[0-9a-f-]{36}$/i.test(user.id) ||
+        user.role !== "authenticated" || user.is_anonymous === true
+      ) throw new SummaryError(401, "auth");
+
+      if (
+        request.headers.get("content-type")?.split(";")[0].trim() !==
+          "application/json"
+      ) {
+        throw new SummaryError(415, "input");
+      }
+      const max = Math.ceil(batchLimit / 3) * 4 + 20000;
+      if (Number(request.headers.get("content-length")) > max) {
+        throw new SummaryError(413, "too_large");
+      }
+      const quota = await send(
+        new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
+        {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: "{}",
+          redirect: "error",
+          signal,
+        },
+      );
+      if (!quota.ok) throw new SummaryError(503, "unavailable");
+      const allowed = await jsonOf(quota, 64);
+      if (allowed === false) throw new SummaryError(429, "rate_limited");
+      if (allowed !== true) throw new SummaryError(503, "unavailable");
+
+      let packet: unknown;
+      try {
+        packet = JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(
+            await readLimited(request.body, max, signal),
+          ),
+        );
+      } catch (e) {
+        if (e instanceof SummaryError || signal.aborted) throw e;
+        throw new SummaryError(400, "input");
+      }
+      if (!record(packet) || packet.version !== version) {
+        throw new SummaryError(409, "version_mismatch");
+      }
+      if (Object.keys(packet).length !== 2) {
+        throw new SummaryError(400, "input");
+      }
+      const { ids, content } = await modelInput(packet.files);
+      signal.throwIfAborted();
+      const upstream = await send("https://api.openai.com/v1/responses", {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + config.openaiKey,
+        },
+        body: JSON.stringify({
+          model,
+          store: false,
+          instructions,
+          input: [{ role: "user", content }],
+          max_output_tokens: 12000,
+          text: {
+            format: {
+              type: "json_schema",
+              name: "order_summary_v1",
+              strict: true,
+              schema,
+            },
+          },
+        }),
+      });
+      if (upstream.status === 429) throw new SummaryError(429, "rate_limited");
+      if (!upstream.ok) throw new SummaryError(502, "upstream");
+      let raw;
+      try {
+        raw = await jsonOf(upstream, 2_000_000);
+      } catch {
+        throw new InvalidResult("response", "envelope_decode", "$");
+      }
+      if (
+        !record(raw) || raw.status !== "completed" || raw.error ||
+        raw.incomplete_details
+      ) {
+        throw new SummaryError(502, "incomplete");
+      }
+      const text = finalOutputText(raw.output);
+      let result;
+      try {
+        result = JSON.parse(text);
+      } catch {
+        throw new InvalidResult(
+          "response",
+          "invalid_json",
+          "$.output[].content[].text",
+        );
+      }
+      if (record(result) && result.version !== version) {
+        throw new SummaryError(502, "version_mismatch");
+      }
+      return reply(200, validated(result, ids));
+    } catch (e) {
+      if (signal.aborted) return reply(504, { error: "timeout" });
+      if (e instanceof InvalidResult) {
+        const requestId = crypto.randomUUID();
+        reportInvalid({
+          request_id: requestId,
+          status: 502,
+          stage: e.stage,
+          category: e.category,
+          path: e.path,
+        });
+        const response = reply(e.status, { error: e.code });
+        response.headers.set("x-order-summary-request-id", requestId);
+        return response;
+      }
+      if (e instanceof SummaryError) {
+        return reply(e.status, {
+          error: e.code,
+          ...(e.source ? { source: e.source } : {}),
+        });
+      }
+      return reply(503, { error: "unavailable" });
+    }
+  };
+}

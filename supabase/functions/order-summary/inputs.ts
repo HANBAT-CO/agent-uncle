@@ -1,0 +1,155 @@
+import { Buffer } from "node:buffer";
+import { record, SummaryError } from "./contract.ts";
+import { visibleCells } from "./workbook.ts";
+
+export const batchLimit = 20 * 1024 * 1024;
+const xlsx =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+type Item = { type: "input_text"; text: string } | {
+  type: "input_image";
+  image_url: string;
+  detail: "high";
+};
+const invalid = () => {
+  throw Error("invalid image");
+};
+function dimensions(w: number, h: number) {
+  if (!w || !h || w * h > 40_000_000) invalid();
+}
+// Remove camera EXIF, thumbnails, textual PNG metadata and trailing content.
+function imagePixels(b: Buffer, mime: string) {
+  const pieces: Buffer[] = [];
+  if (mime === "image/png") {
+    if (b.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") {
+      return invalid();
+    }
+    pieces.push(b.subarray(0, 8));
+    let offset = 8, data = false;
+    while (offset + 12 <= b.length) {
+      const size = b.readUInt32BE(offset),
+        tag = b.toString("ascii", offset + 4, offset + 8),
+        end = offset + 12 + size;
+      if (end > b.length || (offset === 8 && (tag !== "IHDR" || size !== 13))) {
+        return invalid();
+      }
+      if (tag === "IHDR") {
+        if (offset !== 8) return invalid();
+        dimensions(b.readUInt32BE(offset + 8), b.readUInt32BE(offset + 12));
+      }
+      if (tag === "acTL") return invalid();
+      if (["IHDR", "PLTE", "IDAT", "tRNS", "IEND"].includes(tag)) {
+        pieces.push(b.subarray(offset, end));
+      } else if (tag[0] === tag[0].toUpperCase()) return invalid();
+      if (tag === "IDAT" && size) data = true;
+      if (tag === "IEND") {
+        return size === 0 && data && end === b.length
+          ? Buffer.concat(pieces)
+          : invalid();
+      }
+      offset = end;
+    }
+    return invalid();
+  }
+  if (mime !== "image/jpeg" || b.length < 4 || b.readUInt16BE(0) !== 0xffd8) {
+    return invalid();
+  }
+  pieces.push(b.subarray(0, 2));
+  let at = 2, frame = false, scan = false;
+  while (at + 1 < b.length) {
+    const start = at;
+    if (b[at++] !== 255) return invalid();
+    while (b[at] === 255) at++;
+    const marker = b[at++];
+    if (marker === 0xd9) {
+      if (!frame || !scan || at !== b.length) return invalid();
+      pieces.push(b.subarray(start, at));
+      return Buffer.concat(pieces);
+    }
+    if (at + 2 > b.length) return invalid();
+    const len = b.readUInt16BE(at), end = at + len;
+    if (len < 2 || end > b.length) return invalid();
+    if ([0xc0, 0xc1, 0xc2].includes(marker)) {
+      if (len < 8) return invalid();
+      dimensions(b.readUInt16BE(at + 3), b.readUInt16BE(at + 5));
+      frame = true;
+    }
+    if (!(marker >= 0xe0 && marker <= 0xef) && marker !== 0xfe) {
+      pieces.push(b.subarray(start, end));
+    }
+    at = end;
+    if (marker === 0xda) {
+      scan = true;
+      while (at < b.length) {
+        if (b[at] !== 255) {
+          at++;
+          continue;
+        }
+        const markerAt = at;
+        while (b[at] === 255) at++;
+        const next = b[at];
+        if (next === 0 || (next >= 0xd0 && next <= 0xd7)) {
+          at++;
+          continue;
+        }
+        at = markerAt;
+        break;
+      }
+      pieces.push(b.subarray(end, at));
+    }
+  }
+  return invalid();
+}
+
+export async function modelInput(files: unknown) {
+  if (!Array.isArray(files) || !files.length || files.length > 20) {
+    throw new SummaryError(400, "input");
+  }
+  const ids: string[] = [], content: Item[] = [];
+  let total = 0, cellChars = 0;
+  for (const f of files) {
+    if (
+      !record(f) || Object.keys(f).length !== 3 || typeof f.id !== "string" ||
+      !/^[\w-]{1,64}$/.test(f.id) || ids.includes(f.id) ||
+      typeof f.data !== "string" ||
+      typeof f.mime !== "string" ||
+      ![xlsx, "image/jpeg", "image/png"].includes(f.mime)
+    ) {
+      throw new SummaryError(400, "input");
+    }
+    const id = f.id;
+    if (f.data.length > Math.ceil(10 * 1024 * 1024 / 3) * 4) {
+      throw new SummaryError(413, "too_large", id);
+    }
+    const bytes = Buffer.from(f.data, "base64");
+    total += bytes.length;
+    if (total > batchLimit || bytes.length > 10 * 1024 * 1024) {
+      throw new SummaryError(413, "too_large", id);
+    }
+    if (!bytes.length || bytes.toString("base64") !== f.data) {
+      throw new SummaryError(400, "input", id);
+    }
+    ids.push(id);
+    content.push({ type: "input_text", text: "source_id = " + id });
+    try {
+      if (f.mime === xlsx) {
+        if (bytes.readUInt32BE(0) !== 0x504b0304) throw Error("workbook");
+        const cells = await visibleCells(bytes);
+        const text = JSON.stringify({ cells });
+        cellChars += text.length;
+        if (cellChars > 160000) throw new SummaryError(413, "too_large", id);
+        content.push({ type: "input_text", text });
+      } else {
+        const clean = imagePixels(bytes, f.mime);
+        content.push({
+          type: "input_image",
+          image_url: "data:" + f.mime + ";base64," + clean.toString("base64"),
+          detail: "high",
+        });
+      }
+    } catch (e) {
+      if (e instanceof SummaryError) throw e;
+      throw new SummaryError(422, f.mime === xlsx ? "workbook" : "input", id);
+    }
+  }
+  return { ids, content };
+}

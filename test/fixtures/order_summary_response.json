@@ -1,0 +1,87 @@
+{
+  "version": "order-summary.v1",
+  "sources": [
+    {
+      "id": "b1-1",
+      "notes": []
+    }
+  ],
+  "rows": [
+    {
+      "source_id": "b1-1",
+      "location": "가상 시트!A2:J2",
+      "market": "합성 상가",
+      "vendor": "합성 도매처",
+      "address": "가상 위치 가",
+      "product": "시험용 물품",
+      "color": "파랑",
+      "size": "작음",
+      "quantity": 2,
+      "unit_price": null,
+      "amount": null,
+      "kind": "order",
+      "review": [
+        {
+          "field": "unit_price",
+          "reason": "원본에 단가 표시 없음"
+        },
+        {
+          "field": "amount",
+          "reason": "금액이 보이지 않음"
+        }
+      ]
+    },
+    {
+      "source_id": "b1-1",
+      "location": "가상 시트!A3:J3",
+      "market": "합성 상가",
+      "vendor": "합성 도매처",
+      "address": "가상 위치 가",
+      "product": "시험용 물품",
+      "color": "파랑",
+      "size": "작음",
+      "quantity": 2,
+      "unit_price": null,
+      "amount": null,
+      "kind": "order",
+      "review": [
+        {
+          "field": "unit_price",
+          "reason": "원본에 단가 표시 없음"
+        },
+        {
+          "field": "amount",
+          "reason": "금액이 보이지 않음"
+        }
+      ]
+    },
+    {
+      "source_id": "b1-1",
+      "location": "가상 시트!A4:J4",
+      "market": "합성 상가",
+      "vendor": "합성 도매처",
+      "address": "가상 위치 가",
+      "product": "시험용 물품",
+      "color": "파랑",
+      "size": "큼",
+      "quantity": null,
+      "unit_price": null,
+      "amount": null,
+      "kind": "order",
+      "review": [
+        {
+          "field": "unit_price",
+          "reason": "원본에 단가 표시 없음"
+        },
+        {
+          "field": "amount",
+          "reason": "금액이 보이지 않음"
+        },
+        {
+          "field": "quantity",
+          "reason": "옵션별 수량이 구분되지 않음"
+        }
+      ]
+    }
+  ]
+}

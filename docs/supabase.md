@@ -135,6 +135,50 @@
 `test/local/account_deletion_test.dart`, `test/local/account_deletion_flow_test.dart`,
 `test/remote/account_deletion_test.dart`. 운영 사용자로 삭제 테스트를 수행하지 않습니다.
 
+## 주문서 요약 (order-summary)
+
+`supabase/functions/order-summary/`는 사진(JPEG·PNG)과 엑셀 주문서를 OpenAI Responses API로
+요약합니다. 함수 안에서 Auth 서버로 사용자 토큰을 확인하므로 `verify_jwt = false`이고,
+`order_summary_take_slot_v1`로 사용자별 분당 5회·하루 50회를 제한합니다.
+DB 설계는 [주문서 요약 DB](order-summary-db.md)를 참고하세요.
+
+- 서버 비밀: `OPENAI_API_KEY`(Supabase 프로젝트 secrets). 앱·저장소에 넣지 않습니다.
+- 모델 응답은 `contract/v1/result.schema.json`과 도메인 규칙으로 검증합니다.
+  시장·도매처·주소·색상·사이즈·단가·금액·구분이 null인데 사유가 없으면
+  "원본에서 확인되지 않음" 검토 항목을 붙여 돌려줍니다. 품명·수량의 사유 누락,
+  출처 불일치, 숫자 범위 위반은 `invalid_result`(502)로 거부합니다.
+- 제한 시간은 120초입니다. Edge 요청 유휴 한도(150초)보다 길게 잡지 않습니다.
+- 실패 응답에는 `x-order-summary-request-id`가 붙고, 같은 ID로 함수 로그에
+  `stage`·`category`·`path`만 남습니다. 원본, 모델 출력, 사용자 값은 기록하지 않습니다.
+  - `domain`/`schema`/`response`: 모델 응답이 계약과 다름
+  - `upstream` + `http_<상태>`: OpenAI 오류 (`path`는 `error.type/error.code`)
+  - `upstream` + `incomplete`: 응답 미완료 (`path`는 `max_output_tokens` 등)
+  - `internal`: 예상하지 못한 예외 (`category`는 예외 이름)
+
+### 배포
+
+`contract/v1/` 정적 파일을 함께 번들해야 하므로 Docker 번들 배포를 사용합니다.
+`--use-api` 배포는 정적 파일이 런타임 경로에 없어 모든 요청이 `WORKER_ERROR`(500)가 됩니다.
+Edge Runtime은 로컬 Deno 2.9의 lockfile v5를 읽지 못하므로 `deno.json`에서 lockfile을 끄고
+직접 의존성 버전을 고정합니다.
+
+```sh
+deno test --allow-read supabase/functions/order-summary/handler_test.ts
+supabase functions deploy order-summary --project-ref auicerytbhnqeakmkscs --use-docker
+
+# 배포 확인: OPTIONS 204, 토큰 없음·잘못된 토큰 401 {"error":"auth"}
+curl -i -X OPTIONS https://auicerytbhnqeakmkscs.supabase.co/functions/v1/order-summary
+```
+
+### 운영 반영 기록 (2026-12-05)
+
+- 증상: 앱의 AI 요약이 전부 실패. 로그는 `domain`/`missing_null_review`/`$.rows[].address`(502),
+  2026-12-04에는 25초 제한 초과(504).
+- 원인: 모델이 주소를 null로 두고 사유를 빠뜨리면 응답 전체를 거부했고, 사진 분석이
+  25초를 넘겼습니다. API 키와 OpenAI 호출은 정상이었습니다.
+- 조치: 원본에 없을 수 있는 칸의 사유 보정, 제한 시간 120초, OpenAI 오류 진단 로그를
+  반영해 v6로 Docker 배포했습니다. 배포 후 OPTIONS 204, 잘못된 토큰 401을 확인했습니다.
+
 ## 인증 공급자와 복귀 주소
 
 Google과 카카오 콘솔의 공급자 콜백:

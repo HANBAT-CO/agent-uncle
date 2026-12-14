@@ -159,6 +159,7 @@ class FigmaIcon extends StatelessWidget {
     'truck',
     'phone',
     'x_circle',
+    'copy',
   };
   @override
   Widget build(BuildContext context) {
@@ -175,7 +176,6 @@ class FigmaIcon extends StatelessWidget {
       'close',
       'favorite',
       'unfavorite',
-      'copy',
       'upload',
     }.contains(name)) {
       return SvgPicture.asset(

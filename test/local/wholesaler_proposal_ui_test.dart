@@ -16,6 +16,100 @@ const _rows = <Data>[
 ];
 
 void main() {
+  for (final approve in [true, false]) {
+    testWidgets('소매업자에게 온 변경 제안을 제일 먼저 검토한다 · 승인 $approve', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(approve ? 360 : 320, 780);
+      addTearDown(tester.view.reset);
+      final f = Fixture();
+      late String id;
+      await tester.runAsync(() async {
+        await f.start();
+        id = await f.wholesalerRequest(wholesalers: [_rows.first]);
+        await f.accept(id);
+        await f.workspace.propose(
+          id,
+          'change',
+          {
+            'requestType': 'wholesaler',
+            'wholesalers': [_rows.last],
+            'address': '서울시 중구',
+            'addressDetail': '101호',
+            'reason': '도매처 이전',
+          },
+          f.workspace.request(id)!.version,
+          newId(),
+        );
+        await f.session.signIn(f.retailer);
+      });
+      final app = AppServices(
+        session: f.session,
+        workspace: f.workspace,
+        attachments: f.attachments,
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox());
+        app.dispose();
+        await drainClose(tester, f.store.close());
+      });
+      await tester.pumpWidget(
+        AppScope(
+          services: app,
+          child: branded(RequestDetailPage(id), scale: approve ? 100 : 160),
+        ),
+      );
+      await settle(tester);
+      expect(find.text('삼촌이 변경을 요청했어요'), findsOneWidget);
+      expect(find.byType(ProposalCard), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.byType(ProposalCard)).dy,
+        lessThan(tester.getTopLeft(find.text('삼촌 정보')).dy),
+      );
+      final reject = find.widgetWithText(TdsButton, '제안 거절');
+      final accept = find.widgetWithText(TdsButton, '변경 내용 확정');
+      if (approve) {
+        expect(accept.hitTestable(), findsOneWidget);
+        expect(
+          tester.getCenter(reject).dx,
+          lessThan(tester.getCenter(accept).dx),
+        );
+        await tester.tap(find.text('변경 대기중'));
+        await settle(tester);
+        expect(find.text('변경 내용'), findsOneWidget);
+        expect(find.text('디오트'), findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await settle(tester);
+        await tapButton(tester, '변경 내용 확정');
+        expect(find.text('협의한 내용을 확정할까요?'), findsOneWidget);
+        expect(find.textContaining('2층 B열'), findsOneWidget);
+        await tester.tap(find.text('취소').last);
+        await settle(tester);
+        expect(f.workspace.records('proposals').single.s('status'), 'pending');
+        expect(
+          requestWholesalers(
+            f.workspace.request(id)!.data,
+          ).single['wholesaler'],
+          '남평화',
+        );
+        await tapButton(tester, '변경 내용 확정');
+        await tester.tap(find.text('확인').last);
+        await settle(tester);
+      } else {
+        await tapButton(tester, '제안 거절');
+      }
+      expect(
+        f.workspace.records('proposals').single.s('status'),
+        approve ? 'approved' : 'rejected',
+      );
+      expect(f.workspace.request(id)!.s('proposalId'), isEmpty);
+      expect(
+        requestWholesalers(f.workspace.request(id)!.data).single['wholesaler'],
+        approve ? '디오트' : '남평화',
+      );
+      expect(find.text('삼촌이 변경을 요청했어요'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
   for (final legacy in [false, true]) {
     for (final kind in ['change', 'cancel']) {
       testWidgets('도매처 협의 제출·승인: 이전 요청 $legacy / $kind', (tester) async {

@@ -222,6 +222,11 @@ void main() {
     await tester.ensureVisible(find.text('초대코드'));
     await tester.tap(find.text('초대코드'));
     await settle(tester);
+    expect(find.text('내 검색 코드 #0001'), findsOneWidget);
+    expect(find.text('초대 코드 MY-INVITE'), findsOneWidget);
+    expect(find.text('유효기간'), findsOneWidget);
+    expect(find.text('코드 새로 발급'), findsOneWidget);
+    expect(find.text('초대 코드 복사'), findsOneWidget);
     await _tap(tester, '붙여넣기');
     final field = tester.widget<TdsTextField>(
       find.byKey(const ValueKey('partner-invite-code')),
@@ -232,6 +237,9 @@ void main() {
 
     await _tap(tester, '초대 코드 복사');
     expect(clipboard, 'MY-INVITE');
+    await _tap(tester, '검색 코드 복사');
+    expect(clipboard, '#0001');
+    expect(fixture.workspace.records('connections'), isEmpty);
     expect(tester.takeException(), isNull);
     await fixture.close(tester);
   });

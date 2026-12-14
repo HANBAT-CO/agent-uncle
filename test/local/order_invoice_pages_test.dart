@@ -67,8 +67,8 @@ Future<void> _show(WidgetTester tester, AppServices app, Widget page) async {
   await settle(tester);
 }
 
-Future<void> _confirm(WidgetTester tester) async {
-  await tester.tap(find.text('확인').last);
+Future<void> _confirm(WidgetTester tester, {String label = '확인'}) async {
+  await tester.tap(find.text(label).last);
   await settle(tester);
   await settle(tester);
 }
@@ -143,12 +143,14 @@ void main() {
     await tapButton(tester, '청구서 확인');
     expect(find.text('303,000원'), findsOneWidget);
     await tapButton(tester, '청구서 발행');
-    expect(find.text('이대로 소매 매장님에게 청구서를 보낼까요?'), findsOneWidget);
+    expect(find.text('청구서를 발송하시겠어요?'), findsOneWidget);
+    expect(find.text('총 청구 금액: 303,000원'), findsOneWidget);
+    expect(find.text('받는 사람: 소매 매장'), findsOneWidget);
     await tester.tap(find.text('취소').last);
     await settle(tester);
     expect(f.workspace.invoices, isEmpty);
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     await _waitForIssuedDetail(tester);
     expect(f.workspace.invoices.single.adjustedTotalAmount, 303000);
     expect(f.workspace.invoices.single.status, 'sent');
@@ -179,7 +181,7 @@ void main() {
       ),
     );
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     expect(f.workspace.invoices, isEmpty);
     expect(f.workspace.fieldPayments, isEmpty);
     expect(
@@ -190,7 +192,7 @@ void main() {
     await settle(tester);
     await tapButton(tester, '청구서 확인');
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     expect(f.workspace.invoices.single.adjustedTotalAmount, 300000);
     expect(tester.takeException(), isNull);
   });
@@ -259,8 +261,9 @@ void main() {
     await enter(tester, '배송비', '5000');
     await tapButton(tester, '청구서 확인');
     await tapButton(tester, '청구서 발행');
-    expect(find.text('이대로 소매 매장님에게 청구서를 보낼까요?'), findsOneWidget);
-    await _confirm(tester);
+    expect(find.text('청구서를 발송하시겠어요?'), findsOneWidget);
+    expect(find.text('받는 사람: 소매 매장'), findsOneWidget);
+    await _confirm(tester, label: '발송');
 
     final invoice = f.workspace.invoices.single;
     expect(invoice.adjustedTotalAmount, 305000);
@@ -328,7 +331,7 @@ void main() {
     expect(find.text('청구서 확인'), findsOneWidget);
     await tapButton(tester, '청구서 확인');
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     expect(f.workspace.invoices.single.adjustedTotalAmount, 305000);
     expect(find.byType(InvoiceDetailPage), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -446,7 +449,7 @@ void main() {
     expect(value('배송비'), '1600');
     await tapButton(tester, '청구서 확인');
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     expect(f.workspace.invoices.single.adjustedTotalAmount, 123600);
     expect(tester.takeException(), isNull);
   });
@@ -509,7 +512,7 @@ void main() {
     await enter(tester, '배송비', '3000');
     await tapButton(tester, '청구서 확인');
     await tapButton(tester, '청구서 발행');
-    await _confirm(tester);
+    await _confirm(tester, label: '발송');
     expect(f.workspace.fieldPayments, hasLength(1));
     expect(f.workspace.invoices.single.adjustedTotalAmount, 123000);
     final invoiceId = f.workspace.invoices.single.id;

@@ -1029,6 +1029,39 @@ String _invoiceRetailerName(AppServices app, String retailerId) {
       '소매업자';
 }
 
+// 받는 사람은 실제 청구의 소매업자다. 도매처명과 혼동하지 않게 분리한다.
+Future<bool> _confirmInvoiceSend(
+  BuildContext context,
+  String recipient,
+  int total,
+) => confirm(
+  context,
+  '청구서를 발송하시겠어요?',
+  '발행 전 정보를 한 번 더 확인해주세요.',
+  confirmButton: '발송',
+  titleStyle: TdsTheme.of(
+    context,
+  ).textStyle(typography: TdsTypography.st6, fontWeight: TdsFontWeight.bold),
+  summary: Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final label in [
+        '받는 사람: $recipient',
+        '총 청구 금액: ${billingMoney(total)}',
+      ])
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: TdsText(
+            label,
+            typography: TdsTypography.t4,
+            fontWeight: TdsFontWeight.bold,
+          ),
+        ),
+    ],
+  ),
+);
+
 class _OrderInvoicePreviewPage extends StatelessWidget {
   const _OrderInvoicePreviewPage({
     required this.request,
@@ -1302,10 +1335,10 @@ class _OrderInvoicePageState extends State<OrderInvoicePage>
   ) async {
     _requireInputAccount(app);
     if (_submitted == null) {
-      final approved = await confirm(
+      final approved = await _confirmInvoiceSend(
         previewContext,
-        '이대로 ${_invoiceRetailerName(app, request.s('retailerId'))}님에게 청구서를 보낼까요?',
-        '총 청구 금액은 ${billingMoney(principal + numberOf(payload, 'deliveryFeeAmount'))}이에요.',
+        _invoiceRetailerName(app, request.s('retailerId')),
+        principal + numberOf(payload, 'deliveryFeeAmount'),
       );
       if (!approved || !mounted || !previewContext.mounted) return;
       _requireInputAccount(app);
@@ -1649,10 +1682,10 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
   Future<void> _send(AppServices app, InvoiceRecord invoice) async {
     _requireInputAccount(app);
     if (_sendSubmitted == null) {
-      final approved = await confirm(
+      final approved = await _confirmInvoiceSend(
         context,
-        '이대로 ${_invoiceRetailerName(app, invoice.retailerId)}님에게 청구서를 보낼까요?',
-        '총 청구 금액은 ${billingMoney(invoice.adjustedTotalAmount)}이에요.',
+        _invoiceRetailerName(app, invoice.retailerId),
+        invoice.adjustedTotalAmount,
       );
       if (!approved || !mounted) return;
       _requireInputAccount(app);

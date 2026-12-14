@@ -17,6 +17,7 @@ import 'social.dart';
 import 'delivery.dart';
 import 'favorite_wholesaler_picker.dart';
 import 'request_partner_picker.dart';
+import 'profile_avatar.dart';
 import 'team_work.dart';
 
 class _WholesalerFields {
@@ -1107,6 +1108,21 @@ class RequestDetailPage extends StatelessWidget {
     final proposals = app.workspace
         .records('proposals')
         .where((p) => p.s('requestId') == id);
+    // 받은 변경 제안만 앞으로 옮긴다. 과거 제안과 본인이 보낸 제안은
+    // 기존 이력 및 철회 동작을 그대로 사용한다.
+    final partner = app.workspace.profile(peer);
+    final incomingChange =
+        retailer && wholesalerOnly && r.s('status') == 'accepted'
+        ? proposals
+              .where(
+                (p) =>
+                    p.id == r.s('proposalId') &&
+                    p.s('proposerId') == peer &&
+                    p.s('kind') == 'change' &&
+                    p.s('status') == 'pending',
+              )
+              .firstOrNull
+        : null;
     final issues = app.workspace
         .records('issues')
         .where((i) => i.s('requestId') == id);
@@ -1354,40 +1370,71 @@ class RequestDetailPage extends StatelessWidget {
         ],
       );
     }
+    final cardPadding = EdgeInsets.symmetric(
+      vertical: incomingChange == null ? 12 : 6,
+    );
+    Widget section(String title) => incomingChange == null
+        ? Section(title)
+        : Section(title, padding: const EdgeInsets.fromLTRB(20, 12, 20, 2));
+
     return PageFrame(
       title: '사입 요청 상세',
-      navigationSubtitle: stageLabel,
-      bottom: primary,
+      navigationSubtitle: incomingChange == null ? stageLabel : null,
+      bottom: incomingChange == null ? primary : null,
       children: [
-        FigmaSurface(
-          children: [
-            Inset(
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  StatusBadge(
-                    stageLabel,
-                    attention: r.needsReply || r.n('openIssues') > 0,
-                  ),
-                  TdsText(
-                    displayTime(r.s('createdAt')),
-                    typography: TdsTypography.t7,
-                    color: TdsTheme.of(context).color('grey600'),
-                  ),
-                ],
+        if (incomingChange != null) ...[
+          PageHeading(
+            '삼촌이 변경을 요청했어요',
+            eyebrow: displayTime(r.s('createdAt')),
+            description: '재확인 내용을 먼저 처리해주세요.',
+          ),
+          const Section('변경·취소·정정', padding: EdgeInsets.fromLTRB(20, 0, 20, 2)),
+          ProposalCard(incomingChange, highlightChange: true),
+          section('삼촌 정보'),
+          FigmaSurface(
+            padding: cardPadding,
+            children: [
+              Item(
+                partner?.name ?? '담당 사입삼촌',
+                leading: partner == null
+                    ? const FigmaIcon('person', size: 40)
+                    : ProfileAvatar(partner),
+                subtitle: '사입삼촌',
+                onTap: () => openPage(context, PartnerPage(peer)),
               ),
-            ),
-            Item(
-              app.workspace.profile(peer)?.name ?? '거래처',
-              leading: const FigmaIcon('store'),
-              subtitle: retailer ? '담당 사입삼촌' : '요청한 소매업자',
-              onTap: () => openPage(context, PartnerPage(peer)),
-            ),
-          ],
-        ),
-        Info(detailInfo),
+            ],
+          ),
+        ] else ...[
+          FigmaSurface(
+            children: [
+              Inset(
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    StatusBadge(
+                      stageLabel,
+                      attention: r.needsReply || r.n('openIssues') > 0,
+                    ),
+                    TdsText(
+                      displayTime(r.s('createdAt')),
+                      typography: TdsTypography.t7,
+                      color: TdsTheme.of(context).color('grey600'),
+                    ),
+                  ],
+                ),
+              ),
+              Item(
+                app.workspace.profile(peer)?.name ?? '거래처',
+                leading: const FigmaIcon('store'),
+                subtitle: retailer ? '담당 사입삼촌' : '요청한 소매업자',
+                onTap: () => openPage(context, PartnerPage(peer)),
+              ),
+            ],
+          ),
+          Info(detailInfo),
+        ],
         if (r.s('requestType') == 'product')
           FigmaSurface(
             children: [
@@ -1490,8 +1537,9 @@ class RequestDetailPage extends StatelessWidget {
               ),
             ],
           ),
-        const Section('도매처 정보'),
+        section('도매처 정보'),
         FigmaSurface(
+          padding: cardPadding,
           children: [
             if (wholesalerOnly)
               for (var i = 0; i < wholesalers.length; i++)
@@ -1499,7 +1547,25 @@ class RequestDetailPage extends StatelessWidget {
                   textOf(wholesalers[i], 'wholesaler').trim().isEmpty
                       ? '도매처 ${i + 1}'
                       : textOf(wholesalers[i], 'wholesaler').trim(),
+                  leading: incomingChange == null
+                      ? null
+                      : const FigmaIcon('store', size: 36),
                   subtitle: _wholesalerSubtitle(wholesalers[i]),
+                  onTap: incomingChange == null
+                      ? null
+                      : () => openPage(
+                          context,
+                          PageFrame(
+                            title: '도매처 정보',
+                            children: [
+                              FigmaSurface(
+                                children: _wholesalerDetailItems([
+                                  wholesalers[i],
+                                ], r),
+                              ),
+                            ],
+                          ),
+                        ),
                 )
             else ...[
               Item(
@@ -1524,8 +1590,9 @@ class RequestDetailPage extends StatelessWidget {
             if (r.s('note').isNotEmpty) Item('요청사항', subtitle: r.s('note')),
           ],
         ),
-        const Section('요청 관리'),
+        section('요청 관리'),
         FigmaSurface(
+          padding: cardPadding,
           children: [
             Item(
               '관련 채팅 열기',
@@ -1623,8 +1690,10 @@ class RequestDetailPage extends StatelessWidget {
               ),
           ],
         ),
-        if (proposals.isNotEmpty) const Section('변경·취소·정정'),
-        for (final p in proposals) ProposalCard(p),
+        if (proposals.any((p) => p.id != incomingChange?.id))
+          Section(incomingChange == null ? '변경·취소·정정' : '이전 협의 내역'),
+        for (final p in proposals)
+          if (p.id != incomingChange?.id) ProposalCard(p),
         if (deliveries.isNotEmpty) const Section('전달·수령 내역'),
         for (final d in deliveries) DeliveryCard(d),
         if (issues.isNotEmpty) const Section('문제와 조치'),
@@ -2650,8 +2719,9 @@ class _ProposalPageState extends State<ProposalPage> {
 }
 
 class ProposalCard extends StatelessWidget {
-  const ProposalCard(this.p, {super.key});
+  const ProposalCard(this.p, {this.highlightChange = false, super.key});
   final Record p;
+  final bool highlightChange;
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context),
@@ -2669,19 +2739,71 @@ class ProposalCard extends StatelessWidget {
       'change' => '변경',
       _ => '정정',
     };
+    final highlighted =
+        highlightChange &&
+        !own &&
+        p.s('kind') == 'change' &&
+        p.s('status') == 'pending';
+    Future<void> approve() async {
+      if (await confirm(
+        context,
+        '협의한 내용을 확정할까요?',
+        p.s('kind') == 'correction'
+            ? '정정 전후 수량과 전달 기록을 확인해 주세요. 확정 후 최신 기록에 반영돼요.'
+            : '선택한 도매처와 처리 내용을 확인해 주세요. 확정 후 최신 기록에 반영돼요.',
+        summary: highlighted
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final row in wholesalerRows)
+                    Text(
+                      [
+                        textOf(row, 'wholesaler'),
+                        _wholesalerSubtitle(row),
+                      ].join(' · '),
+                    ),
+                  if (wholesalerRows.isEmpty && wholesalerSummary != null)
+                    Text(wholesalerSummary),
+                  if (textOf(v, 'address').isNotEmpty)
+                    Text(
+                      _detailAddress(
+                        textOf(v, 'address'),
+                        textOf(v, 'addressDetail'),
+                      ),
+                    ),
+                  if (textOf(v, 'note').isNotEmpty) Text(textOf(v, 'note')),
+                ],
+              )
+            : null,
+      )) {
+        await app.workspace.respondProposal(p.id, true, p.version, newId());
+      }
+    }
+
+    Future<void> dismiss() async {
+      await app.workspace.respondProposal(p.id, false, p.version, newId());
+    }
+
     return FigmaSurface(
+      padding: EdgeInsets.symmetric(vertical: highlighted ? 10 : 12),
       children: [
         Item(
-          '$label · ${switch (p.s('status')) {
-            'pending' => '상대 확인 대기',
-            'approved' => '확정',
-            'withdrawn' => '철회',
-            _ => '거절',
-          }}',
+          highlighted
+              ? '변경 대기중'
+              : '$label · ${switch (p.s('status')) {
+                  'pending' => '상대 확인 대기',
+                  'approved' => '확정',
+                  'withdrawn' => '철회',
+                  _ => '거절',
+                }}',
           subtitle:
               [
-                    wholesalerSummary,
-                    textOf(v, 'reason'),
+                    if (!highlighted) wholesalerSummary,
+                    if (highlighted && textOf(v, 'reason').trim().isNotEmpty)
+                      '사유 · ${textOf(v, 'reason')}'
+                    else
+                      textOf(v, 'reason'),
                     displayTime(p.s('createdAt')),
                   ]
                   .whereType<String>()
@@ -2724,33 +2846,43 @@ class ProposalCard extends StatelessWidget {
             ),
           ),
         ),
-        if (p.s('status') == 'pending') ...[
-          if (!own)
-            ActionButton(
-              '$label 내용 확인·확정',
-              onPressed: () async {
-                if (await confirm(
+        if (highlighted)
+          Inset(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final reject = ActionButton(
+                  '제안 거절',
+                  weak: true,
+                  compact: true,
+                  onPressed: dismiss,
+                );
+                final accept = ActionButton(
+                  '변경 내용 확정',
+                  compact: true,
+                  onPressed: approve,
+                );
+                final labelSize = TdsTheme.of(
                   context,
-                  '협의한 내용을 확정할까요?',
-                  p.s('kind') == 'correction'
-                      ? '정정 전후 수량과 전달 기록을 확인해 주세요. 확정 후 최신 기록에 반영돼요.'
-                      : '선택한 도매처와 처리 내용을 확인해 주세요. 확정 후 최신 기록에 반영돼요.',
-                )) {
-                  await app.workspace.respondProposal(
-                    p.id,
-                    true,
-                    p.version,
-                    newId(),
+                ).platform.size(TdsTypography.t6);
+                if (constraints.maxWidth < labelSize * 15 + 40) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [reject, const TdsSpacing(8), accept],
                   );
                 }
+                return Row(
+                  children: [
+                    Expanded(child: reject),
+                    const SizedBox(width: 12),
+                    Expanded(child: accept),
+                  ],
+                );
               },
             ),
-          ActionButton(
-            own ? '제안 철회' : '제안 거절',
-            weak: true,
-            onPressed: () =>
-                app.workspace.respondProposal(p.id, false, p.version, newId()),
-          ),
+          )
+        else if (p.s('status') == 'pending') ...[
+          if (!own) ActionButton('$label 내용 확인·확정', onPressed: approve),
+          ActionButton(own ? '제안 철회' : '제안 거절', weak: true, onPressed: dismiss),
         ],
       ],
     );

@@ -350,13 +350,14 @@ class ActionButton extends StatefulWidget {
     this.onError,
     this.bottom = false,
     this.hasPaddingBottom = true,
+    this.compact = false,
     this.icon,
     super.key,
   });
   final String label;
   final String? icon;
   final FutureOr<void> Function() onPressed;
-  final bool weak, danger, enabled, bottom, hasPaddingBottom;
+  final bool weak, danger, enabled, bottom, hasPaddingBottom, compact;
   final ValueChanged<Object>? onError;
   @override
   State<ActionButton> createState() => _ActionButtonState();
@@ -419,12 +420,16 @@ class _ActionButtonState extends State<ActionButton> {
       );
     }
     return Inset(
+      padding: widget.compact
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           if (error != null) Info(error!, error: true),
           TdsButton(
             display: TdsButtonDisplay.block,
+            size: widget.compact ? TdsButtonSize.medium : TdsButtonSize.xlarge,
             variant: variant,
             color: color,
             loading: busy,
@@ -705,8 +710,11 @@ class Toggle extends StatelessWidget {
 Future<bool> confirm(
   BuildContext context,
   String title,
-  String description,
-) async {
+  String description, {
+  String confirmButton = '확인',
+  TextStyle? titleStyle,
+  Widget? summary,
+}) async {
   // Each route owns its provider; the dialog is always inside its Navigator.
   final controller = TdsDialogController();
   final overlay = Overlay.of(context);
@@ -723,10 +731,17 @@ Future<bool> confirm(
     title: Builder(
       builder: (context) {
         dialogRoute = ModalRoute.of<void>(context);
-        return Text(title);
+        return Text(title, style: titleStyle);
       },
     ),
-    description: Text(description),
+    confirmButton: confirmButton,
+    description: summary == null
+        ? Text(description)
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [Text(description), const TdsSpacing(16), summary],
+          ),
   );
   // 다음 화면이 닫히는 중인 확인창을 교체하지 않도록 퇴장까지 기다린다.
   await dialogRoute?.completed;

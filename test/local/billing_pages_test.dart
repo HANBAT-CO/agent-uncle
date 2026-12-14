@@ -226,12 +226,14 @@ void main() {
     expect(find.text('총 청구 103,000원'), findsOneWidget);
 
     await tapButton(tester, '청구서 발행');
-    expect(find.text('이대로 소매 매장님에게 청구서를 보낼까요?'), findsOneWidget);
+    expect(find.text('청구서를 발송하시겠어요?'), findsOneWidget);
+    expect(find.text('받는 사람: 소매 매장'), findsOneWidget);
+    expect(find.text('총 청구 금액: 103,000원'), findsOneWidget);
     await tester.tap(find.text('취소').last);
     await settle(tester);
     expect(fixture.workspace.invoices.single.status, 'draft');
     await tapButton(tester, '청구서 발행');
-    await tester.tap(find.text('확인').last);
+    await tester.tap(find.text('발송').last);
     await settle(tester);
     await settle(tester);
     invoice = fixture.workspace.invoices.single;

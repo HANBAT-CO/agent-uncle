@@ -401,8 +401,15 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
   List<Widget> _invitationContent(Account me) => [
     const Section('내 초대 코드'),
     FigmaSurface(
+      radius: 20,
       children: [
-        Item('초대 코드 ${me.s('code')}'),
+        Inset(
+          child: TdsText(
+            '초대 코드 ${me.s('code')}',
+            typography: TdsTypography.t6,
+            fontWeight: TdsFontWeight.semibold,
+          ),
+        ),
         Inset(child: QuantityRow('유효기간', displayTime(me.s('codeExpires')))),
         ActionButton(
           '초대 코드 복사',
@@ -423,6 +430,7 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     ),
     const Section('상대방 초대 코드'),
     FigmaSurface(
+      radius: 20,
       children: [
         TdsTextField(
           key: const ValueKey('partner-invite-code'),
@@ -453,31 +461,46 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
     return PageFrame(
       title: '상대방 연결',
       children: [
-        if (me.s('publicCode').isNotEmpty)
-          FigmaSurface(
-            children: [
-              TdsListRow(
-                contents: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const TdsText('내 검색 코드', typography: TdsTypography.t7),
-                    TdsText(
-                      me.s('publicCode'),
-                      typography: TdsTypography.t3,
-                      fontWeight: TdsFontWeight.bold,
-                    ),
-                  ],
-                ),
-                right: TdsButton(
-                  size: TdsButtonSize.small,
-                  variant: TdsButtonVariant.fill,
-                  disabled: me.s('publicCode').trim().isEmpty,
+        if (me.s('publicCode').trim().isNotEmpty)
+          if (_mode == 1)
+            FigmaSurface(
+              radius: 20,
+              children: [
+                Item('내 검색 코드 ${me.s('publicCode')}'),
+                ActionButton(
+                  '검색 코드 복사',
+                  icon: 'copy',
+                  weak: true,
                   onPressed: () => _copy(me.s('publicCode'), '내 검색 코드를 복사했어요.'),
-                  child: const Text('검색 코드 복사'),
                 ),
-              ),
-            ],
-          ),
+              ],
+            )
+          else
+            FigmaSurface(
+              children: [
+                TdsListRow(
+                  contents: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const TdsText('내 검색 코드', typography: TdsTypography.t7),
+                      TdsText(
+                        me.s('publicCode'),
+                        typography: TdsTypography.t3,
+                        fontWeight: TdsFontWeight.bold,
+                      ),
+                    ],
+                  ),
+                  right: TdsButton(
+                    size: TdsButtonSize.small,
+                    variant: TdsButtonVariant.fill,
+                    disabled: me.s('publicCode').trim().isEmpty,
+                    onPressed: () =>
+                        _copy(me.s('publicCode'), '내 검색 코드를 복사했어요.'),
+                    child: const Text('검색 코드 복사'),
+                  ),
+                ),
+              ],
+            ),
         if (_clipboardMessage != null)
           Semantics(liveRegion: true, child: Info(_clipboardMessage!)),
         TdsTab(

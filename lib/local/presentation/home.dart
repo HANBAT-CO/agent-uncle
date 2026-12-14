@@ -580,9 +580,6 @@ class HomeTabPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context), a = app.session.current!;
     final isHome = index == AppTab.home.index;
-    final homeName = a.role == AppRole.uncle && !a.name.trim().endsWith('삼촌')
-        ? '${a.name.trim()} 삼촌'
-        : a.name;
     final notices = app.workspace
         .records('notices')
         .where(
@@ -607,12 +604,14 @@ class HomeTabPage extends StatelessWidget {
       _ => const MyPage(),
     };
     return PageFrame(
-      title: isHome ? homeName : a.role!.tabLabel(AppTab.values[index]),
+      title: isHome ? '' : a.role!.tabLabel(AppTab.values[index]),
       back: false,
-      showHeaderDivider: false,
+      showHeaderDivider: isHome,
       compactHeader: index == AppTab.business.index,
-      navigationLeading: isHome ? const AppLogo(width: 40) : null,
-      navigationSubtitle: isHome ? a.role!.label : null,
+      navigationLeading: isHome
+          ? const AppLogo(width: 62, compact: true)
+          : null,
+
       trailing: isHome
           ? Row(
               mainAxisSize: MainAxisSize.min,
@@ -636,7 +635,65 @@ class HomeTabPage extends StatelessWidget {
             )
           : null,
       scrollKey: '${a.id}-tab-$index',
-      children: [if (isHome) const TdsSpacing(8), page, const TdsSpacing(88)],
+      children: [if (isHome) _AccountHeader(a), page, const TdsSpacing(88)],
+    );
+  }
+}
+
+class _AccountHeader extends StatelessWidget {
+  const _AccountHeader(this.account);
+  final Account account;
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final weekday = '월화수목금토일'[now.weekday - 1];
+    final name =
+        account.role == AppRole.uncle && !account.name.trim().endsWith('삼촌')
+        ? '${account.name.trim()} 삼촌'
+        : account.name;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  account.role!.label,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: 'Paperlogy',
+                    color: AppColors.primary,
+                  ),
+                ),
+              ),
+              Text(
+                '${now.month}월 ${now.day}일 ($weekday)',
+                style: const TextStyle(
+                  fontFamily: 'Paperlogy',
+                  fontSize: 16,
+                  color: Color(0xff575757),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            name,
+            style: const TextStyle(
+              fontFamily: 'Paperlogy',
+              fontSize: 32,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              color: AppColors.charcoal,
+            ),
+          ),
+          const SizedBox(height: 22),
+          const TdsBorder(),
+        ],
+      ),
     );
   }
 }

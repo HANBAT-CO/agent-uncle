@@ -121,17 +121,26 @@ class SocialLoginPage extends StatelessWidget {
       ),
       children: [
         const Padding(
-          padding: EdgeInsets.fromLTRB(24, 24, 24, 8),
-          child: Align(alignment: Alignment.centerLeft, child: AppLogo()),
+          padding: EdgeInsets.fromLTRB(20, 20, 20, 8),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: AppLogo(width: 100, compact: true),
+          ),
         ),
         const PageHeading(
           '사입의 시작부터 수령까지',
           description: '도매처 위치를 보내고,\n사입·수령·청구 흐름을 함께 확인해요.',
         ),
-        const TdsSpacing(32),
+        const TdsSpacing(8),
         const FigmaSurface(
+          radius: 20,
+          padding: EdgeInsets.symmetric(vertical: 8),
           children: [
-            Section('로그인 후 바로'),
+            Section(
+              '로그인 후 바로',
+              padding: EdgeInsets.fromLTRB(20, 10, 20, 8),
+              fontWeight: TdsFontWeight.regular,
+            ),
             Item(
               '도매처 위치 전달',
               subtitle: '받을 곳까지 한 번에 남겨요',
@@ -236,6 +245,46 @@ class _LocalLoginPageState extends State<LocalLoginPage> {
       ],
     );
   }
+}
+
+class SignupProgress extends StatelessWidget {
+  const SignupProgress({super.key, required this.current, required this.total});
+  final int current, total;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+    child: Row(
+      children: [
+        Text(
+          '가입 · $current / $total',
+          semanticsLabel: '가입 · $current / $total',
+          style: const TextStyle(
+            fontFamily: 'Paperlogy',
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
+            color: AppColors.primary,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: SizedBox(
+              height: 8,
+              child: ColoredBox(
+                color: const Color(0xffffffff),
+                child: FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: current / total,
+                  child: const ColoredBox(color: AppColors.primary),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class ProfileForm extends StatefulWidget {
@@ -1317,20 +1366,49 @@ class _ProfileFormState extends State<ProfileForm> {
             ],
           ),
           children: [
-            if (widget.signup)
+            if (widget.signup) ...[
+              SignupProgress(
+                current: steps.indexOf(step) + 1,
+                total: steps.length,
+              ),
               PageHeading(
                 headings[step],
-                eyebrow: '가입 · ${steps.indexOf(step) + 1} / ${steps.length}',
+                description: switch (step) {
+                  0 => '사입 요청과 물건 전달을 위해서만 안전하게 사용해요',
+                  1 => '제출해주신 서류는 사업자 확인을 위해 사용해요',
+                  2 =>
+                    retailer
+                        ? '사입삼촌이 사입을 마친 후 물건을 전달할 곳이에요'
+                        : '주로 사입하고 배송하는 지역을 알려주세요',
+                  3 =>
+                    retailer ? '사장님의 주 거래 시장을 알려주세요' : '주로 활동하시는 시장과 시간을 알려주세요',
+                  4 => '작성하신 정보가 맞는지 확인해 주세요',
+                  _ => '안전한 서비스 이용을 위해 동의가 필요해요',
+                },
               ),
+            ],
             if (editingUncle) FigmaSurface(children: [profilePhoto(a)]),
             if (show(0))
               FigmaSurface(
+                radius: 20,
                 children: [
                   if (!widget.signup) const Section('담당자 정보'),
                   if (retailer) field('name', '매장명'),
                   field('contact', retailer ? '담당자명' : '이름(실명)'),
                   field('phone', '연락처', placeholder: '010-1234-5678'),
                   const Section('정산 계좌'),
+                  if (widget.signup)
+                    const Inset(
+                      child: Text(
+                        '정산받을 계좌를 알려주세요',
+                        style: TextStyle(
+                          fontFamily: 'Paperlogy',
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.charcoal,
+                        ),
+                      ),
+                    ),
                   if (!editingUncle)
                     const Inset(
                       child: Info('정산·환불에 사용할 본인 계좌를 입력해 주세요. 거래처에는 공개되지 않아요.'),
@@ -1393,6 +1471,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ),
             if (retailer && show(1))
               FigmaSurface(
+                radius: 20,
                 children: [
                   if (!widget.signup) const Section('사업자 정보'),
                   field('businessName', '사업자명'),
@@ -1418,6 +1497,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ),
             if (show(2))
               FigmaSurface(
+                radius: 20,
                 children: [
                   if (retailer) ...[
                     if (!widget.signup) const Section('기본 배송지'),
@@ -1610,31 +1690,6 @@ class NotificationSettingsPage extends StatelessWidget {
     return PageFrame(
       title: '알림 설정',
       children: [
-        const Info('받고 싶은 알림을 선택해요. 설정과 관계없이 알림함에서 전체 이력을 확인할 수 있어요.'),
-        if (app.push case final push?)
-          FigmaSurface(
-            children: [
-              Info(
-                push.enabled
-                    ? '이 기기의 알림이 켜져 있어요.'
-                    : '새 소식을 바로 받으려면 기기 알림을 허용해 주세요.',
-              ),
-              if (!push.configured) const Info('알림 서비스 설정이 아직 준비되지 않았어요.'),
-              if (push.error case final error?) Info(error),
-              ActionButton('알림 허용', onPressed: push.requestPermission),
-              ActionButton('기기 알림 설정', onPressed: push.openSettings),
-              if (push.liveSupported) ...[
-                Toggle(
-                  '잠금화면에서 사입 진행 보기',
-                  value: push.liveEnabled,
-                  onChanged: push.setLiveEnabled,
-                ),
-                const Info(
-                  '주문 상세에서 진행 알림을 시작할 수 있어요. 지원하는 iPhone에서는 Dynamic Island에도 표시돼요.',
-                ),
-              ],
-            ],
-          ),
         FigmaSurface(
           children: [
             for (final e in {
@@ -1660,6 +1715,31 @@ class NotificationSettingsPage extends StatelessWidget {
               ),
           ],
         ),
+        const Info('받고 싶은 알림을 선택해요. 설정과 관계없이 알림함에서 전체 이력을 확인할 수 있어요.'),
+        if (app.push case final push?)
+          FigmaSurface(
+            children: [
+              Info(
+                push.enabled
+                    ? '이 기기의 알림이 켜져 있어요.'
+                    : '새 소식을 바로 받으려면 기기 알림을 허용해 주세요.',
+              ),
+              if (!push.configured) const Info('알림 서비스 설정이 아직 준비되지 않았어요.'),
+              if (push.error case final error?) Info(error),
+              ActionButton('알림 허용', onPressed: push.requestPermission),
+              ActionButton('기기 알림 설정', onPressed: push.openSettings),
+              if (push.liveSupported) ...[
+                Toggle(
+                  '잠금화면에서 사입 진행 보기',
+                  value: push.liveEnabled,
+                  onChanged: push.setLiveEnabled,
+                ),
+                const Info(
+                  '주문 상세에서 진행 알림을 시작할 수 있어요. 지원하는 iPhone에서는 Dynamic Island에도 표시돼요.',
+                ),
+              ],
+            ],
+          ),
       ],
     );
   }
@@ -1712,7 +1792,8 @@ class MyPage extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const TdsSpacing(16),
+        const TdsBorder(),
+        const TdsSpacing(12),
         FigmaSurface(
           children: [
             Padding(
@@ -1808,15 +1889,6 @@ class MyPage extends StatelessWidget {
         const Section('설정'),
         FigmaSurface(
           children: [
-            for (final document in LegalDocument.values)
-              Item(
-                document.title,
-                onTap: () => openLegalDocument(context, document),
-              ),
-          ],
-        ),
-        FigmaSurface(
-          children: [
             Item(
               '사업자 서류',
               leading: const FigmaIcon('document'),
@@ -1859,6 +1931,15 @@ class MyPage extends StatelessWidget {
                 ),
               ),
             ),
+          ],
+        ),
+        FigmaSurface(
+          children: [
+            for (final document in LegalDocument.values)
+              Item(
+                document.title,
+                onTap: () => openLegalDocument(context, document),
+              ),
           ],
         ),
         const TdsSpacing(24),

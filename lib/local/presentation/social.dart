@@ -1367,7 +1367,13 @@ class _NoticesPageState extends State<NoticesPage> {
         onChanged: (index) => setState(() => unreadOnly = index == 1),
       ),
       children: [
-        if (groups.isEmpty)
+        if (groups.isEmpty) ...[
+          SizedBox(
+            height: (MediaQuery.sizeOf(context).height * .14).clamp(
+              24.0,
+              128.0,
+            ),
+          ),
           EmptyState(
             unreadOnly && notices.isNotEmpty
                 ? '모든 알림을 확인했어요'
@@ -1379,6 +1385,7 @@ class _NoticesPageState extends State<NoticesPage> {
             action: unreadOnly && notices.isNotEmpty ? '전체 알림 보기' : null,
             onAction: () => setState(() => unreadOnly = false),
           ),
+        ],
         for (final group in groups.entries) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 20, 24, 8),

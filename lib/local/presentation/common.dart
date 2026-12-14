@@ -93,7 +93,7 @@ class PageFrame extends StatelessWidget {
                   children: [
                     Padding(
                       padding: EdgeInsets.fromLTRB(
-                        back ? 12 : 24,
+                        back ? 12 : 20,
                         12,
                         16,
                         compactHeader ? 4 : 12,
@@ -121,9 +121,7 @@ class PageFrame extends StatelessWidget {
                                       header: true,
                                       child: TdsText(
                                         title,
-                                        typography: back
-                                            ? TdsTypography.t4
-                                            : TdsTypography.t3,
+                                        typography: TdsTypography.t4,
                                         fontWeight: TdsFontWeight.bold,
                                         ellipsisAfterLines: 1,
                                       ),
@@ -199,7 +197,7 @@ class PageFrame extends StatelessWidget {
 class Section extends StatelessWidget {
   const Section(
     this.title, {
-    this.padding = const EdgeInsets.fromLTRB(24, 24, 24, 8),
+    this.padding = const EdgeInsets.fromLTRB(20, 20, 20, 8),
     this.typography = TdsTypography.t5,
     this.fontWeight = TdsFontWeight.semibold,
     this.count,
@@ -241,7 +239,7 @@ class Section extends StatelessWidget {
 class Inset extends StatelessWidget {
   const Inset({
     required this.child,
-    this.padding = const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+    this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
     super.key,
   });
   final Widget child;
@@ -528,7 +526,7 @@ class Choices extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.stacked = false,
-    this.padding = const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+    this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
     super.key,
   });
   final List<String> options;
@@ -745,7 +743,7 @@ class AttachmentField extends StatelessWidget {
             ? '사진 추가'
             : '$label 교체',
         weak: true,
-        icon: document ? 'document' : 'camera',
+        icon: document ? 'upload' : 'camera',
         onPressed: () async {
           final id = await AppScope.read(
             context,

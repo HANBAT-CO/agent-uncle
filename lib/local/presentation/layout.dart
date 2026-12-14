@@ -1,3 +1,4 @@
+import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
@@ -16,12 +17,12 @@ class HomeBackdrop extends StatelessWidget {
       ColoredBox(color: TdsTheme.of(context).color('background'), child: child);
 }
 
-/// Layout-only surface from Figma 03 / 04 (radius 24). TDS has no card
-/// container; its rows, fields, buttons and typography provide the contents.
+/// 목록 카드와 입력·가입 카드가 너비와 내부 위젯을 공유한다.
 class FigmaSurface extends StatelessWidget {
   const FigmaSurface({
     required this.children,
-    this.margin = 16,
+    this.margin = 20,
+    this.radius = 12,
     this.tinted = false,
     this.style = FigmaSurfaceStyle.solid,
     this.grouped = false,
@@ -29,7 +30,7 @@ class FigmaSurface extends StatelessWidget {
     super.key,
   });
   final List<Widget> children;
-  final double margin;
+  final double margin, radius;
   final bool tinted;
   final FigmaSurfaceStyle style;
   final EdgeInsetsGeometry padding;
@@ -39,7 +40,7 @@ class FigmaSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const radius = BorderRadius.all(Radius.circular(24));
+    final radius = BorderRadius.circular(this.radius);
     final highContrast = MediaQuery.highContrastOf(context);
     final glass = style == FigmaSurfaceStyle.glass && !highContrast;
     final theme = TdsTheme.of(context);
@@ -102,9 +103,13 @@ class FigmaSurface extends StatelessWidget {
     } else {
       surface = DecoratedBox(
         decoration: BoxDecoration(
-          color: theme.color(tinted ? 'blue50' : 'cardBgWhite'),
+          color: theme.color(tinted ? 'white' : 'cardBgWhite'),
           borderRadius: radius,
-          border: highContrast ? Border.all(color: AppColors.charcoal) : null,
+          border: tinted
+              ? Border.all(color: AppColors.primary, width: 2)
+              : highContrast
+              ? Border.all(color: AppColors.charcoal)
+              : null,
         ),
         child: surface,
       );
@@ -145,7 +150,6 @@ class FigmaIcon extends StatelessWidget {
   final double size;
   final Color? color;
   static const _tdsIcons = {
-    'camera',
     'link',
     'pencil',
     'pin',
@@ -154,8 +158,6 @@ class FigmaIcon extends StatelessWidget {
     'plus',
     'truck',
     'phone',
-    'copy',
-    'send',
     'x_circle',
   };
   @override
@@ -163,13 +165,36 @@ class FigmaIcon extends StatelessWidget {
     final color =
         this.color ??
         TdsTheme.of(context).color(selected ? 'blue600' : 'grey600');
-    if (name == 'chat' || name == 'person' || name == 'bell') {
+    if (const {
+      'bell',
+      'alert',
+      'arrow',
+      'send',
+      'camera',
+      'search',
+      'close',
+      'favorite',
+      'unfavorite',
+      'copy',
+      'upload',
+    }.contains(name)) {
+      return SvgPicture.asset(
+        'assets/icons/review_$name.svg',
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        colorFilter: this.color == null
+            ? null
+            : ColorFilter.mode(color, BlendMode.srcIn),
+        excludeFromSemantics: true,
+      );
+    }
+    if (name == 'chat' || name == 'person') {
       return TdsAssetFrame(
         shape: TdsAssetFrameShape(width: size, height: size, transparent: true),
         content: Icon(
           switch (name) {
             'chat' => Icons.chat_bubble_outline,
-            'bell' => Icons.notifications_none_rounded,
             _ => Icons.person_outline,
           },
           size: size,
@@ -196,7 +221,7 @@ class PageHeading extends StatelessWidget {
     children: [
       if (eyebrow != null)
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
           child: TdsText(
             eyebrow!,
             typography: TdsTypography.t7,
@@ -204,13 +229,35 @@ class PageHeading extends StatelessWidget {
             fontWeight: TdsFontWeight.semibold,
           ),
         ),
-      TdsTop(
-        upperGap: eyebrow == null ? 16 : 8,
-        lowerGap: 20,
-        title: TdsTopTitleParagraph(title, size: 22),
-        subtitleBottom: description == null
-            ? null
-            : TdsTopSubtitleParagraph(description!),
+      Padding(
+        padding: EdgeInsets.fromLTRB(20, eyebrow == null ? 14 : 10, 20, 18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontFamily: 'Paperlogy',
+                fontSize: 24,
+                height: 1.24,
+                fontWeight: FontWeight.w700,
+                color: Color(0xff101010),
+              ),
+            ),
+            if (description != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                description!,
+                style: const TextStyle(
+                  fontFamily: 'Paperlogy',
+                  fontSize: 16,
+                  height: 1.36,
+                  color: Color(0xff575757),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     ],
   );

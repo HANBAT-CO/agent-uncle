@@ -175,22 +175,19 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
           onPressed: finish,
           child: const Text('건너뛰기'),
         ),
-        header: Semantics(
-          label: '시작 안내 ${pages.length}단계 중 ${index + 1}단계',
-          child: ExcludeSemantics(
-            child: TdsProgressStepper(
-              activeStepIndex: index,
-              children: const [
-                TdsProgressStep(),
-                TdsProgressStep(),
-                TdsProgressStep(),
-              ],
-            ),
-          ),
-        ),
         bottom: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Semantics(
+              label: '시작 안내 ${pages.length}단계 중 ${index + 1}단계',
+              child: Text(
+                '${index + 1} / ${pages.length}',
+                style: const TextStyle(
+                  fontFamily: 'Paperlogy',
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
             if (error != null) Info(error!, error: true),
             ActionButton(
               index == pages.length - 1 ? '사입삼춘 시작하기' : '다음',
@@ -226,27 +223,19 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
                   liveRegion: true,
                   child: PageHeading(
                     page.title,
-                    eyebrow:
-                        '${widget.role.label}를 위한 사입삼춘 · ${index + 1} / ${pages.length}',
+                    eyebrow: '${widget.role.label}를 위한 사입삼춘',
                     description: page.description,
                   ),
                 ),
+                const SizedBox(height: 24),
                 FigmaSurface(
-                  tinted: true,
+                  radius: 20,
                   children: [
-                    Inset(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: ExcludeSemantics(
-                          child: FigmaIcon(page.icon, selected: true, size: 40),
-                        ),
-                      ),
-                    ),
                     for (final row in page.rows)
                       Item(
                         row.title,
                         subtitle: row.subtitle,
-                        leading: ExcludeSemantics(
+                        trailing: ExcludeSemantics(
                           child: FigmaIcon(row.icon, selected: true),
                         ),
                       ),

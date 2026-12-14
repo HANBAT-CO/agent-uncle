@@ -1,10 +1,9 @@
 import 'package:flutter/widgets.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
-import '../../core/theme/app_theme.dart';
+import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'dashboard_counts.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
-import 'common.dart';
 import 'billing_summary.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
@@ -20,64 +19,25 @@ class UncleDashboard extends StatelessWidget {
         .records('requests')
         .map((record) => RequestRecord(record.id, record.data))
         .toList();
-    Widget statusRow(UncleOrderFilter filter, {TdsBadgeColor? badgeColor}) {
-      final rows = filterUncleOrders(requests, filter);
-      return TdsListRow(
-        key: ValueKey('uncle-status-${filter.name}'),
-        semanticLabel: filter.label,
-        verticalPadding: TdsListRowVerticalPadding.small,
-        a11yLeftAlignment: TdsListRowAlignment.center,
-        left: OrderStatusChipTheme(
-          badgeColor: badgeColor ?? filter.color,
-          child: TdsChip(
-            kind: TdsChipKind.action,
-            margin: TdsChipMargin.none,
-            children: [TdsChipItem(text: filter.label, inert: true)],
-          ),
-        ),
-        contents: TdsText(
-          '${rows.length}',
-          textAlign: TextAlign.right,
-          typography: TdsTypography.t3,
-          fontWeight: TdsFontWeight.bold,
-        ),
-        onPressed: () => onOpenOrders(filter),
-      );
-    }
-
+    CountEntry entry(UncleOrderFilter status) => (
+      label: status.label,
+      count: filterUncleOrders(requests, status).length,
+      key: ValueKey('uncle-status-${status.name}'),
+      open: () => onOpenOrders(status),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        FigmaSurface(
-          margin: 16,
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          style: FigmaSurfaceStyle.glass,
-          grouped: true,
-          children: [
-            TdsListRow(
-              verticalPadding: TdsListRowVerticalPadding.small,
-              contents: Semantics(
-                header: true,
-                child: const TdsText(
-                  '내 업무 현황',
-                  typography: TdsTypography.t4,
-                  fontWeight: TdsFontWeight.bold,
-                ),
-              ),
-            ),
-            statusRow(UncleOrderFilter.incoming),
-            statusRow(UncleOrderFilter.inProgress),
-            statusRow(
-              UncleOrderFilter.delivered,
-              badgeColor: TdsBadgeColor.elephant,
-            ),
-            statusRow(
-              UncleOrderFilter.completed,
-              badgeColor: TdsBadgeColor.blue,
-            ),
-            const TdsBorder(),
-            statusRow(UncleOrderFilter.recheck),
+        DashboardCounts(
+          title: '내 업무 현황',
+          entries: [
+            entry(UncleOrderFilter.incoming),
+            entry(UncleOrderFilter.inProgress),
+            entry(UncleOrderFilter.delivered),
+            entry(UncleOrderFilter.completed),
           ],
+          recheck: entry(UncleOrderFilter.recheck),
+          openAll: () => onOpenOrders(UncleOrderFilter.all),
         ),
         const BillingHistorySection(),
         const WorkflowSyncNotice(),

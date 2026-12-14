@@ -46,11 +46,11 @@ abstract final class AppColors {
   static const primary = Color(0xFF0C483E);
   // Restore the original warm whites and charcoal; green is an accent only.
   static const background = Color(0xFFEDECE3);
-  static const surface = Color(0xFFF5F4EE);
+  static const surface = Color(0xFFF5F4EF);
   static const charcoal = Color(0xFF101010);
   static const lime = Color(0xFFC6FF3A);
   // Official social provider colors; artwork is preserved in bundled assets.
-  static const googleBorder = Color(0xFF747775);
+  static const googleBorder = Color(0xFF909090);
   static const kakaoYellow = Color(0xFFFEE500);
 }
 
@@ -109,14 +109,14 @@ class AppThemeData extends PaperlogyTheme {
       'cardBgWhite' => AppColors.surface,
       'greyBackground' ||
       'backgroundLevelB01' ||
-      'pcScreenBg' => const Color(0xFFE4E3DA),
+      'pcScreenBg' => const Color(0xFFE2E1D8),
       'grey50' => const Color(0xFFF3F2EB),
-      'grey100' => const Color(0xFFE4E3DA),
-      'grey200' || 'hairlineBorder' => const Color(0xFFD7D7D7),
+      'grey100' => const Color(0xFFE2E1D8),
+      'grey200' || 'hairlineBorder' => const Color(0xFFDCD6D6),
       'grey300' => const Color(0xFFBFBFBF),
       'grey400' => const Color(0xFFA3A3A3),
-      'grey500' => const Color(0xFF808080),
-      'grey600' => const Color(0xFF636363),
+      'grey500' => const Color(0xFF909090),
+      'grey600' => const Color(0xFF575757),
       'grey700' || 'tElephantBadgeColor' => const Color(0xFF484848),
       'grey800' => const Color(0xFF2D2D2D),
       'grey900' || 'black' => AppColors.charcoal,
@@ -324,20 +324,29 @@ class OrderStatusChipTheme extends StatelessWidget {
 
 /// The supplied symbol is kept in its original black and original aspect ratio.
 class AppLogo extends StatelessWidget {
-  const AppLogo({this.width = 112, super.key});
+  const AppLogo({this.width = 112, this.compact = false, super.key});
+  final bool compact;
   static const asset = 'assets/logos/saip_samchun_sc_symbol.svg';
   final double width;
 
   @override
-  Widget build(BuildContext context) => TdsAssetImage(
-    src: asset,
-    alt: '사입삼춘 로고',
-    frameShape: TdsAssetFrameShape(
-      width: width,
-      height: width * 254 / 415,
-      transparent: true,
-    ),
-  );
+  Widget build(BuildContext context) => compact
+      ? Image(
+          image: const AssetImage('assets/images/summary_brand.png'),
+          width: width,
+          height: width * .64,
+          fit: BoxFit.contain,
+          semanticLabel: '사입삼춘 로고',
+        )
+      : TdsAssetImage(
+          src: asset,
+          alt: '사입삼춘 로고',
+          frameShape: TdsAssetFrameShape(
+            width: width,
+            height: width * 254 / 415,
+            transparent: true,
+          ),
+        );
 }
 
 class AppTheme extends StatelessWidget {

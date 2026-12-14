@@ -37,7 +37,7 @@ class _BillingHistorySectionState extends State<BillingHistorySection> {
       children: [
         Section(
           role == AppRole.retailer ? '청구, 입금 현황' : '청구, 회수 현황',
-          padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
           typography: TdsTypography.t4,
           fontWeight: TdsFontWeight.bold,
         ),
@@ -92,7 +92,6 @@ class _BillingHistorySectionState extends State<BillingHistorySection> {
           ],
         ActionButton(
           '청구 내역 모두 보기',
-          weak: true,
           onPressed: () =>
               openPage(context, InvoiceListPage(initialTab: selectedTab)),
         ),

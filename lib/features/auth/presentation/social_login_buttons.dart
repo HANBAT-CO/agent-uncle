@@ -139,21 +139,21 @@ class _SocialLoginButtonsState extends State<SocialLoginButtons> {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
     child: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SocialLoginButton(
-          provider: SocialLoginProvider.google,
-          disabled: _pending != null,
-          onPressed: () => _signIn(SocialLoginProvider.google),
-        ),
-        const TdsSpacing(12),
-        SocialLoginButton(
           provider: SocialLoginProvider.kakao,
           disabled: _pending != null,
           onPressed: () => _signIn(SocialLoginProvider.kakao),
+        ),
+        const TdsSpacing(12),
+        SocialLoginButton(
+          provider: SocialLoginProvider.google,
+          disabled: _pending != null,
+          onPressed: () => _signIn(SocialLoginProvider.google),
         ),
         if (_pending != null || _error != null) ...[
           const TdsSpacing(12),

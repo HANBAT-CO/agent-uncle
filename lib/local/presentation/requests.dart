@@ -874,7 +874,7 @@ class _RequestEditorState extends State<RequestEditor> {
                 children: [
                   Item(
                     '즐겨찾기 도매처 불러오기',
-                    leading: const FigmaIcon('store'),
+                    leading: const FigmaIcon('favorite'),
                     subtitle: '입력한 내용은 유지하고, 빈 칸만 채워요.',
                     onTap: chooseFavoriteWholesalers,
                   ),
@@ -953,6 +953,9 @@ class _RequestEditorState extends State<RequestEditor> {
                             ActionButton(
                               favorite == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
                               key: ValueKey(wholesalerFields[i]),
+                              icon: favorite == null
+                                  ? 'unfavorite'
+                                  : 'favorite',
                               weak: true,
                               onPressed: () => toggleFavorite(app, i),
                             ),

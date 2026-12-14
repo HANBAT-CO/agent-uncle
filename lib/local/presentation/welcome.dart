@@ -114,8 +114,8 @@ class _RolePageState extends State<RolePage> {
         const TdsSpacing(12),
         TdsText(
           role.label,
-          typography: TdsTypography.t5,
-          fontWeight: TdsFontWeight.semibold,
+          typography: TdsTypography.t4,
+          fontWeight: TdsFontWeight.bold,
           color: active ? theme.color('blue600') : null,
         ),
         TdsText(
@@ -128,6 +128,8 @@ class _RolePageState extends State<RolePage> {
       ],
     );
     return FigmaSurface(
+      radius: 20,
+      padding: const EdgeInsets.symmetric(vertical: 6),
       tinted: active,
       children: [
         Semantics(

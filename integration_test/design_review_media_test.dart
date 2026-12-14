@@ -106,7 +106,14 @@ void main() {
   }
 
   Future<void> tapButton(WidgetTester tester, String label) async {
-    final button = find.widgetWithText(TdsButton, label).last;
+    final button = find
+        .ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (w) => w is TdsButton || w is TdsTextButton,
+          ),
+        )
+        .last;
     await tester.ensureVisible(button);
     await tester.tap(button);
     await settle(tester);

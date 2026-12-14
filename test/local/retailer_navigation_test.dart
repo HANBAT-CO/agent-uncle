@@ -82,6 +82,14 @@ void main() {
           await tester.tap(find.widgetWithText(TdsTextButton, label));
           await settle(tester);
           expect(find.byType(destination), findsOneWidget);
+          if (destination == ChatList) {
+            await tester.tap(find.text('+ 추가'));
+            await settle(tester);
+            expect(find.byType(AddConnectionPage), findsOneWidget);
+            await tester.binding.handlePopRoute();
+            await settle(tester);
+            expect(find.byType(ChatList), findsOneWidget);
+          }
           expect(
             tester.widget<TdsLiquidTabBar>(barFinder).selectedIndex,
             AppRole.retailer.tabs.indexOf(label),

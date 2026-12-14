@@ -17,6 +17,7 @@ import 'retailer_orders.dart';
 import 'retailer_purchase.dart';
 import 'requests.dart';
 import 'social.dart';
+import 'team_work.dart';
 import 'uncle_home.dart';
 import 'uncle_orders.dart';
 
@@ -626,6 +627,19 @@ class HomeTabPage extends StatelessWidget {
                   onPressed: () => openPage(context, const NoticesPage()),
                 ),
               ],
+            )
+          : index == AppTab.chat.index
+          ? TdsTextButton(
+              size: TdsTextButtonSize.small,
+              semanticLabel: a.role == AppRole.uncle ? '사입 동료 추가' : '사입삼촌 추가',
+              onPressed: () {
+                if (a.role == AppRole.uncle) {
+                  UncleTeamChats.addColleague(context);
+                } else {
+                  openPage(context, const AddConnectionPage());
+                }
+              },
+              child: const Text('+ 추가'),
             )
           : a.role == AppRole.retailer && index == AppTab.business.index
           ? TdsButton(

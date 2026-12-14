@@ -61,8 +61,9 @@ class _DeliveryListState extends State<DeliveryList> {
         ),
         if (filter == '전달할 물품') ...[
           if (groups.isEmpty)
-            EmptyState.titleOnly(
-              '지금 전달할 물품이 없어요',
+            ListPlaceholder(
+              '지금 전달할 물건이 없어요',
+              icon: 'truck',
               action: widget.onWork == null ? null : '오늘 업무로',
               onAction: widget.onWork,
             ),
@@ -105,7 +106,7 @@ class _DeliveryListState extends State<DeliveryList> {
               ],
             ),
         ] else ...[
-          if (rows.isEmpty) const EmptyState.titleOnly('전달 내역이 없어요'),
+          if (rows.isEmpty) const ListPlaceholder('전달 내역이 없어요', icon: 'truck'),
           for (final d in rows) DeliveryCard(d),
         ],
       ],

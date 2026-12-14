@@ -147,9 +147,6 @@ void main() {
       '매장명': '첫 매장',
       '담당자명': '담당자',
       '연락처': '01012345678',
-      '은행명': '우리은행',
-      '계좌번호': '123-456-789012',
-      '예금주명': '테스트 담당자',
     }.entries) {
       await enter(tester, e.key, e.value);
     }
@@ -169,6 +166,10 @@ void main() {
     await selectAddress(tester);
     await enter(tester, '상세주소', '101호');
     await tapButton(tester, '다음');
+    await enter(tester, '은행명', '우리은행');
+    await enter(tester, '계좌번호', '123-456-789012');
+    await enter(tester, '예금주명', '테스트 담당자');
+    await tapButton(tester, '다음');
     await tester.tap(find.widgetWithText(TdsChipItem, '동대문'));
     await settle(tester);
     await tapButton(tester, '다음');
@@ -181,9 +182,12 @@ void main() {
       await tester.tap(checkbox);
       await settle(tester);
     }
-    await tapButton(tester, '가입 완료');
+    await tapButton(tester, '다음');
+    expect(find.text('사입삼춘에 오신 것을 환영해요!'), findsOneWidget);
+    expect(session.current!.complete, isFalse);
+    await tapButton(tester, '사입삼춘 시작하기');
     expect(session.current!.complete, true);
-    expect(find.text('도매처 위치를\n정확하게 전달해요'), findsOneWidget);
+    expect(find.text('도매처 위치를 정확하게 전달해요.'), findsOneWidget);
     await tapButton(tester, '건너뛰기');
     for (final label in AppRole.retailer.tabs) {
       expect(find.widgetWithText(TdsTextButton, label), findsOneWidget);

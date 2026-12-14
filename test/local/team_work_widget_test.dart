@@ -121,6 +121,28 @@ Future<void> _pumpTeamPage(
 }
 
 void main() {
+  testWidgets('우리 팀에서 실제 대화 수, 검색과 연결 경로를 확인한다', (tester) async {
+    final f = Fixture();
+    await tester.runAsync(() async {
+      await f.start();
+      await f.session.signIn(f.uncle);
+    });
+    await _pumpTeamPage(tester, f, _framed('대화하기', const ChatList()));
+    await tester.tap(find.text('우리 팀'));
+    await settle(tester);
+    expect(find.text('아직 팀 대화가 없어요'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TdsChipItem, '1:1 대화 0'));
+    await settle(tester);
+    expect(find.text('아직 1:1 대화를 나눈 동료가 없어요'), findsOneWidget);
+    await tapButton(tester, '연결하러 가기');
+    expect(find.text('사입 동료 추가'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    await tester.enterText(find.byType(EditableText).first, '없는팀');
+    await settle(tester);
+    expect(find.text('검색 결과가 없어요'), findsOneWidget);
+    expect(f.workspace.records('teamChats'), isEmpty);
+  });
   testWidgets('거래처와 동료 연결은 동일한 상태 탭을 쓰고 동료 검색 후 요청을 보낸다', (tester) async {
     final fixture = Fixture();
     late String incomingId, searchPeer;
@@ -280,7 +302,11 @@ void main() {
     expect(find.text('남평화 단체방 메모'), findsAtLeastNWidgets(1));
     expect(find.text('안 읽음'), findsAtLeastNWidgets(1));
 
-    await tester.tap(find.textContaining('동료 1:1').first);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is TdsChipItem && w.text.startsWith('1:1 대화 '),
+      ),
+    );
     await settle(tester);
     expect(find.text('외부 동료'), findsAtLeastNWidgets(1));
     expect(find.text('외부 동료 메모'), findsAtLeastNWidgets(1));
@@ -757,7 +783,11 @@ void main() {
       _framed('팀 대화', const UncleTeamChats()),
     );
 
-    await tester.tap(find.textContaining('동료 1:1').first);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is TdsChipItem && w.text.startsWith('1:1 대화 '),
+      ),
+    );
     await settle(tester);
     await tapButton(tester, '읽음 처리');
 
@@ -782,7 +812,11 @@ void main() {
       registerCleanup: false,
     );
 
-    await tester.tap(find.textContaining('동료 1:1').first);
+    await tester.tap(
+      find.byWidgetPredicate(
+        (w) => w is TdsChipItem && w.text.startsWith('1:1 대화 '),
+      ),
+    );
     await settle(tester);
     await tapButton(tester, '읽음 처리');
 

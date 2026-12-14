@@ -56,9 +56,11 @@ class _FavoriteWholesalerPickerState extends State<FavoriteWholesalerPicker> {
             '자주 가는 도매처를\n빠르게 불러와요',
             description: '여러 곳을 골라 한 번에 요청서에 추가할 수 있어요.',
           ),
-          FigmaSurface(
-            children: [
-              for (final favorite in favorites)
+          for (final favorite in favorites)
+            FigmaSurface(
+              tinted: selectedKeys.contains(_favoriteSelectionKey(favorite)),
+              padding: EdgeInsets.zero,
+              children: [
                 Inset(
                   padding: const EdgeInsets.fromLTRB(24, 12, 24, 12),
                   child: TdsCheckbox(
@@ -78,10 +80,17 @@ class _FavoriteWholesalerPickerState extends State<FavoriteWholesalerPicker> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        TdsText(
-                          textOf(favorite, 'wholesaler').trim(),
-                          typography: TdsTypography.t6,
-                          fontWeight: TdsFontWeight.semibold,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TdsText(
+                                textOf(favorite, 'wholesaler').trim(),
+                                typography: TdsTypography.t6,
+                                fontWeight: TdsFontWeight.semibold,
+                              ),
+                            ),
+                            const FigmaIcon('favorite', size: 20),
+                          ],
                         ),
                         const TdsSpacing(4),
                         TdsText(
@@ -104,8 +113,8 @@ class _FavoriteWholesalerPickerState extends State<FavoriteWholesalerPicker> {
                     ),
                   ),
                 ),
-            ],
-          ),
+              ],
+            ),
         ],
       ],
     );

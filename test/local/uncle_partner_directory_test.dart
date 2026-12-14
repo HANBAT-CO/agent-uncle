@@ -46,6 +46,17 @@ void main() {
     );
     await settle(tester);
     expect(find.text('거래처 검색'), findsNothing);
+    final localSearch = find.descendant(
+      of: find.byType(TdsSearchField),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(localSearch, '없는거래처');
+    await settle(tester);
+    expect(find.text('검색 결과가 없어요'), findsOneWidget);
+    await tester.enterText(localSearch, '소매 닉네임');
+    await settle(tester);
+    expect(find.text('검색 결과가 없어요'), findsNothing);
+    expect(find.text('전체 1'), findsOneWidget);
     final directory = find.widgetWithText(TdsButton, '소매 거래처 추가');
     await tester.ensureVisible(directory);
     await tester.tap(directory);

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
@@ -308,15 +309,17 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
   }
 
   List<Widget> _searchContent(bool retailer) => [
-    TdsSearchField(
-      key: const ValueKey('partner-search'),
-      controller: _query,
-      placeholder: '닉네임 또는 #0000으로 검색',
-      onChanged: _queryChanged,
-      onSubmitted: (_) {
-        FocusScope.of(context).unfocus();
-        unawaited(_search());
-      },
+    ProfileInputTheme(
+      child: TdsSearchField(
+        key: const ValueKey('partner-search'),
+        controller: _query,
+        placeholder: '닉네임 또는 #0000으로 검색',
+        onChanged: _queryChanged,
+        onSubmitted: (_) {
+          FocusScope.of(context).unfocus();
+          unawaited(_search());
+        },
+      ),
     ),
     if (retailer) ...[
       Inset(
@@ -453,12 +456,25 @@ class _AddConnectionPageState extends State<AddConnectionPage> {
         if (me.s('publicCode').isNotEmpty)
           FigmaSurface(
             children: [
-              Item('내 검색 코드 ${me.s('publicCode')}'),
-              ActionButton(
-                '검색 코드 복사',
-                weak: true,
-                icon: 'copy',
-                onPressed: () => _copy(me.s('publicCode'), '내 검색 코드를 복사했어요.'),
+              TdsListRow(
+                contents: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const TdsText('내 검색 코드', typography: TdsTypography.t7),
+                    TdsText(
+                      me.s('publicCode'),
+                      typography: TdsTypography.t3,
+                      fontWeight: TdsFontWeight.bold,
+                    ),
+                  ],
+                ),
+                right: TdsButton(
+                  size: TdsButtonSize.small,
+                  variant: TdsButtonVariant.fill,
+                  disabled: me.s('publicCode').trim().isEmpty,
+                  onPressed: () => _copy(me.s('publicCode'), '내 검색 코드를 복사했어요.'),
+                  child: const Text('검색 코드 복사'),
+                ),
               ),
             ],
           ),

@@ -202,6 +202,7 @@ void main() {
         }, complete: false);
       },
     );
+    await tap(tester, '다음');
     final bank = find.byKey(const ValueKey('bank-selector'));
     await tester.ensureVisible(bank);
     await tester.tap(bank);
@@ -210,7 +211,7 @@ void main() {
     await tester.tap(find.text('우리은행').last);
     await settle(tester);
     await tap(tester, '다음');
-    expect(find.text('가입 · 2 / 5'), findsOneWidget);
+    expect(find.text('3 / 6'), findsOneWidget);
     await capture(tester, 'uncle-signup-regions');
     await openRegionPicker(tester, 'pickupArea');
     await capture(tester, 'pickup-region-metropolitan');

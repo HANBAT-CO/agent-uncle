@@ -175,7 +175,7 @@ void main() {
     await back();
     await capture(tester, 'connection-return');
 
-    await tap(tester, '새 연결');
+    await tap(tester, '사입삼촌 추가하기');
     expect(find.byType(AddConnectionPage), findsOneWidget);
     await enter(
       tester,

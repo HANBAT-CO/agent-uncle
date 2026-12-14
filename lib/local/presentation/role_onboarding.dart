@@ -22,7 +22,7 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
 
   static const retailerPages = [
     (
-      title: '도매처 위치를\n정확하게 전달해요',
+      title: '도매처 위치를 정확하게 전달해요.',
       description: '주문한 도매처와 받을 곳을 함께 공유해\n사입 요청을 간편하게 전달해요.',
       icon: 'bag',
       rows: [
@@ -31,18 +31,18 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
           title: '도매처와 위치를 한 번에',
           subtitle: '주문한 도매처를 사입삼촌과 공유해요.',
         ),
-        (icon: 'pin', title: '받을 곳까지 정확하게', subtitle: '배송지와 상세주소를 요청에 남겨요.'),
+        (icon: 'pin', title: '받을 곳까지 정확하게', subtitle: '전달받을 매장/배송지 주소를 남겨요.'),
       ],
     ),
     (
-      title: '챙겨야 할 대금이\n한눈에 보여요',
+      title: '챙겨야 할 대금이 한눈에 보여요.',
       description: '입금 전부터 확인 완료까지,\n대금 처리 현황을 확인해요.',
       icon: 'document',
       rows: [
         (
           icon: 'clock',
           title: '아직 입금하지 않은 건 확인',
-          subtitle: '처리가 필요한 대금을 놓치지 않고 챙겨요.',
+          subtitle: '놓치기 쉬운 미수·입금 현황을 챙겨요.',
         ),
         (
           icon: 'check',
@@ -52,7 +52,7 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
       ],
     ),
     (
-      title: '새로운 시장으로\n사입을 넓혀요',
+      title: '새로운 시장으로 사입을 넓혀요.',
       description: '다른 지역의 사입삼촌과 연결하고\n우리 매장에 맞는 거래처를 찾아보세요.',
       icon: 'store',
       rows: [
@@ -84,7 +84,7 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
         (
           icon: 'check',
           title: '운영자 확인 후 지급 상태 확인',
-          subtitle: '소매업자 수령·입금 확인 후 운영자가 지급해요.',
+          subtitle: '수령·입금 확인 후 운영자가 지급해요.',
         ),
       ],
     ),
@@ -193,6 +193,7 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
               index == pages.length - 1 ? '사입삼춘 시작하기' : '다음',
               enabled: !saving,
               bottom: true,
+              hasPaddingBottom: false,
               onPressed: () async {
                 if (index == pages.length - 1) {
                   await finish();
@@ -201,14 +202,20 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
                 }
               },
             ),
-            if (index > 0)
-              TdsTextButton(
-                size: TdsTextButtonSize.medium,
-                colorToken: 'grey600',
-                disabled: saving,
-                onPressed: () => move(index - 1),
-                child: const Text('이전'),
-              ),
+            SizedBox(
+              height: 76,
+              child: index == 0
+                  ? null
+                  : Center(
+                      child: TdsTextButton(
+                        size: TdsTextButtonSize.medium,
+                        colorToken: 'grey600',
+                        disabled: saving,
+                        onPressed: () => move(index - 1),
+                        child: const Text('이전'),
+                      ),
+                    ),
+            ),
           ],
         ),
         children: [
@@ -223,11 +230,18 @@ class _RoleOnboardingPageState extends State<RoleOnboardingPage> {
                   liveRegion: true,
                   child: PageHeading(
                     page.title,
-                    eyebrow: '${widget.role.label}를 위한 사입삼춘',
+                    eyebrow: widget.role == AppRole.retailer
+                        ? '소매업자를 위한 사입삼춘'
+                        : '사입삼촌을 위한 사입삼춘',
                     description: page.description,
                   ),
                 ),
-                const SizedBox(height: 24),
+                SizedBox(
+                  height: (MediaQuery.sizeOf(context).height * .062).clamp(
+                    12.0,
+                    52.0,
+                  ),
+                ),
                 FigmaSurface(
                   radius: 20,
                   children: [

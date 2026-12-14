@@ -91,9 +91,6 @@ Future<void> goToRetailerMarketStep(WidgetTester tester) async {
   await enter(tester, '매장명', '평화상회');
   await enter(tester, '담당자명', '김소매');
   await enter(tester, '연락처', '01012345678');
-  await enter(tester, '은행명', '우리은행');
-  await enter(tester, '계좌번호', '123-456-789012');
-  await enter(tester, '예금주명', '테스트 담당자');
   await chip(tester, '온라인');
   await tapButton(tester, '다음');
   await enter(tester, '사업자명', '평화상회');
@@ -103,6 +100,10 @@ Future<void> goToRetailerMarketStep(WidgetTester tester) async {
   await selectAddress(tester);
   await enter(tester, '상세주소', '101호');
   await tapButton(tester, '다음');
+  await enter(tester, '은행명', '우리은행');
+  await enter(tester, '계좌번호', '123-456-789012');
+  await enter(tester, '예금주명', '테스트 담당자');
+  await tapButton(tester, '다음');
   expect(find.text('어디에서 사입하시나요?'), findsOneWidget);
 }
 
@@ -110,7 +111,8 @@ Future<void> completeRetailerSignup(WidgetTester tester) async {
   await tapButton(tester, '다음');
   await tapButton(tester, '다음');
   await agreeAll(tester);
-  await tapButton(tester, '가입 완료');
+  await tapButton(tester, '다음');
+  await tapButton(tester, '사입삼춘 시작하기');
 }
 
 void main() {
@@ -209,6 +211,7 @@ void main() {
     );
 
     await f.reopen(tester);
+    await tapButton(tester, '다음');
     await tapButton(tester, '다음');
     await tapButton(tester, '다음');
     await tapButton(tester, '다음');

@@ -238,14 +238,17 @@ void main() {
     await tester.pumpWidget(AgentUncleApp(services: services));
     await settle(tester);
     await capture(tester, 'signup-contact');
-    for (var step = 0; step < 2; step++) {
+    for (var step = 0; step < 3; step++) {
       await tester.tap(find.widgetWithText(TdsButton, '다음'));
       await settle(tester);
-      expect(find.text('가입 · ${step + 2} / 5'), findsOneWidget);
+      expect(find.text('${step + 2} / 6'), findsOneWidget);
     }
     await tapRegionChoice(tester, '동대문');
-    await tapRegionChoice(tester, '평일');
-    await tapRegionChoice(tester, '야간 22–06');
+    for (final title in ['동대문 야간 사입', '요일 / 시간 직접 지정하기']) {
+      await tester.ensureVisible(find.text(title));
+      await tester.tap(find.text(title));
+      await settle(tester);
+    }
     await tester.ensureVisible(find.text('활동 일정 (선택)'));
     await settle(tester);
     await capture(tester, 'signup-schedule-selected');

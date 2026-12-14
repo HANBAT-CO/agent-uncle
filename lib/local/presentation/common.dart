@@ -261,11 +261,13 @@ class AppSearchField extends StatelessWidget {
   final String? value;
 
   @override
-  Widget build(BuildContext context) => TdsSearchField(
-    placeholder: placeholder,
-    value: value,
-    onChanged: onChanged,
-    onSubmitted: (_) => FocusScope.of(context).unfocus(),
+  Widget build(BuildContext context) => ProfileInputTheme(
+    child: TdsSearchField(
+      placeholder: placeholder,
+      value: value,
+      onChanged: onChanged,
+      onSubmitted: (_) => FocusScope.of(context).unfocus(),
+    ),
   );
 }
 
@@ -430,6 +432,117 @@ class _ActionButtonState extends State<ActionButton> {
             onPressed: submit,
             child: label,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 사진 확인과 메시지 수정에서 실행과 취소를 동일한 순서로 제공한다.
+class ConfirmOrCancel extends StatelessWidget {
+  const ConfirmOrCancel(
+    this.label, {
+    required this.confirm,
+    required this.cancel,
+    this.enabled = true,
+    super.key,
+  });
+  final String label;
+  final FutureOr<void> Function() confirm, cancel;
+  final bool enabled;
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      ActionButton(
+        label,
+        enabled: enabled,
+        onPressed: confirm,
+        bottom: true,
+        hasPaddingBottom: false,
+      ),
+      SizedBox(
+        height: 80,
+        child: Center(
+          child: TdsTextButton(
+            size: TdsTextButtonSize.medium,
+            disabled: !enabled,
+            colorToken: 'grey600',
+            onPressed: cancel,
+            child: const Text('취소'),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+/// 목록이 비었을 때 검색·필터를 유지한 채 남은 영역의 중앙에 결과를 둔다.
+class ListPlaceholder extends StatelessWidget {
+  const ListPlaceholder(
+    this.title, {
+    this.description,
+    this.action,
+    this.onAction,
+    this.icon = 'bag',
+    this.space = 249,
+    super.key,
+  });
+  final String title, icon;
+  final String? description, action;
+  final VoidCallback? onAction;
+  final double space;
+  @override
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final room =
+        media.size.height -
+        media.padding.vertical -
+        media.viewInsets.bottom -
+        space;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        20,
+        ((room - (action == null ? 142 : 200)) * .47).clamp(12.0, 245.0),
+        20,
+        16,
+      ),
+      child: Column(
+        children: [
+          ExcludeSemantics(child: FigmaIcon(icon, size: 56)),
+          const SizedBox(height: 16),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: 'Paperlogy',
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              height: 1.4,
+              color: Color(0xff101010),
+            ),
+          ),
+          if (description != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              description!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: 'Paperlogy',
+                fontSize: 14,
+                height: 1.4,
+                color: Color(0xff575757),
+              ),
+            ),
+          ],
+          if (action != null && onAction != null) ...[
+            const SizedBox(height: 16),
+            TdsButton(
+              size: TdsButtonSize.small,
+              onPressed: onAction,
+              child: Text(action!),
+            ),
+          ],
         ],
       ),
     );
@@ -698,6 +811,7 @@ class AttachmentField extends StatelessWidget {
     this.document = false,
     this.multiple = false,
     this.preview,
+    this.attachLabel,
     this.error,
     super.key,
   });
@@ -706,6 +820,7 @@ class AttachmentField extends StatelessWidget {
   final ValueChanged<List<String>> onChanged;
   final bool document, multiple;
   final Widget? preview;
+  final String? attachLabel;
   final String? error;
   @override
   Widget build(BuildContext context) => Column(
@@ -738,7 +853,7 @@ class AttachmentField extends StatelessWidget {
       ],
       ActionButton(
         ids.isEmpty
-            ? '$label 첨부'
+            ? (attachLabel ?? '$label 첨부')
             : multiple
             ? '사진 추가'
             : '$label 교체',

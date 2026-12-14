@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
@@ -169,30 +170,31 @@ class _ChatMessageEditorState extends State<ChatMessageEditor> {
       title: '메시지 수정',
       bottom: unavailable || changed
           ? ActionButton('돌아가기', onPressed: () => Navigator.pop(context))
-          : ActionButton('수정 저장', onPressed: save, enabled: !saving),
+          : ConfirmOrCancel(
+              '수정 완료',
+              confirm: save,
+              cancel: () => Navigator.pop(context),
+              enabled: !saving,
+            ),
       children: [
         if (unavailable)
           const Info('삭제되었거나 수정할 수 없는 메시지예요.')
         else if (changed)
           const Info('다른 곳에서 메시지가 변경됐어요. 대화로 돌아가 다시 확인해 주세요.')
         else ...[
-          TdsTextField(
-            controller: body,
-            variant: TdsTextFieldVariant.box,
-            semanticLabel: '수정할 메시지',
-            label: '메시지 내용',
-            multiline: true,
-            autofocus: true,
-            disabled: saving,
+          ProfileInputTheme(
+            child: TdsTextField(
+              controller: body,
+              variant: TdsTextFieldVariant.box,
+              semanticLabel: '수정할 메시지',
+              label: '메시지 내용',
+              multiline: true,
+              autofocus: true,
+              disabled: saving,
+            ),
           ),
           if (current.list('attachments').isNotEmpty)
             const Info('첨부된 사진은 유지되며 메시지 내용만 수정돼요.'),
-          ActionButton(
-            '취소',
-            weak: true,
-            enabled: !saving,
-            onPressed: () => Navigator.pop(context),
-          ),
         ],
       ],
     );

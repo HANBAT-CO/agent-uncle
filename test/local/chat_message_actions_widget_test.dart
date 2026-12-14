@@ -60,7 +60,7 @@ void main() {
       '원본 메시지',
     );
     await tester.enterText(field('수정할 메시지'), '수정한 메시지');
-    await tester.tap(find.text('수정 저장'));
+    await tester.tap(find.text('수정 완료'));
     await settle(tester);
     expect(find.text('수정한 메시지'), findsOneWidget);
     expect(find.textContaining(' · 수정됨'), findsOneWidget);
@@ -115,7 +115,7 @@ void main() {
       });
       await settle(tester);
       expect(field('수정할 메시지'), findsNothing);
-      expect(find.text('수정 저장'), findsNothing);
+      expect(find.text('수정 완료'), findsNothing);
       expect(find.text('돌아가기'), findsOneWidget);
       await tester.tap(find.text('돌아가기'));
       await settle(tester);

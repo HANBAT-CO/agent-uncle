@@ -395,8 +395,16 @@ void main() {
         const PageFrame(title: '팀 대화', children: [UncleTeamChats()]),
       );
       await _capture(tester, binding, platform, 'team-chats', converted);
-      await tester.ensureVisible(find.textContaining('동료 1:1').first);
-      await tester.tap(find.textContaining('동료 1:1').first);
+      await tester.ensureVisible(
+        find.byWidgetPredicate(
+          (w) => w is TdsChipItem && w.text.startsWith('1:1 대화 '),
+        ),
+      );
+      await tester.tap(
+        find.byWidgetPredicate(
+          (w) => w is TdsChipItem && w.text.startsWith('1:1 대화 '),
+        ),
+      );
       await _settle(tester);
       await _capture(tester, binding, platform, 'team-chats-direct', converted);
       await _back(tester);

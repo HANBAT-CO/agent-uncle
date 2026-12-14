@@ -87,7 +87,9 @@ class _ConnectionsListState extends State<ConnectionsList> {
               (filter == '연결됨'
                   ? c.s('status') == 'accepted'
                   : c.s('status') == 'pending');
-          return status && (peer?.name ?? '').toLowerCase().contains(search);
+          return status &&
+              ((peer?.name ?? '').toLowerCase().contains(search) ||
+                  (peer?.s('nickname') ?? '').toLowerCase().contains(search));
         }).toList()..sort((a, b) {
           final order = priority(a).compareTo(priority(b));
           return order != 0
@@ -121,10 +123,10 @@ class _ConnectionsListState extends State<ConnectionsList> {
                 ],
               ),
               right: TdsButton(
-                size: TdsButtonSize.large,
-                variant: TdsButtonVariant.weak,
+                size: TdsButtonSize.small,
+                variant: TdsButtonVariant.fill,
                 onPressed: () => openPage(context, const AddConnectionPage()),
-                child: Text(retailer ? '새 연결' : '소매 거래처 추가'),
+                child: Text(retailer ? '사입삼촌 추가하기' : '소매 거래처 추가'),
               ),
             ),
             if (incoming > 0) ...[
@@ -142,11 +144,11 @@ class _ConnectionsListState extends State<ConnectionsList> {
           ],
         ),
         const TdsSpacing(12),
-        if (retailer)
-          AppSearchField(
-            placeholder: '사입삼촌 이름으로 검색',
-            onChanged: (v) => setState(() => query = v),
-          ),
+        AppSearchField(
+          placeholder: retailer ? '사입삼촌 이름으로 검색' : '소매업자 이름으로 검색',
+          value: query,
+          onChanged: (v) => setState(() => query = v),
+        ),
         TdsTab(
           semanticLabel: '연결 상태',
           items: [
@@ -156,7 +158,7 @@ class _ConnectionsListState extends State<ConnectionsList> {
               selected: filter == '연결 대기',
               redBean: incoming > 0,
             ),
-            TdsTabItem(text: '전체', selected: filter == '전체'),
+            TdsTabItem(text: '전체 ${all.length}', selected: filter == '전체'),
           ],
           onChanged: (i) => setState(() => filter = ['연결됨', '연결 대기', '전체'][i]),
         ),
@@ -515,6 +517,7 @@ class ChatList extends StatefulWidget {
 class _ChatListState extends State<ChatList> {
   String query = '';
   int audience = 0;
+  String teamQuery = '';
   @override
   Widget build(BuildContext context) {
     final search = query.trim().toLowerCase();
@@ -528,12 +531,34 @@ class _ChatListState extends State<ChatList> {
       semanticLabel: '대화 대상',
       items: [
         TdsTabItem(text: '거래처', selected: audience == 0),
-        TdsTabItem(text: '팀 동료', selected: audience == 1),
+        TdsTabItem(text: '우리 팀', selected: audience == 1),
       ],
       onChanged: (index) => setState(() => audience = index),
     );
-    if (!retailer && audience == 1) {
-      return Column(children: [audienceTabs, const UncleTeamChats()]);
+    final team = !retailer && audience == 1;
+    final header = <Widget>[
+      const TdsSpacing(12),
+      AppSearchField(
+        key: ValueKey(team),
+        value: team ? teamQuery : query,
+        placeholder: retailer ? '사입삼촌 검색' : '통합 검색',
+        onChanged: (v) => setState(() {
+          if (team) {
+            teamQuery = v;
+          } else {
+            query = v;
+          }
+        }),
+      ),
+      if (!retailer) audienceTabs,
+    ];
+    if (team) {
+      return Column(
+        children: [
+          ...header,
+          UncleTeamChats(query: teamQuery, showAllInitially: true),
+        ],
+      );
     }
     partners.sort((a, b) {
       String latest(String id) =>
@@ -546,86 +571,78 @@ class _ChatListState extends State<ChatList> {
     });
     return Column(
       children: [
-        if (!retailer) audienceTabs,
-        const TdsSpacing(12),
-        AppSearchField(
-          placeholder: retailer ? '사입삼촌 검색' : '거래처 검색',
-          onChanged: (v) => setState(() => query = v),
-        ),
+        ...header,
         if (partners.isEmpty && search.isNotEmpty)
           const EmptyState.titleOnly('검색 결과가 없어요')
         else if (partners.isEmpty)
-          EmptyState.titleOnly(
+          ListPlaceholder(
             retailer ? '대화할 사입삼촌이 없어요' : '대화할 거래처가 없어요',
             icon: 'chat',
           ),
-        if (partners.isNotEmpty)
+        for (final a in partners)
           FigmaSurface(
+            padding: EdgeInsets.zero,
             children: [
-              for (final (index, a) in partners.indexed)
-                Builder(
-                  builder: (context) {
-                    final rows = messages.where(
-                      (m) =>
-                          m.s('senderId') == a.id || m.s('recipientId') == a.id,
-                    );
-                    final unread = rows
-                        .where(
-                          (m) =>
-                              m.s('recipientId') == app.session.current!.id &&
-                              !m.b('read'),
-                        )
-                        .length;
-                    return TdsListRow(
-                      border: index == 0
-                          ? TdsListRowBorder.none
-                          : TdsListRowBorder.indented,
-                      verticalPadding: TdsListRowVerticalPadding.large,
-                      left: ProfileAvatar(a),
-                      contents: TdsListRowTexts(
-                        type: TdsListRowTextType.row2TypeA,
-                        top: Text(a.name),
-                        topProps: const TdsListRowTextStyle(
-                          maxLines: 1,
-                          typography: TdsTypography.t5,
-                          fontWeight: TdsFontWeight.bold,
-                        ),
-                        bottomProps: const TdsListRowTextStyle(
-                          maxLines: 2,
-                          typography: TdsTypography.t7,
-                        ),
-                        bottom: Text(
-                          rows.isEmpty
-                              ? '대화를 시작해 보세요'
-                              : rows.first.b('deleted')
-                              ? deletedMessageLabel
-                              : rows.first.s('body').isEmpty
-                              ? '사진'
-                              : rows.first.s('body'),
-                        ),
+              Builder(
+                builder: (context) {
+                  final rows = messages.where(
+                    (m) =>
+                        m.s('senderId') == a.id || m.s('recipientId') == a.id,
+                  );
+                  final unread = rows
+                      .where(
+                        (m) =>
+                            m.s('recipientId') == app.session.current!.id &&
+                            !m.b('read'),
+                      )
+                      .length;
+                  return TdsListRow(
+                    verticalPadding: TdsListRowVerticalPadding.large,
+                    left: ProfileAvatar(a),
+                    contents: TdsListRowTexts(
+                      type: TdsListRowTextType.row2TypeA,
+                      top: Text(a.name),
+                      topProps: const TdsListRowTextStyle(
+                        maxLines: 1,
+                        typography: TdsTypography.t5,
+                        fontWeight: TdsFontWeight.bold,
                       ),
-                      right: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          if (rows.isNotEmpty)
-                            TdsText(
-                              displayTime(
-                                rows.first.s('createdAt'),
-                              ).split(' ').last,
-                              typography: TdsTypography.t7,
-                              color: TdsTheme.of(context).color('grey600'),
-                            ),
-                          if (unread > 0) ...[
-                            const TdsSpacing(6),
-                            StatusBadge('$unread'),
-                          ],
+                      bottomProps: const TdsListRowTextStyle(
+                        maxLines: 2,
+                        typography: TdsTypography.t7,
+                      ),
+                      bottom: Text(
+                        rows.isEmpty
+                            ? '대화를 시작해 보세요'
+                            : rows.first.b('deleted')
+                            ? deletedMessageLabel
+                            : rows.first.s('body').isEmpty
+                            ? '사진'
+                            : rows.first.s('body'),
+                      ),
+                    ),
+                    right: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (rows.isNotEmpty)
+                          TdsText(
+                            displayTime(
+                              rows.first.s('createdAt'),
+                            ).split(' ').last,
+                            typography: TdsTypography.t7,
+                            color: TdsTheme.of(context).color('grey600'),
+                          ),
+                        if (unread > 0) ...[
+                          const TdsSpacing(6),
+                          StatusBadge('$unread'),
                         ],
-                      ),
-                      onPressed: () => openPage(context, ChatPage(a.id)),
-                    );
-                  },
-                ),
+                      ],
+                    ),
+                    onPressed: () => openPage(context, ChatPage(a.id)),
+                  );
+                },
+              ),
             ],
           ),
       ],
@@ -1109,30 +1126,39 @@ class _ChatPhotoPreviewPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => PageFrame(
     title: '사진 확인',
-    bottom: ActionButton(
+    bottom: ConfirmOrCancel(
       '사진 전송',
-      onPressed: () => Navigator.of(context).pop(true),
+      confirm: () => Navigator.of(context).pop(true),
+      cancel: () => Navigator.of(context).pop(false),
     ),
     children: [
-      const Info('상대방에게 보낼 사진을 확인해 주세요.'),
-      Inset(
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
         child: LayoutBuilder(
-          builder: (context, constraints) => TdsAssetImage.memory(
+          builder: (context, c) => TdsAssetImage.memory(
             selection.bytes,
             alt: '전송 전 사진 미리보기',
             frameShape: TdsAssetFrameShape(
-              width: constraints.maxWidth,
-              height: MediaQuery.sizeOf(context).height * .55,
+              width: c.maxWidth,
+              height: c.maxWidth.clamp(160.0, 460.0),
             ),
             scaleType: TdsAssetScaleType.fit,
             errorBuilder: (_, _, _) => const Info('사진 미리보기를 불러오지 못했어요.'),
           ),
         ),
       ),
-      ActionButton(
-        '취소',
-        weak: true,
-        onPressed: () => Navigator.of(context).pop(false),
+      const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 20),
+        child: Text(
+          '상대방에게 보낼 사진을 확인해 주세요.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontFamily: 'Paperlogy',
+            fontSize: 14,
+            height: 1.4,
+            color: Color(0xff575757),
+          ),
+        ),
       ),
     ],
   );
@@ -1368,17 +1394,11 @@ class _NoticesPageState extends State<NoticesPage> {
       ),
       children: [
         if (groups.isEmpty) ...[
-          SizedBox(
-            height: (MediaQuery.sizeOf(context).height * .14).clamp(
-              24.0,
-              128.0,
-            ),
-          ),
-          EmptyState(
+          ListPlaceholder(
             unreadOnly && notices.isNotEmpty
                 ? '모든 알림을 확인했어요'
                 : '아직 도착한 알림이 없어요',
-            unreadOnly && notices.isNotEmpty
+            description: unreadOnly && notices.isNotEmpty
                 ? '지난 소식은 전체에서 다시 볼 수 있어요.'
                 : '새 메시지와 사입 진행 소식을 여기서 알려드릴게요.',
             icon: 'bell',
@@ -1399,23 +1419,17 @@ class _NoticesPageState extends State<NoticesPage> {
               ),
             ),
           ),
-          TdsList(
-            semanticLabel: '${group.key} 알림',
-            children: [
-              for (var i = 0; i < group.value.length; i++)
-                _noticeRow(context, group.value[i], border: i > 0),
-            ],
-          ),
+          for (final notice in group.value)
+            FigmaSurface(
+              padding: EdgeInsets.zero,
+              children: [_noticeRow(context, notice)],
+            ),
         ],
       ],
     );
   }
 
-  Widget _noticeRow(
-    BuildContext context,
-    Record notice, {
-    required bool border,
-  }) {
+  Widget _noticeRow(BuildContext context, Record notice) {
     final theme = TdsTheme.of(context);
     final unread = !notice.b('read');
     final (category, icon) = switch (notice.s('kind')) {
@@ -1434,7 +1448,7 @@ class _NoticesPageState extends State<NoticesPage> {
       semanticLabel: unread ? '안 읽은 알림' : '읽은 알림',
       verticalPadding: TdsListRowVerticalPadding.large,
       leftAlignment: TdsListRowAlignment.top,
-      border: border ? TdsListRowBorder.indented : TdsListRowBorder.none,
+
       left: ExcludeSemantics(
         child: TdsAssetFrame(
           shape: const TdsAssetFrameShape(

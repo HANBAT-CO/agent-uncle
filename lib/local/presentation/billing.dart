@@ -613,7 +613,7 @@ class _InvoiceListPageState extends State<InvoiceListPage>
           ),
         ],
         if (entryCount == 0)
-          EmptyState(
+          ListPlaceholder(
             switch (tabFilter) {
               BillingHistoryTab.retailerPendingTransfer => '송금 전 청구서가 없어요',
               BillingHistoryTab.retailerTransferCompleted => '송금 완료한 청구서가 없어요',
@@ -621,7 +621,7 @@ class _InvoiceListPageState extends State<InvoiceListPage>
               BillingHistoryTab.uncleIssued => '청구 전송 내역이 없어요',
               BillingHistoryTab.unclePaidIn => '입금 완료 내역이 없어요',
             },
-            role == AppRole.retailer
+            description: role == AppRole.retailer
                 ? '삼촌이 청구서를 보내면 여기에서 회수·환급 상태를 확인할 수 있어요.'
                 : '현장 지급과 배분을 마치면 여기에서 청구 상태를 추적할 수 있어요.',
             icon: 'document',
@@ -1827,6 +1827,14 @@ class _InvoiceDetailPageState extends State<InvoiceDetailPage>
             )
           : null,
       children: [
+        if (!isDraft && paymentReady)
+          Inset(
+            child: TdsText(
+              billingMoney(invoice.adjustedTotalAmount),
+              typography: TdsTypography.t1,
+              fontWeight: TdsFontWeight.bold,
+            ),
+          ),
         for (final requestId in requestIds)
           if (app.workspace.request(requestId) case final request?)
             _orderInvoiceInformation(app, request),

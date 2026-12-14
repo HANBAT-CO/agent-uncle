@@ -213,7 +213,7 @@ void main() {
     await capture(tester, 'states-retailer-signup-contact');
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 2 / 6'), findsOneWidget);
+    expect(find.text('2 / 7'), findsOneWidget);
     await capture(tester, 'states-retailer-signup-business');
 
     unawaited(

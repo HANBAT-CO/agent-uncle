@@ -256,7 +256,7 @@ class SignupProgress extends StatelessWidget {
     child: Row(
       children: [
         Text(
-          '가입 · $current / $total',
+          '$current / $total',
           semanticsLabel: '가입 · $current / $total',
           style: const TextStyle(
             fontFamily: 'Paperlogy',
@@ -341,6 +341,7 @@ class _ProfileFormState extends State<ProfileForm> {
       salesChannel = '',
       transport = '',
       activityHours = '';
+  String scheduleChoice = '';
   List<String> markets = [], activityDays = [], otherMarkets = [];
   bool marketOtherSelected = false, marketOtherDirty = false;
   int step = 0;
@@ -390,8 +391,13 @@ class _ProfileFormState extends State<ProfileForm> {
   bool get retailer =>
       AppScope.read(context).session.current!.role == AppRole.retailer;
   bool get editingUncle => !widget.signup && !retailer;
-  List<int> get steps =>
-      retailer ? const [0, 1, 2, 3, 4, 5] : const [0, 2, 3, 4, 5];
+  // 기존 입력·검토 키를 유지한다. 정산 계좌는 역할에 따라 다른 순서에
+  // 표시하고, 이용 동의와 선택 사진은 마지막 번호를 공유한다.
+  static const bankStep = 6, photoStep = 7;
+  List<int> get steps => retailer
+      ? const [0, 1, 2, bankStep, 3, 4, 5, photoStep]
+      : const [0, bankStep, 2, 3, 4, 5, photoStep];
+  bool get reviewing => step == 4 || step == 5 || step == photoStep;
   GlobalKey anchor(String key) => anchors.putIfAbsent(key, GlobalKey.new);
   @override
   void didChangeDependencies() {
@@ -469,6 +475,17 @@ class _ProfileFormState extends State<ProfileForm> {
     marketOtherSelected = otherMarkets.isNotEmpty;
     fields['marketOther']!.text = otherMarkets.join(' · ');
     activityDays = List.of(a.list('activityDays'));
+    if (activityDays.isNotEmpty ||
+        activityHours.isNotEmpty ||
+        fields['activityStart']!.text.isNotEmpty ||
+        fields['activityEnd']!.text.isNotEmpty) {
+      scheduleChoice =
+          activityDays.length == 5 &&
+              weekdays.take(5).every(activityDays.contains) &&
+              activityHourPresets.containsKey(activityHours)
+          ? activityHours
+          : 'custom';
+    }
     document = a.s('documentId');
     photo = a.s('photoId');
     terms = a.b('terms');
@@ -646,10 +663,11 @@ class _ProfileFormState extends State<ProfileForm> {
 
   Widget profilePhoto(Account account) => AttachmentField(
     label: '프로필 사진 (선택)',
+    attachLabel: widget.signup ? '프로필 사진 등록하기' : null,
     ids: photo.isEmpty ? [] : [photo],
     preview: Inset(
       child: Align(
-        alignment: Alignment.centerLeft,
+        alignment: widget.signup ? Alignment.center : Alignment.centerLeft,
         child: ProfileAvatar(account, photoId: photo, large: true),
       ),
     ),
@@ -773,106 +791,173 @@ class _ProfileFormState extends State<ProfileForm> {
     changed();
   }
 
+  void chooseSchedule(String choice) {
+    if (choice == 'custom') {
+      setState(() => scheduleChoice = choice);
+      return;
+    }
+    // 시안의 두 시간표는 요일과 시간만 지정한다. 선택한 시장은 유지한다.
+    scheduleChoice = scheduleChoice == choice ? '' : choice;
+    activityDays = scheduleChoice.isEmpty ? [] : weekdays.take(5).toList();
+    selectActivityHours(scheduleChoice);
+  }
+
+  Widget scheduleOption(String choice, String title, [String? details]) {
+    final checked = scheduleChoice == choice;
+    final theme = TdsTheme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: TdsPalette.white,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Semantics(
+          checked: checked,
+          inMutuallyExclusiveGroup: true,
+          child: Item(
+            title,
+            subtitle: details,
+            trailing: const SizedBox.shrink(),
+            leading: Container(
+              width: 16,
+              height: 16,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(color: theme.color('grey400')),
+              ),
+              padding: const EdgeInsets.all(3),
+              child: checked
+                  ? DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.color('blue600'),
+                        shape: BoxShape.circle,
+                      ),
+                    )
+                  : null,
+            ),
+            onTap: () => chooseSchedule(choice),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget activitySchedule() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Section(editingUncle ? '활동 일정' : '활동 일정 (선택)'),
       const Info('활동하는 요일과 시간을 함께 정해 주세요.'),
-      Inset(
-        padding: const EdgeInsets.fromLTRB(24, 4, 24, 4),
-        child: TdsChip(
-          size: TdsChipSize.small,
-          wrap: false,
-          variant: TdsChipVariant.weak,
-          margin: TdsChipMargin.none,
-          children: [
-            for (final preset in {
-              '평일': weekdays.take(5).toList(),
-              '주말': weekdays.skip(5).toList(),
-              '매일': weekdays,
-            }.entries)
-              TdsChipItem(
-                text: preset.key,
-                selected:
-                    activityDays.length == preset.value.length &&
-                    preset.value.every(activityDays.contains),
-                onPressed: () {
-                  activityDays =
+      if (widget.signup) ...[
+        scheduleOption('야간 22–06', '동대문 야간 사입', '월 ~ 금요일 · 22:00 ~ 06:00'),
+        scheduleOption('주간 09–18', '주간 / 남대문 사입', '월 ~ 금요일 · 09:00 ~ 18:00'),
+        scheduleOption('custom', '요일 / 시간 직접 지정하기'),
+      ],
+      if (!widget.signup || scheduleChoice == 'custom') ...[
+        Inset(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 4),
+          child: TdsChip(
+            size: TdsChipSize.small,
+            wrap: false,
+            variant: TdsChipVariant.weak,
+            margin: TdsChipMargin.none,
+            children: [
+              for (final preset in {
+                '평일': weekdays.take(5).toList(),
+                '주말': weekdays.skip(5).toList(),
+                '매일': weekdays,
+              }.entries)
+                TdsChipItem(
+                  text: preset.key,
+                  selected:
                       activityDays.length == preset.value.length &&
-                          preset.value.every(activityDays.contains)
-                      ? []
-                      : List.of(preset.value);
-                  changed();
-                },
-              ),
-          ],
+                      preset.value.every(activityDays.contains),
+                  onPressed: () {
+                    activityDays =
+                        activityDays.length == preset.value.length &&
+                            preset.value.every(activityDays.contains)
+                        ? []
+                        : List.of(preset.value);
+                    changed();
+                  },
+                ),
+            ],
+          ),
         ),
-      ),
-      Inset(
-        padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            const gap = 4.0;
-            const size = TdsButtonSize.small;
-            final labelWidth = TdsTheme.of(
-              context,
-            ).platform.size(TdsTypography.t7);
-            final fits =
-                constraints.maxWidth >=
-                weekdays.length * (labelWidth + size.padding * 2) +
-                    (weekdays.length - 1) * gap;
-            final buttons = [
-              for (final day in weekdays)
-                Semantics(
-                  selected: activityDays.contains(day),
-                  child: SizedBox(
-                    height: fits ? 44 : null,
-                    child: TdsButton(
-                      key: ValueKey('activity-day-$day'),
-                      size: size,
-                      color: activityDays.contains(day)
-                          ? TdsButtonColor.primary
-                          : TdsButtonColor.dark,
-                      variant: activityDays.contains(day)
-                          ? TdsButtonVariant.fill
-                          : TdsButtonVariant.weak,
-                      semanticLabel: '$day요일',
-                      onPressed: () {
-                        if (activityDays.contains(day)) {
-                          activityDays.remove(day);
-                        } else {
-                          activityDays.add(day);
-                        }
-                        changed();
-                      },
-                      child: Text(day),
+        Inset(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const gap = 2.0;
+              const size = TdsButtonSize.small;
+              final labelWidth = TdsTheme.of(
+                context,
+              ).platform.size(TdsTypography.t7);
+              // 높이 44의 버튼을 42보다 좁게 강제하면 로딩 효과의 최대
+              // 높이가 최소 높이보다 작아진다. 좁은 폭에서는 다음 줄로 보낸다.
+              final minWidth = (labelWidth + size.padding * 2).clamp(
+                42.0,
+                double.infinity,
+              );
+              final fits =
+                  constraints.maxWidth >=
+                  weekdays.length * minWidth + (weekdays.length - 1) * gap;
+              final buttons = [
+                for (final day
+                    in widget.signup
+                        ? [weekdays.last, ...weekdays.take(6)]
+                        : weekdays)
+                  Semantics(
+                    selected: activityDays.contains(day),
+                    child: SizedBox(
+                      height: fits ? 44 : null,
+                      child: TdsButton(
+                        key: ValueKey('activity-day-$day'),
+                        size: size,
+                        color: activityDays.contains(day)
+                            ? TdsButtonColor.primary
+                            : TdsButtonColor.dark,
+                        variant: activityDays.contains(day)
+                            ? TdsButtonVariant.fill
+                            : TdsButtonVariant.weak,
+                        semanticLabel: '$day요일',
+                        onPressed: () {
+                          if (activityDays.contains(day)) {
+                            activityDays.remove(day);
+                          } else {
+                            activityDays.add(day);
+                          }
+                          changed();
+                        },
+                        child: Text(day),
+                      ),
                     ),
                   ),
-                ),
-            ];
-            if (!fits) {
-              return Wrap(spacing: gap, runSpacing: gap, children: buttons);
-            }
-            return Row(
-              children: [
-                for (var i = 0; i < buttons.length; i++) ...[
-                  if (i > 0) const SizedBox(width: gap),
-                  Expanded(child: buttons[i]),
+              ];
+              if (!fits) {
+                return Wrap(spacing: gap, runSpacing: gap, children: buttons);
+              }
+              return Row(
+                children: [
+                  for (var i = 0; i < buttons.length; i++) ...[
+                    if (i > 0) const SizedBox(width: gap),
+                    Expanded(child: buttons[i]),
+                  ],
                 ],
-              ],
-            );
-          },
+              );
+            },
+          ),
         ),
-      ),
-      Choices(
-        options: const ['주간 09–18', '야간 22–06', '일정에 따라 달라요'],
-        value: activityHours,
-        onChanged: selectActivityHours,
-      ),
-      timeField('activityStart', '활동 시작', initialHour: 22, optional: true),
-      timeField('activityEnd', '활동 종료', initialHour: 6, optional: true),
-      Info(scheduleSummary),
-      const Info('종료가 시작보다 이르면 다음 날 종료예요.'),
+        Choices(
+          options: const ['주간 09–18', '야간 22–06', '일정에 따라 달라요'],
+          value: activityHours,
+          onChanged: selectActivityHours,
+        ),
+        timeField('activityStart', '활동 시작', initialHour: 22, optional: true),
+        timeField('activityEnd', '활동 종료', initialHour: 6, optional: true),
+        Info(scheduleSummary),
+        const Info('종료가 시작보다 이르면 다음 날 종료예요.'),
+      ],
     ],
   );
   @override
@@ -945,12 +1030,10 @@ class _ProfileFormState extends State<ProfileForm> {
       if (retailer) 'name',
       'contact',
       'phone',
-      'bankName',
-      'bankAccount',
-      'bankHolder',
       'nickname',
       if (retailer) 'salesChannel',
     ],
+    bankStep => ['bankName', 'bankAccount', 'bankHolder'],
     1 => ['businessName', 'businessNumber', 'documentId'],
     2 =>
       retailer
@@ -968,7 +1051,7 @@ class _ProfileFormState extends State<ProfileForm> {
         orElse: () => step,
       );
       if (step != targetStep) {
-        if (!retailer && step >= 4) reviewReturnStep = step;
+        if (reviewing) reviewReturnStep = step;
         goToStep(targetStep);
       }
     }
@@ -1004,10 +1087,11 @@ class _ProfileFormState extends State<ProfileForm> {
 
   bool validate() {
     final current = fieldErrors();
-    final keys = !widget.signup || step >= 4
+    final keys = !widget.signup || reviewing
         ? [
             for (final n in steps)
-              if (step == 5 || !widget.signup || n != 5) ...keysForStep(n),
+              if (step == 5 || step == photoStep || !widget.signup || n != 5)
+                ...keysForStep(n),
           ]
         : keysForStep(step);
     final failures = {
@@ -1071,7 +1155,7 @@ class _ProfileFormState extends State<ProfileForm> {
   Future<void> submit() async {
     if (submitting || navigatingBack || !validate()) return;
     final needsPhoneAvailability =
-        !widget.signup || step == 0 || (widget.signup && step == 5);
+        !widget.signup || step == 0 || step == photoStep;
     final app = AppScope.read(context);
     setState(() => submitting = true);
     try {
@@ -1086,7 +1170,7 @@ class _ProfileFormState extends State<ProfileForm> {
         return;
       }
       if (!mounted || !validate()) return;
-      if (widget.signup && step != 5) {
+      if (widget.signup && step != photoStep) {
         final target = reviewReturnStep ?? steps[steps.indexOf(step) + 1];
         reviewReturnStep = null;
         goToStep(target);
@@ -1139,7 +1223,7 @@ class _ProfileFormState extends State<ProfileForm> {
   Widget marketChoice() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Section(editingUncle ? '사입 시장' : '사입 시장 (선택)'),
+      Section(editingUncle ? '사입 시장' : '사입 시장 / 사입처 (선택)'),
       Inset(
         child: TdsChip(
           wrap: false,
@@ -1211,18 +1295,12 @@ class _ProfileFormState extends State<ProfileForm> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       reviewSection('연락처 정보', 0, [
-        Item(
-          fields['contact']!.text,
-          subtitle: fields['phone']!.text,
-          leading: ProfileAvatar(
-            AppScope.read(context).session.current!,
-            photoId: photo,
-          ),
-        ),
+        QuantityRow('이름', fields['contact']!.text, leftRatio: 34),
+        QuantityRow('연락처', fields['phone']!.text, leftRatio: 34),
       ]),
       reviewSection('활동 지역·운영 정보', 2, [
-        Item('도매 픽업 지역', subtitle: fields['pickupArea']!.text),
-        Item('소매 배송 지역', subtitle: fields['deliveryArea']!.text),
+        QuantityRow('도매 픽업 지역', fields['pickupArea']!.text, leftRatio: 42),
+        QuantityRow('소매 배송 지역', fields['deliveryArea']!.text, leftRatio: 42),
         QuantityRow('요청 마감시간', fields['deadline']!.text),
         if (fields['fee']!.text.trim().isNotEmpty)
           QuantityRow('거래 수수료', '${fields['fee']!.text.trim()}원/건'),
@@ -1232,18 +1310,20 @@ class _ProfileFormState extends State<ProfileForm> {
         if (fields['intro']!.text.trim().isNotEmpty)
           Item('소개', subtitle: fields['intro']!.text),
       ]),
-      reviewSection('정산 계좌', 0, [
-        Item(fields['bankName']!.text, subtitle: fields['bankAccount']!.text),
+      reviewSection('정산 계좌', bankStep, [
+        QuantityRow(
+          fields['bankName']!.text,
+          fields['bankAccount']!.text,
+          leftRatio: 34,
+        ),
         QuantityRow('예금주명', fields['bankHolder']!.text),
       ]),
       reviewSection('사입 시장·활동 일정', 3, [
-        Item(
+        QuantityRow(
           '사입 시장',
-          subtitle: selectedMarkets().isEmpty
-              ? '미선택'
-              : selectedMarkets().join(' · '),
+          selectedMarkets().isEmpty ? '미선택' : selectedMarkets().join(' · '),
         ),
-        Item('활동 일정', subtitle: scheduleSummary),
+        QuantityRow('활동 일정', scheduleSummary, leftRatio: 30),
       ]),
     ],
   );
@@ -1311,7 +1391,9 @@ class _ProfileFormState extends State<ProfileForm> {
       retailer ? '상품을 받을 곳을 알려주세요' : '활동 지역을 알려주세요',
       retailer ? '어디에서 사입하시나요?' : '사입 시장과 일정을 알려주세요',
       retailer ? '입력한 정보를 확인해 주세요' : '가입 정보를 확인해 주세요',
-      retailer ? '이용에 필요한 동의를 확인해요' : '동의하고 가입을 마무리해요',
+      '이용에 필요한 동의를 확인해요',
+      '정산받을 계좌를 알려주세요',
+      '사입삼춘에 오신 것을 환영해요!',
     ];
     return TdsBottomSheetProvider(
       controller: bankSheet,
@@ -1331,36 +1413,31 @@ class _ProfileFormState extends State<ProfileForm> {
               ActionButton(
                 !widget.signup
                     ? '저장하기'
-                    : step == 5
-                    ? '가입 완료'
+                    : step == photoStep
+                    ? '사입삼춘 시작하기'
                     : reviewReturnStep != null
                     ? '수정 완료'
                     : '다음',
                 bottom: true,
-                hasPaddingBottom: !widget.signup || retailer,
+                hasPaddingBottom: true,
                 key: ValueKey('profile-submit-$step'),
                 onPressed: submit,
               ),
               if (widget.signup)
                 Padding(
-                  padding: EdgeInsets.symmetric(
+                  padding: const EdgeInsets.symmetric(
                     horizontal: 24,
-                    vertical: retailer ? 8 : 0,
+                    vertical: 8,
                   ),
                   child: TdsTextButton(
                     size: TdsTextButtonSize.small,
                     colorToken: 'grey600',
                     disabled: submitting || navigatingBack,
                     onPressed: leave,
-                    child: retailer
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 12),
-                            child: Text('이전'),
-                          )
-                        : const SizedBox(
-                            height: 44,
-                            child: Center(child: Text('이전')),
-                          ),
+                    child: const SizedBox(
+                      height: 44,
+                      child: Center(child: Text('이전')),
+                    ),
                   ),
                 ),
             ],
@@ -1368,8 +1445,10 @@ class _ProfileFormState extends State<ProfileForm> {
           children: [
             if (widget.signup) ...[
               SignupProgress(
-                current: steps.indexOf(step) + 1,
-                total: steps.length,
+                current: step == photoStep
+                    ? steps.length - 1
+                    : steps.indexOf(step) + 1,
+                total: steps.length - 1,
               ),
               PageHeading(
                 headings[step],
@@ -1383,6 +1462,8 @@ class _ProfileFormState extends State<ProfileForm> {
                   3 =>
                     retailer ? '사장님의 주 거래 시장을 알려주세요' : '주로 활동하시는 시장과 시간을 알려주세요',
                   4 => '작성하신 정보가 맞는지 확인해 주세요',
+                  bankStep => '정산·환불에 사용할 본인 계좌를 입력해 주세요. 거래처에는 공개되지 않아요.',
+                  photoStep => '지금 올리지 않아도 괜찮아요. 나중에 언제든 등록할 수 있어요.',
                   _ => '안전한 서비스 이용을 위해 동의가 필요해요',
                 },
               ),
@@ -1396,36 +1477,6 @@ class _ProfileFormState extends State<ProfileForm> {
                   if (retailer) field('name', '매장명'),
                   field('contact', retailer ? '담당자명' : '이름(실명)'),
                   field('phone', '연락처', placeholder: '010-1234-5678'),
-                  const Section('정산 계좌'),
-                  if (widget.signup)
-                    const Inset(
-                      child: Text(
-                        '정산받을 계좌를 알려주세요',
-                        style: TextStyle(
-                          fontFamily: 'Paperlogy',
-                          fontSize: 18,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.charcoal,
-                        ),
-                      ),
-                    ),
-                  if (!editingUncle)
-                    const Inset(
-                      child: Info('정산·환불에 사용할 본인 계좌를 입력해 주세요. 거래처에는 공개되지 않아요.'),
-                    ),
-                  bankField(),
-                  field(
-                    'bankAccount',
-                    '계좌번호',
-                    numeric: true,
-                    verticalPadding: editingUncle ? 6 : 10,
-                  ),
-                  field(
-                    'bankHolder',
-                    '예금주명',
-                    verticalPadding: editingUncle ? 6 : 10,
-                  ),
-                  if (!editingUncle) profilePhoto(a),
                   if (retailer)
                     Column(
                       key: anchor('salesChannel'),
@@ -1469,18 +1520,41 @@ class _ProfileFormState extends State<ProfileForm> {
                     ),
                 ],
               ),
+            if (show(bankStep))
+              FigmaSurface(
+                radius: 20,
+                children: [
+                  if (!widget.signup) ...[
+                    const Section('정산 계좌'),
+                    if (!editingUncle)
+                      const Inset(
+                        child: Info(
+                          '정산·환불에 사용할 본인 계좌를 입력해 주세요. 거래처에는 공개되지 않아요.',
+                        ),
+                      ),
+                  ],
+                  bankField(),
+                  field(
+                    'bankAccount',
+                    '계좌번호',
+                    numeric: true,
+                    verticalPadding: editingUncle ? 6 : 10,
+                  ),
+                  field(
+                    'bankHolder',
+                    '예금주명',
+                    verticalPadding: editingUncle ? 6 : 10,
+                  ),
+                ],
+              ),
+            if ((widget.signup && step == photoStep) ||
+                (!widget.signup && !editingUncle))
+              FigmaSurface(radius: 20, children: [profilePhoto(a)]),
             if (retailer && show(1))
               FigmaSurface(
                 radius: 20,
                 children: [
                   if (!widget.signup) const Section('사업자 정보'),
-                  field('businessName', '사업자명'),
-                  field(
-                    'businessNumber',
-                    '사업자등록번호',
-                    numeric: true,
-                    placeholder: '111-11-11111',
-                  ),
                   AttachmentField(
                     key: anchor('documentId'),
                     label: '사업자등록증 (필수)',
@@ -1491,6 +1565,13 @@ class _ProfileFormState extends State<ProfileForm> {
                       document = ids.firstOrNull ?? '';
                       changed();
                     },
+                  ),
+                  field('businessName', '사업자명'),
+                  field(
+                    'businessNumber',
+                    '사업자등록번호',
+                    numeric: true,
+                    placeholder: '111-11-11111',
                   ),
                   const Info('서류 제출과 사업자 검증은 별개예요.'),
                 ],
@@ -1544,24 +1625,32 @@ class _ProfileFormState extends State<ProfileForm> {
               ),
             if (widget.signup && step == 4 && !retailer) uncleReview(),
             if (widget.signup && step == 4 && retailer) ...[
-              reviewSection('연락·정산 정보', 0, [
-                Item(
-                  retailer ? fields['name']!.text : fields['contact']!.text,
-                  subtitle:
-                      '${fields['contact']!.text} · ${fields['phone']!.text}',
-                ),
+              reviewSection('연락처 정보', 0, [
+                QuantityRow('매장명', fields['name']!.text, leftRatio: 34),
+                QuantityRow('담당자명', fields['contact']!.text, leftRatio: 34),
+                QuantityRow('연락처', fields['phone']!.text, leftRatio: 34),
                 QuantityRow('역할', a.role!.label),
-                Item(
-                  '정산 계좌',
-                  subtitle:
-                      '${fields['bankName']!.text} ${fields['bankAccount']!.text}',
+              ]),
+              reviewSection('정산 계좌', bankStep, [
+                QuantityRow(
+                  fields['bankName']!.text,
+                  fields['bankAccount']!.text,
+                  leftRatio: 34,
                 ),
                 QuantityRow('예금주명', fields['bankHolder']!.text),
               ]),
               reviewSection('사업자 정보', 1, [
                 QuantityRow('판매 채널', salesChannel, leftRatio: 32),
-                Item('사업자명', subtitle: fields['businessName']!.text),
-                Item('사업자등록번호', subtitle: fields['businessNumber']!.text),
+                QuantityRow(
+                  '사업자명',
+                  fields['businessName']!.text,
+                  leftRatio: 34,
+                ),
+                QuantityRow(
+                  '사업자등록번호',
+                  fields['businessNumber']!.text,
+                  leftRatio: 44,
+                ),
                 QuantityRow('사업자 서류', document.isEmpty ? '미첨부' : '첨부 완료'),
               ]),
               reviewSection('기본 배송지', 2, [
@@ -1576,9 +1665,9 @@ class _ProfileFormState extends State<ProfileForm> {
                 ),
               ]),
               reviewSection('사입 시장', 3, [
-                Item(
+                QuantityRow(
                   '사입 시장',
-                  subtitle: selectedMarkets().isEmpty
+                  selectedMarkets().isEmpty
                       ? '미선택'
                       : selectedMarkets().join(' · '),
                 ),
@@ -1586,6 +1675,18 @@ class _ProfileFormState extends State<ProfileForm> {
             ],
             if (widget.signup && step == 5 && !retailer) uncleConsent(),
             if (widget.signup && step == 5 && retailer) ...[
+              Inset(
+                child: TdsAgreementV3SingleCheckboxField(
+                  '필수 항목 전체 동의',
+                  type: TdsAgreementV3Size.big,
+                  checked: terms && privacy,
+                  withBorder: true,
+                  onCheckedChange: (value) {
+                    terms = privacy = value;
+                    changed();
+                  },
+                ),
+              ),
               FigmaSurface(
                 children: [
                   const Section('필수 동의'),

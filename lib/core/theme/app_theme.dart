@@ -160,7 +160,9 @@ class ProfileInputThemeData extends AppThemeData {
 
   @override
   Color color(String name) =>
-      name == 'greyOpacity50' && !isDark ? TdsPalette.white : super.color(name);
+      (name == 'greyOpacity50' || name == 'opacity100') && !isDark
+      ? TdsPalette.white
+      : super.color(name);
 
   @override
   ProfileInputThemeData copyWith({

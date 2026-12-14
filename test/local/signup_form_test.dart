@@ -100,9 +100,6 @@ void main() {
     await enter(tester, '매장명', '한밭 매장');
     await enter(tester, '담당자명', '홍담당');
     await enter(tester, '연락처', '01012');
-    await enter(tester, '은행명', '우리은행');
-    await enter(tester, '계좌번호', '123-456-789012');
-    await enter(tester, '예금주명', '테스트 담당자');
     await channel(tester, '온라인');
     await channel(tester, '오프라인');
     expect(f.session.current!.s('salesChannel'), '온라인·오프라인 병행');
@@ -139,27 +136,6 @@ void main() {
     );
     expect(tester.widget<TdsTextField>(input('연락처')).hasError, isFalse);
 
-    await tester.ensureVisible(find.byType(ProfileAvatar));
-    expect(
-      tester.getCenter(find.text('프로필 사진 (선택)')).dy,
-      lessThan(tester.getCenter(find.byType(ProfileAvatar)).dy),
-    );
-    expect(
-      tester.getBottomLeft(find.byType(ProfileAvatar)).dy,
-      lessThan(tester.getTopLeft(find.text('프로필 사진 (선택) 첨부')).dy),
-    );
-    await tapButton(tester, '프로필 사진 (선택) 첨부');
-    expect(f.session.current!.s('photoId'), isNotEmpty);
-    expect(
-      find.descendant(
-        of: find.byType(ProfileAvatar),
-        matching: find.byWidgetPredicate(
-          (w) => w is TdsAssetImage && w.bytes != null,
-        ),
-      ),
-      findsOneWidget,
-    );
-
     await tapButton(tester, '다음');
     expect(find.text('사업자 정보를 확인해 주세요'), findsOneWidget);
     expect(find.text('JPG, JPEG, PNG, PDF 파일 · 최대 10MB'), findsOneWidget);
@@ -195,7 +171,7 @@ void main() {
     addTearDown(tester.view.reset);
     final f = _Signup();
     await f.open(tester, AppRole.uncle);
-    expect(find.text('가입 · 1 / 5'), findsOneWidget);
+    expect(find.text('1 / 6'), findsOneWidget);
     expect(input('매장명'), findsNothing);
     expect(input('활동명·업체명'), findsNothing);
     expect(input('담당자명'), findsNothing);
@@ -205,21 +181,26 @@ void main() {
     );
     await enter(tester, '이름(실명)', '김한밭');
     await enter(tester, '연락처', '01098765432');
+    await tapButton(tester, '다음');
+    expect(find.text('2 / 6'), findsOneWidget);
     await enter(tester, '은행명', '우리은행');
     await enter(tester, '계좌번호', '123-456-789012');
     await enter(tester, '예금주명', '테스트 담당자');
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 2 / 5'), findsOneWidget);
+    expect(find.text('3 / 6'), findsOneWidget);
     expect(find.byKey(const ValueKey('pickupArea-selector')), findsOneWidget);
     expect(input('도매 픽업 지역'), findsNothing);
     expect(input('사업자명'), findsNothing);
     await tester.tap(find.text('이전'));
     await settle(tester);
+    expect(find.text('정산받을 계좌를 알려주세요'), findsOneWidget);
+    await tapButton(tester, '이전');
     expect(input('이름(실명)'), findsOneWidget);
     expect(
       tester.widget<TdsTextField>(input('이름(실명)')).controller!.text,
       '김한밭',
     );
+    await tapButton(tester, '다음');
     await tapButton(tester, '다음');
     await selectRegion(tester, 'pickupArea', '서울', district: '중구');
     await selectRegion(tester, 'deliveryArea', '대전', district: '유성구');
@@ -244,6 +225,23 @@ void main() {
     );
     await channel(tester, '그 외');
     await enter(tester, '사입 시장 직접 입력', '평화시장');
+    Future<void> chooseSchedule(String label) async {
+      final selection = find.text(label);
+      await tester.ensureVisible(selection);
+      await tester.tap(selection);
+      await settle(tester);
+    }
+
+    expect(find.byKey(const ValueKey('activity-day-월')), findsNothing);
+    await chooseSchedule('주간 / 남대문 사입');
+    expect(f.session.current!.s('activityStart'), '09:00');
+    expect(f.session.current!.s('activityEnd'), '18:00');
+    expect(f.session.current!.list('activityDays'), ['월', '화', '수', '목', '금']);
+    await chooseSchedule('동대문 야간 사입');
+    expect(f.session.current!.s('activityStart'), '22:00');
+    await chooseSchedule('요일 / 시간 직접 지정하기');
+    await channel(tester, '평일');
+    expect(f.session.current!.list('activityDays'), isEmpty);
     await channel(tester, '평일');
     final weekdayRects = [
       for (final day in ['월', '화', '수', '목', '금', '토', '일'])
@@ -253,7 +251,7 @@ void main() {
     expect(weekdayRects.first.left, greaterThanOrEqualTo(0));
     expect(weekdayRects.last.right, lessThanOrEqualTo(390));
     await channel(tester, '토');
-    await channel(tester, '야간 22–06');
+    expect(f.session.current!.s('activityEnd'), '06:00');
     await settle(tester);
     expect(f.session.current!.data['markets'], ['동대문', '평화시장']);
     expect(f.session.current!.data['activityDays'], [
@@ -306,10 +304,10 @@ void main() {
     expect(find.textContaining('21:30 – 다음 날 05:30'), findsOneWidget);
 
     await tapButton(tester, '다음');
-    expect(find.text('동의하고 가입을 마무리해요'), findsOneWidget);
+    expect(find.text('이용에 필요한 동의를 확인해요'), findsOneWidget);
     expect(find.text('입력한 정보는 자동으로 저장돼요.'), findsNothing);
     expect(find.textContaining('개발용 동의 화면'), findsNothing);
-    await tapButton(tester, '가입 완료');
+    await tapButton(tester, '다음');
     expect(f.session.current!.complete, isFalse);
     for (final label in ['[필수] 서비스 이용 동의 확인', '[필수] 개인정보 처리 동의 확인']) {
       final choice = find.text(label);
@@ -317,7 +315,29 @@ void main() {
       await tester.tap(choice);
       await settle(tester);
     }
-    await tapButton(tester, '가입 완료');
+    await tapButton(tester, '다음');
+    await tester.ensureVisible(find.byType(ProfileAvatar));
+    expect(
+      tester.getCenter(find.text('프로필 사진 (선택)')).dy,
+      lessThan(tester.getCenter(find.byType(ProfileAvatar)).dy),
+    );
+    expect(
+      tester.getBottomLeft(find.byType(ProfileAvatar)).dy,
+      lessThan(tester.getTopLeft(find.text('프로필 사진 등록하기')).dy),
+    );
+    await tapButton(tester, '프로필 사진 등록하기');
+    expect(f.session.current!.s('photoId'), isNotEmpty);
+    expect(
+      find.descendant(
+        of: find.byType(ProfileAvatar),
+        matching: find.byWidgetPredicate(
+          (w) => w is TdsAssetImage && w.bytes != null,
+        ),
+      ),
+      findsOneWidget,
+    );
+    expect(f.session.current!.complete, isFalse);
+    await tapButton(tester, '사입삼춘 시작하기');
     expect(f.session.current!.complete, isTrue);
     expect(f.session.current!.name, '김한밭');
     expect(find.text('받을 대금과 지급 현황을\n놓치지 않아요'), findsOneWidget);
@@ -338,9 +358,6 @@ void main() {
     await enter(tester, '매장명', '이전 매장');
     await enter(tester, '담당자명', '김삼촌');
     await enter(tester, '연락처', '01012345678');
-    await enter(tester, '은행명', '우리은행');
-    await enter(tester, '계좌번호', '123-456-789012');
-    await enter(tester, '예금주명', '테스트 담당자');
     await channel(tester, '온라인');
     await tapButton(tester, '다음');
     await enter(tester, '사업자등록번호', '12345');
@@ -351,7 +368,11 @@ void main() {
     await tester.tap(find.text('사입삼촌'));
     await settle(tester);
     await tapButton(tester, '선택한 역할로 계속');
-    expect(find.text('가입 · 1 / 5'), findsOneWidget);
+    expect(find.text('1 / 6'), findsOneWidget);
+    await tapButton(tester, '다음');
+    await enter(tester, '은행명', '우리은행');
+    await enter(tester, '계좌번호', '123-456-789012');
+    await enter(tester, '예금주명', '테스트 담당자');
     await tapButton(tester, '다음');
     expect(input('사업자등록번호'), findsNothing);
     await selectRegion(tester, 'pickupArea', '서울', district: '중구');
@@ -368,7 +389,10 @@ void main() {
     await settle(tester);
     expect(f.session.current!.b('terms'), isTrue);
     expect(f.session.current!.b('privacy'), isTrue);
-    await tapButton(tester, '가입 완료');
+    await tapButton(tester, '다음');
+    expect(find.text('사입삼춘에 오신 것을 환영해요!'), findsOneWidget);
+    expect(f.session.current!.complete, isFalse);
+    await tapButton(tester, '사입삼춘 시작하기');
     expect(f.session.current!.complete, isTrue);
     expect(f.session.current!.role, AppRole.uncle);
     expect(f.session.current!.name, '김삼촌');
@@ -377,15 +401,16 @@ void main() {
     await f.close(tester);
   });
 
-  for (final width in [320.0, 390.0, 430.0]) {
-    testWidgets('사입삼촌 지역·일정 선택이 너비 $width·큰 글자에 맞는다', (tester) async {
+  for (final width in [320.0, 360.0, 390.0, 430.0]) {
+    testWidgets('사입삼촌 지역·일정 선택이 너비 $width에 맞는다', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = Size(width, 844);
       addTearDown(tester.view.reset);
       final f = _Signup();
-      await f.open(tester, AppRole.uncle, scale: 180);
+      await f.open(tester, AppRole.uncle, scale: width == 360 ? 100 : 180);
       await enter(tester, '이름(실명)', '김한밭');
       await enter(tester, '연락처', '01012345678');
+      await tapButton(tester, '다음');
       await enter(tester, '은행명', '우리은행');
       await enter(tester, '계좌번호', '123-456-789012');
       await enter(tester, '예금주명', '테스트 담당자');
@@ -394,6 +419,9 @@ void main() {
       await selectRegion(tester, 'deliveryArea', '서울');
       await selectTime(tester, '요청 마감시간', '00:00');
       await tapButton(tester, '다음');
+      await tester.ensureVisible(find.text('요일 / 시간 직접 지정하기'));
+      await tester.tap(find.text('요일 / 시간 직접 지정하기'));
+      await settle(tester);
       await channel(tester, '주말');
       await channel(tester, '그 외');
       await enter(tester, '사입 시장 직접 입력', '부산 진시장');

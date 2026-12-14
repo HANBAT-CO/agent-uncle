@@ -780,7 +780,19 @@ bool _colleagueActionEnabled(AppServices app, String peerId) {
 }
 
 class UncleTeamChats extends StatefulWidget {
-  const UncleTeamChats({super.key});
+  const UncleTeamChats({
+    this.query = '',
+    this.showAllInitially = false,
+    super.key,
+  });
+  final bool showAllInitially;
+  final String query;
+
+  static Future<void> addColleague(BuildContext context) async {
+    if (AppScope.read(context).session.current?.role == AppRole.uncle) {
+      await openPage(context, const _AddColleaguePage());
+    }
+  }
 
   @override
   State<UncleTeamChats> createState() => _UncleTeamChatsState();
@@ -792,7 +804,7 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
   final _peerBody = TextEditingController();
 
   bool _restored = false;
-  int _tabIndex = 0;
+  late int _tabIndex = widget.showAllInitially ? -1 : 0;
   String _selectedTeamId = '';
   String _selectedPeerId = '';
 
@@ -933,19 +945,96 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
       _selectedPeerId = peers.first.id;
     }
 
+    final search = widget.query.trim().toLowerCase();
+    final groupRooms = chats
+        .where((row) => row.s('chatType') == 'team')
+        .map((row) => row.s('teamId'))
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final peerRooms = chats
+        .where((row) => row.s('chatType') == 'colleague')
+        .map(
+          (row) =>
+              row.s('senderId') == userId ? row.s('peerId') : row.s('senderId'),
+        )
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    final labels = [
+      '전체 ${groupRooms.length + peerRooms.length}',
+      '단체방 ${groupRooms.length}',
+      '1:1 대화 ${peerRooms.length}',
+    ];
+    final matching = chats.where((row) {
+      final isTeam = row.s('chatType') == 'team';
+      if ((_tabIndex == 0 && !isTeam) || (_tabIndex == 1 && isTeam)) {
+        return false;
+      }
+      if (search.isEmpty) return true;
+      final otherId = row.s('senderId') == userId
+          ? row.s('peerId')
+          : row.s('senderId');
+      final name = isTeam
+          ? _teamLabel(teams, row.s('teamId'))
+          : _displayName(app, otherId);
+      return name.toLowerCase().contains(search) ||
+          teamChatPreview(row.data).toLowerCase().contains(search);
+    }).toList();
+    final noPeers = peers.isEmpty && peerRooms.isEmpty;
+    final noTeams = teams.isEmpty && groupRooms.isEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TdsTab(
-          semanticLabel: '팀 대화 탭',
-          items: [
-            TdsTabItem(text: '팀 단체방', selected: _tabIndex == 0),
-            TdsTabItem(text: '동료 1:1', selected: _tabIndex == 1),
-          ],
-          onChanged: (index) => setState(() => _tabIndex = index),
+        Choices(
+          options: labels,
+          value: labels[_tabIndex + 1],
+          onChanged: (label) =>
+              setState(() => _tabIndex = labels.indexOf(label) - 1),
         ),
-        const TdsSpacing(12),
-        if (_tabIndex == 0) ...[
+        if (search.isNotEmpty && matching.isEmpty)
+          const ListPlaceholder('검색 결과가 없어요', icon: 'search', space: 385)
+        else if (search.isNotEmpty || _tabIndex == -1) ...[
+          if (matching.isEmpty)
+            ListPlaceholder(
+              '아직 팀 대화가 없어요',
+              description: noPeers && noTeams
+                  ? '팀 동료와 연결을 맺고 대화를 시작해 보세요.'
+                  : '단체방이나 1:1 대화를 선택해 메시지를 보내세요.',
+              icon: 'chat',
+              space: 385,
+              action: noPeers && noTeams ? '연결하러 가기' : null,
+              onAction: () => UncleTeamChats.addColleague(context),
+            )
+          else ...[
+            if (matching.any((row) => row.s('chatType') == 'team'))
+              ..._teamChatSections(app, matching, userId, recentOnly: true),
+            if (matching.any((row) => row.s('chatType') == 'colleague'))
+              ..._peerChatSections(app, matching, userId, recentOnly: true),
+          ],
+        ] else if (_tabIndex == 1 && noPeers && !_peerDraft.locked)
+          ListPlaceholder(
+            '아직 1:1 대화를 나눈 동료가 없어요',
+            description: '팀 동료와 연결을 맺고 대화를 시작해 보세요.',
+            action: '연결하러 가기',
+            onAction: () => UncleTeamChats.addColleague(context),
+            icon: 'chat',
+            space: 385,
+          )
+        else if (_tabIndex == 0 && noTeams && !_teamDraft.locked)
+          ListPlaceholder(
+            '아직 팀 단체방이 없어요',
+            description: '먼저 팀에 참여해야 단체방을 사용할 수 있어요.',
+            icon: 'chat',
+            action: '연결하러 가기',
+            onAction: () => openPage(
+              context,
+              const PageFrame(
+                title: '사입 동료 연결',
+                children: [UncleTeamConnections()],
+              ),
+            ),
+            space: 385,
+          )
+        else if (_tabIndex == 0) ...[
           _WorkflowSurface(
             draft: _teamDraft,
             children: [
@@ -1021,8 +1110,9 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
   List<Widget> _teamChatSections(
     AppServices app,
     List<Record> chats,
-    String userId,
-  ) {
+    String userId, {
+    bool recentOnly = false,
+  }) {
     final latest = <String, Record>{};
     for (final row in chats.where((row) => row.s('chatType') == 'team')) {
       final key = row.s('teamId');
@@ -1062,6 +1152,7 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
         );
       }
     }
+    if (recentOnly) return sections;
     final currentTeam = _selectedTeamId;
     if (currentTeam.isEmpty) return sections;
     final thread =
@@ -1115,8 +1206,9 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
   List<Widget> _peerChatSections(
     AppServices app,
     List<Record> chats,
-    String userId,
-  ) {
+    String userId, {
+    bool recentOnly = false,
+  }) {
     final latest = <String, Record>{};
     for (final row in chats.where((row) => row.s('chatType') == 'colleague')) {
       final peerId = row.s('senderId') == userId
@@ -1158,6 +1250,7 @@ class _UncleTeamChatsState extends State<UncleTeamChats>
         );
       }
     }
+    if (recentOnly) return sections;
     final currentPeer = _selectedPeerId;
     if (currentPeer.isEmpty) return sections;
     final thread =

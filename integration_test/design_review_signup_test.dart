@@ -146,20 +146,23 @@ void main() {
     await pumpSignupApp(tester, fixture);
 
     expect(find.byType(ProfileForm), findsOneWidget);
-    expect(find.text('가입 · 1 / 6'), findsOneWidget);
+    expect(find.text('1 / 7'), findsOneWidget);
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 2 / 6'), findsOneWidget);
+    expect(find.text('2 / 7'), findsOneWidget);
     expect(find.text('사업자 정보를 확인해 주세요'), findsOneWidget);
     await capture(tester, 'business-attached');
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 3 / 6'), findsOneWidget);
+    expect(find.text('3 / 7'), findsOneWidget);
     expect(find.text('우편번호 04564'), findsOneWidget);
     await capture(tester, 'delivery-address');
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 4 / 6'), findsOneWidget);
+    expect(find.text('4 / 7'), findsOneWidget);
+    await capture(tester, 'bank');
+    await tapButton(tester, '다음');
+    expect(find.text('5 / 7'), findsOneWidget);
     expect(find.text('어디에서 사입하시나요?'), findsOneWidget);
     await capture(tester, 'market');
 
@@ -168,7 +171,7 @@ void main() {
     await capture(tester, 'market-other');
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 5 / 6'), findsOneWidget);
+    expect(find.text('6 / 7'), findsOneWidget);
     expect(find.text('입력한 정보를 확인해 주세요'), findsOneWidget);
     expect(find.byKey(const ValueKey('review-edit-0')), findsOneWidget);
     expect(find.byKey(const ValueKey('review-edit-1')), findsOneWidget);
@@ -180,11 +183,11 @@ void main() {
     await capture(tester, 'review-bottom');
 
     await tapButton(tester, '다음');
-    expect(find.text('가입 · 6 / 6'), findsOneWidget);
+    expect(find.text('7 / 7'), findsOneWidget);
     expect(find.text('이용에 필요한 동의를 확인해요'), findsOneWidget);
     await capture(tester, 'retailer-agreement');
 
-    await tapButton(tester, '가입 완료');
+    await tapButton(tester, '다음');
     expect(find.text('이용약관 동의가 필요해요.'), findsOneWidget);
     expect(find.text('개인정보 처리방침 동의가 필요해요.'), findsOneWidget);
     await capture(tester, 'agreement-error');

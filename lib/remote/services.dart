@@ -1,7 +1,6 @@
 import 'package:sembast/sembast.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../local/app_services.dart';
-import '../features/auth/data/summary_account.dart';
 import '../features/order_summary/project_transport.dart';
 import 'remote_attachments.dart';
 import 'remote_session.dart';
@@ -22,15 +21,8 @@ Future<AppServices> openRemoteServices(
     session: session,
     workspace: workspace,
     attachments: RemoteAttachmentRepository(store),
-    summaryFor: (owner) => (
-      transport: projectSummaryTransport(client, owner, session.signOut),
-      account: ProjectSummaryAccount(
-        client,
-        owner,
-        session.signOut,
-        clearDevice: (_, id) => store.clearDeletedAccount(id),
-      ),
-    ),
+    summaryFor: (owner) =>
+        projectSummaryTransport(client, owner, session.signOut),
     push: PushNotifications(session),
   );
 }

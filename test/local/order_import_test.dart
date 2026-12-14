@@ -5,6 +5,7 @@ import 'package:agent_uncle/features/order_summary/summary_service.dart';
 import 'package:agent_uncle/local/app_services.dart';
 import 'package:agent_uncle/local/domain/models.dart';
 import 'package:agent_uncle/local/presentation/common.dart';
+import 'package:agent_uncle/local/presentation/entry.dart';
 import 'package:agent_uncle/local/presentation/requests.dart';
 import 'package:agent_uncle/main.dart' as app;
 import 'package:file_selector/file_selector.dart';
@@ -50,59 +51,57 @@ class Launch {
         picks++;
         return [XFile.fromData(bytes, name: 'sample.png', path: 'sample.png')];
       },
-      summaryFor: (owner) => (
-        account: null,
-        transport: ProjectSummaryTransport(
-          project: Uri.https('project.invalid'),
-          publishableKey: 'test-public',
-          accessToken: () async => 'test-session',
-          clientFactory: () => MockClient((request) async {
-            calls++;
-            expect(owner, data.session.current!.id);
-            expect(
-              request.url,
-              Uri.https('project.invalid', '/functions/v1/order-summary'),
-            );
-            final body = jsonDecode(request.body);
-            expect(body['version'], contractVersion);
-            final file = body['files'].single;
-            expect(file, {
-              'id': 'b1-1',
-              'mime': 'image/png',
-              'data': base64Encode(bytes),
-            });
-            final result =
-                jsonDecode(
-                      File(
-                        'test/fixtures/order_summary_response.json',
-                      ).readAsStringSync(),
-                    )
-                    as Json;
-            final rows = (result['rows'] as List).cast<Json>();
-            rows.first.addAll({
-              'address': null,
-              'unit_price': 3000,
-              'amount': 6000,
-              'review': [
-                {'field': 'address', 'reason': '원본에 위치가 없음'},
-              ],
-            });
-            rows[1]['kind'] = 'cancel';
-            rows[2]['kind'] = null;
-            (rows[2]['review'] as List).add({'field': 'kind', 'reason': '미확인'});
-            return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
-          }),
-        ),
+      summaryFor: (owner) => ProjectSummaryTransport(
+        project: Uri.https('project.invalid'),
+        publishableKey: 'test-public',
+        accessToken: () async => 'test-session',
+        clientFactory: () => MockClient((request) async {
+          calls++;
+          expect(owner, data.session.current!.id);
+          expect(
+            request.url,
+            Uri.https('project.invalid', '/functions/v1/order-summary'),
+          );
+          final body = jsonDecode(request.body);
+          expect(body['version'], contractVersion);
+          final file = body['files'].single;
+          expect(file, {
+            'id': 'b1-1',
+            'mime': 'image/png',
+            'data': base64Encode(bytes),
+          });
+          final result =
+              jsonDecode(
+                    File(
+                      'test/fixtures/order_summary_response.json',
+                    ).readAsStringSync(),
+                  )
+                  as Json;
+          final rows = (result['rows'] as List).cast<Json>();
+          rows.first.addAll({
+            'address': null,
+            'unit_price': 3000,
+            'amount': 6000,
+            'review': [
+              {'field': 'address', 'reason': '원본에 위치가 없음'},
+            ],
+          });
+          rows[1]['kind'] = 'cancel';
+          rows[2]['kind'] = null;
+          (rows[2]['review'] as List).add({'field': 'kind', 'reason': '미확인'});
+          return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
+        }),
       ),
     );
-    await t.pumpWidget(app.createApp(initialize: () async => services));
+    await t.pumpWidget(app.LocalBootstrap(initialize: () async => services));
     await t.pump(const Duration(seconds: 1));
     await settle(t);
-    expect(find.text('AI 주문서 가져오기'), findsOneWidget);
+    expect(find.text('AI 주문서'), newAccount ? findsNothing : findsOneWidget);
   }
 
   Future<void> capture(WidgetTester t) async {
-    await tapButton(t, 'AI 주문서 가져오기');
+    await t.tap(find.text('AI 주문서'));
+    await settle(t);
     await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
     await settle(t);
     await t.tap(find.text('사진 보관함'));
@@ -266,10 +265,14 @@ void main() {
     await launch.close(t);
   });
 
-  testWidgets('홈의 직접 입력은 기존 도매처 요청으로 전송하고 AI를 호출하지 않는다', (t) async {
+  testWidgets('기존 업무 탭 사입하기는 도매처 요청을 보내고 AI를 호출하지 않는다', (t) async {
     final launch = Launch();
     await launch.start(t);
-    await tapButton(t, '직접 입력');
+    await t.tap(find.widgetWithText(TdsTextButton, '업무'));
+    await settle(t);
+    await t.tap(find.widgetWithText(TdsButton, '사입하기'));
+    await settle(t);
+    expect(find.byType(RequestEditor), findsOneWidget);
     await enter(t, '도매처 이름', '합성 수기 도매처');
     await enter(t, '위치', '가상 1층');
     await payment(t);
@@ -287,24 +290,33 @@ void main() {
     await launch.start(t, uncle: true);
     expect(find.text('직접 입력'), findsNothing);
     await launch.capture(t);
-    expect(find.text('AI 주문서 요약'), findsOneWidget);
+    expect(find.text('돌아가기'), findsOneWidget);
     expect(find.text('사입 요청 검토'), findsNothing);
     expect(find.byType(RequestEditor), findsNothing);
     await launch.close(t);
   });
 
-  testWidgets('가입 전 기존 요약 계정도 분석할 수 있고 계정 교체 시 결과를 비운다', (t) async {
+  testWidgets('가입 전에는 역할 선택을 유지하고 AI 화면에서 원래 내 정보 탭으로 돌아간다', (t) async {
     final launch = Launch();
     await launch.start(t, newAccount: true);
     expect(find.text('역할 선택'), findsOneWidget);
-    await launch.capture(t);
-    expect(find.text('사입 요청 검토'), findsNothing);
-    expect(launch.services.summaryHistory.results, isNotEmpty);
-    await tapButton(t, '돌아가기');
+    expect(find.text('AI 주문서'), findsNothing);
     await t.runAsync(() => launch.data.session.signIn(launch.data.retailer));
     await settle(t);
+    await launch.capture(t);
+    await t.tap(find.byType(TdsTopNavigationBackButton).first);
+    await settle(t);
+    expect(launch.services.summaryHistory.results, isNotEmpty);
+    await t.tap(find.widgetWithText(TdsTextButton, '내 정보').first);
+    await settle(t);
+    expect(find.byType(MyPage), findsOneWidget);
+    expect(find.text('알림 설정'), findsOneWidget);
+    expect(find.text('계정 연결 정보'), findsOneWidget);
+    expect(find.text('회원 탈퇴'), findsOneWidget);
+    await t.runAsync(() => launch.data.session.signIn(launch.data.uncle));
+    await settle(t);
     expect(launch.services.summaryHistory.results, isEmpty);
-    expect(find.text('직접 입력'), findsOneWidget);
+    expect(find.text('AI 주문서'), findsOneWidget);
     await launch.close(t);
   });
 
@@ -332,7 +344,7 @@ void main() {
       }),
     );
     await settle(t);
-    final home = t.element(find.text('직접 입력'));
+    final home = t.element(find.text('AI 주문서'));
     openPage<void>(home, const RequestEditor(draftId: 'retry-item'));
     await settle(t);
     expect(find.text('합성 보관 상품'), findsOneWidget);

@@ -7,11 +7,8 @@ import 'data/local_workspace.dart';
 import 'domain/models.dart';
 import 'domain/payments.dart';
 import '../remote/push_notifications.dart';
-import '../features/auth/data/summary_account.dart';
 import '../features/order_summary/order_candidate.dart';
 import '../features/order_summary/summary_service.dart';
-
-typedef SummaryAccess = ({SummaryTransport transport, SummaryAccount? account});
 
 class AppServices extends ChangeNotifier {
   AppServices({
@@ -38,7 +35,7 @@ class AppServices extends ChangeNotifier {
   final AttachmentRepository attachments;
   final PaymentService payments;
   final PushNotifications? push;
-  final SummaryAccess Function(String owner)? summaryFor;
+  final SummaryTransport Function(String owner)? summaryFor;
   final FilePicker orderPicker;
   String? _owner;
   SummaryHistory _history = SummaryHistory();

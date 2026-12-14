@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
 import '../../features/order_summary/order_candidate.dart';
 import '../../features/order_summary/summary_app.dart';
@@ -9,7 +10,8 @@ import 'common.dart';
 import 'requests.dart';
 
 class OrderImport extends StatelessWidget {
-  const OrderImport({super.key});
+  const OrderImport({super.key, required this.onProfile});
+  final VoidCallback onProfile;
   Future<void> open(BuildContext context, AppServices app, Account user) async {
     final access = app.summaryFor!(user.id);
     final history = app.summaryHistory;
@@ -24,9 +26,12 @@ class OrderImport extends StatelessWidget {
       OrderSummaryApp(
         history: history,
         picker: app.orderPicker,
-        transport: access.transport,
-        account: access.account,
-        signOut: access.account == null ? null : app.session.signOut,
+        transport: access,
+        onProfile: () {
+          if (!context.mounted || history != app.summaryHistory) return;
+          Navigator.of(context).pop();
+          onProfile();
+        },
         onClose: () => Navigator.of(context).pop(),
         onReview: user.complete && user.role == AppRole.retailer
             ? review
@@ -39,24 +44,17 @@ class OrderImport extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final user = app.session.current;
-    if (user == null || user.b('deletionPending')) {
+    if (user == null ||
+        !user.complete ||
+        user.b('deletionPending') ||
+        app.summaryFor == null) {
       return const SizedBox.shrink();
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (app.summaryFor != null)
-          ActionButton(
-            'AI 주문서 가져오기',
-            onPressed: () => open(context, app, user),
-          ),
-        if (user.complete && user.role == AppRole.retailer)
-          ActionButton(
-            '직접 입력',
-            weak: app.summaryFor != null,
-            onPressed: () => openPage(context, const RequestEditor()),
-          ),
-      ],
+    return TdsTextButton(
+      size: TdsTextButtonSize.small,
+      semanticLabel: 'AI 주문서 가져오기',
+      onPressed: () => open(context, app, user),
+      child: const Text('AI 주문서'),
     );
   }
 }

@@ -16,11 +16,13 @@ class OrderSummaryApp extends StatelessWidget {
     this.account,
     this.history,
     this.onClose,
+    this.onProfile,
     this.onReview,
     super.key,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
+  final VoidCallback? onProfile;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
@@ -35,6 +37,7 @@ class OrderSummaryApp extends StatelessWidget {
       account: account,
       history: history,
       onClose: onClose,
+      onProfile: onProfile,
       onReview: onReview,
     ),
   );
@@ -71,10 +74,12 @@ class _SummaryHome extends StatefulWidget {
     this.account,
     this.history,
     this.onClose,
+    this.onProfile,
     this.onReview,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
+  final VoidCallback? onProfile;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
@@ -183,7 +188,13 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       fit: BoxFit.cover,
                       filterQuality: FilterQuality.medium,
                     ),
-                  if (widget.signOut == null)
+                  if (widget.onProfile != null)
+                    TdsTextButton(
+                      size: TdsTextButtonSize.small,
+                      onPressed: widget.onProfile,
+                      child: const Text('내 정보'),
+                    )
+                  else if (widget.signOut == null)
                     Text('AI 주문서 요약', style: type(16, bold: true))
                   else
                     PopupMenuButton<String>(

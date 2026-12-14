@@ -1,11 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'legacy_bootstrap.dart';
-import 'local/app_services.dart';
 
-void main() {
+export 'legacy_bootstrap.dart' show LocalBootstrap;
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(createApp());
+  runApp(const LocalBootstrap());
 }
-
-Widget createApp({Future<AppServices> Function()? initialize}) =>
-    LocalBootstrap(initialize: initialize);

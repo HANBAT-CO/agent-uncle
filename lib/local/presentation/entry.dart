@@ -16,7 +16,6 @@ import 'address_search.dart';
 import 'account_deletion.dart';
 import 'common.dart';
 import 'home.dart';
-import 'order_import.dart';
 import 'payment_management.dart';
 import 'profile_avatar.dart';
 import 'profile_time_field.dart';
@@ -127,7 +126,7 @@ class SocialLoginPage extends StatelessWidget {
         ),
         const PageHeading(
           '사입의 시작부터 수령까지',
-          description: '캡처나 엑셀로 주문서를 정리하고,\n직접 검토한 상품만 사입 요청해요.',
+          description: '도매처 위치를 보내고,\n사입·수령·청구 흐름을 함께 확인해요.',
         ),
         const TdsSpacing(32),
         const FigmaSurface(
@@ -1318,10 +1317,6 @@ class _ProfileFormState extends State<ProfileForm> {
             ],
           ),
           children: [
-            if (widget.signup &&
-                step == 0 &&
-                AppScope.of(context).summaryFor != null)
-              const OrderImport(),
             if (widget.signup)
               PageHeading(
                 headings[step],

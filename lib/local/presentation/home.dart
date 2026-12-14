@@ -11,6 +11,7 @@ import '../domain/models.dart';
 import 'common.dart';
 import 'entry.dart';
 import 'foreground_notices.dart';
+import 'order_import.dart';
 import 'retailer_home.dart';
 import 'retailer_orders.dart';
 import 'retailer_purchase.dart';
@@ -613,12 +614,19 @@ class HomeTabPage extends StatelessWidget {
       navigationLeading: isHome ? const AppLogo(width: 40) : null,
       navigationSubtitle: isHome ? a.role!.label : null,
       trailing: isHome
-          ? TdsGlassIconButton(
-              semanticLabel: '알림',
-              symbol: 'bell',
-              icon: const FigmaIcon('bell'),
-              unreadCount: notices,
-              onPressed: () => openPage(context, const NoticesPage()),
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (app.summaryFor != null)
+                  OrderImport(onProfile: () => onTab(AppTab.profile.index)),
+                TdsGlassIconButton(
+                  semanticLabel: '알림',
+                  symbol: 'bell',
+                  icon: const FigmaIcon('bell'),
+                  unreadCount: notices,
+                  onPressed: () => openPage(context, const NoticesPage()),
+                ),
+              ],
             )
           : a.role == AppRole.retailer && index == AppTab.business.index
           ? TdsButton(

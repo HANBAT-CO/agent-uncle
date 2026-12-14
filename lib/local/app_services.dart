@@ -7,6 +7,11 @@ import 'data/local_workspace.dart';
 import 'domain/models.dart';
 import 'domain/payments.dart';
 import '../remote/push_notifications.dart';
+import '../features/auth/data/summary_account.dart';
+import '../features/order_summary/order_candidate.dart';
+import '../features/order_summary/summary_service.dart';
+
+typedef SummaryAccess = ({SummaryTransport transport, SummaryAccount? account});
 
 class AppServices extends ChangeNotifier {
   AppServices({
@@ -14,13 +19,16 @@ class AppServices extends ChangeNotifier {
     required this.workspace,
     required this.attachments,
     this.push,
+    this.summaryFor,
+    this.orderPicker = pickOrderFiles,
     PaymentGateway paymentGateway = const UnconnectedPaymentGateway(),
   }) : payments = PaymentService(
          session: session,
          workspace: workspace,
          gateway: paymentGateway,
        ) {
-    session.addListener(notifyListeners);
+    _owner = session.current?.id;
+    session.addListener(_sessionChanged);
     workspace.addListener(notifyListeners);
     push?.addListener(notifyListeners);
     push?.start();
@@ -30,6 +38,21 @@ class AppServices extends ChangeNotifier {
   final AttachmentRepository attachments;
   final PaymentService payments;
   final PushNotifications? push;
+  final SummaryAccess Function(String owner)? summaryFor;
+  final FilePicker orderPicker;
+  String? _owner;
+  SummaryHistory _history = SummaryHistory();
+  SummaryHistory get summaryHistory => _history;
+
+  void _sessionChanged() {
+    final current = session.current;
+    if (current?.id != _owner || current?.b('deletionPending') == true) {
+      _owner = current?.id;
+      _history = SummaryHistory();
+    }
+    notifyListeners();
+  }
+
   static Future<AppServices> local(Database database) async {
     final store = LocalStore(database);
     await store.initialize();
@@ -46,7 +69,7 @@ class AppServices extends ChangeNotifier {
   void dispose() {
     push?.removeListener(notifyListeners);
     push?.dispose();
-    session.removeListener(notifyListeners);
+    session.removeListener(_sessionChanged);
     workspace.removeListener(notifyListeners);
     session.dispose();
     workspace.dispose();

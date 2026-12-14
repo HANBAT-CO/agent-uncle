@@ -1,7 +1,11 @@
 import 'package:flutter/widgets.dart';
-import 'features/order_summary/summary_session.dart';
+import 'legacy_bootstrap.dart';
+import 'local/app_services.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const SummarySessionApp());
+  runApp(createApp());
 }
+
+Widget createApp({Future<AppServices> Function()? initialize}) =>
+    LocalBootstrap(initialize: initialize);

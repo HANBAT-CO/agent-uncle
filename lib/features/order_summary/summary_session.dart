@@ -5,7 +5,7 @@ import '../auth/data/supabase_auth_repository.dart';
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';
 import 'summary_app.dart';
-import 'summary_service.dart';
+import 'project_transport.dart';
 import 'summary_style.dart';
 
 class SummarySessionApp extends StatefulWidget {
@@ -62,21 +62,7 @@ class _SummarySessionAppState extends State<SummarySessionApp> {
             child: OrderSummaryApp(
               account: account,
               signOut: auth.signOut,
-              transport: ProjectSummaryTransport(
-                project: Uri.parse(SupabaseConfig.url),
-                publishableKey: SupabaseConfig.publishableKey,
-                onSessionExpired: auth.signOut,
-                accessToken: () async {
-                  var session = client.auth.currentSession;
-                  if (session == null || session.user.id != userId) return null;
-                  if (session.isExpired) {
-                    session = (await client.auth.refreshSession()).session;
-                  }
-                  return session?.user.id == userId
-                      ? session?.accessToken
-                      : null;
-                },
-              ),
+              transport: projectSummaryTransport(client, userId, auth.signOut),
             ),
           );
         },

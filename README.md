@@ -1,17 +1,17 @@
 # 사입삼춘 (Agent Uncle)
 
-현재 진입점 `lib/main.dart`는 카톡 캡처와 엑셀에서 사입 주문서 후보를 추출해 검토하는 Flutter 앱입니다.
+기본 진입점 `lib/main.dart`에서 로그인하면 역할별 홈의 첫 버튼으로 **AI 주문서 가져오기**를 열 수 있습니다.
+소매업자는 카톡 캡처나 엑셀에서 추출한 품목을 한 행씩 수정하고 최종 확인한 뒤 사입 요청을 보냅니다.
+**직접 입력**과 업무 탭의 **사입하기**에서는 기존 도매처 요청을 작성합니다.
 Supabase Auth·Edge Function, 서버 측 OpenAI Responses API, 합성 미리보기와 Figma 기준은 [주문서 요약 실행 안내](docs/order-summary.md)에 있습니다.
 최근 결과 보관용 SQL 초안과 기존 서비스 의존성은 [요약 DB 안내](docs/order-summary-db.md)에 있습니다.
 
-## 기존 앱 기록
-
-아래는 기준 develop의 실행·운영 기록입니다. 이 브랜치의 기본 진입점은 위 요약 앱을 엽니다.
+## 사입 업무
 
 소매업자와 사입삼촌의 사입 요청·대화·확보·미송·전달·수령 기록을 관리하는 Flutter 앱입니다.
 기존 `tds_mobile_flutter` 컴포넌트와 `assets/fonts`의 Paperlogy를 사용합니다.
 
-### 기존 앱 실행 기록
+### 실행
 
 ```sh
 flutter pub get
@@ -29,6 +29,8 @@ flutter run --target lib/main.dart -d chrome --web-port 5188
 flutter run --target lib/main.dart --dart-define=LOCAL_MODE=true
 ```
 
+로컬 모드에서는 서버에 파일을 보내지 않으며 AI 버튼을 표시하지 않습니다. 합성 자료로 두 경로를 함께 검증하려면
+`flutter test --no-pub test/local/order_import_test.dart`를 실행하세요.
 서버 모드로 로컬 테스트 계정이나 거래를 자동 이관하지 않습니다.
 [서버 구성·배포·검증 안내](docs/supabase.md), [로컬 앱 안내](docs/local-app.md)를 참고하세요.
 가입 연락처 중복 확인, 주소 검색, 공개 코드·거래처 검색과 사진 첨부는 [QA 기능 연동 안내](docs/partner-directory.md)에 정리했습니다.
@@ -48,7 +50,7 @@ Conductor에서 Codex 보조 작업을 실행할 때는 [인증 실행기 안내
 iOS APNs·Live Activities와 Android FCM 알림 구현 및 운영 연결 절차는
 [원격 알림 안내](docs/push-notifications.md)를 참고하세요. 운영 키 연결과 발송 워커 배포가 필요합니다.
 
-### 기존 앱 환경 설정
+### 환경 설정
 
 `lib/core/config/supabase_config.dart`에 프로젝트의 공개 URL과 publishable key가 있습니다.
 다른 환경은 빌드 옵션으로 지정할 수 있습니다.

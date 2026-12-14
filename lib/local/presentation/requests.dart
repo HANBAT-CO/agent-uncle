@@ -4,6 +4,7 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../core/address/address_models.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/navigation/app_page_route.dart';
+import '../../features/order_summary/order_candidate.dart';
 import '../app_services.dart';
 import '../domain/convenience_models.dart';
 import '../domain/models.dart';
@@ -301,8 +302,15 @@ List<Widget> _wholesalerDetailItems(
 }
 
 class RequestEditor extends StatefulWidget {
-  const RequestEditor({this.draftId, this.requestId, this.peerId, super.key});
+  const RequestEditor({
+    this.draftId,
+    this.requestId,
+    this.peerId,
+    this.candidate,
+    super.key,
+  }) : assert(candidate == null || (requestId == null && draftId == null));
   final String? draftId, requestId, peerId;
+  final OrderCandidate? candidate;
   @override
   State<RequestEditor> createState() => _RequestEditorState();
 }
@@ -320,13 +328,21 @@ class _RequestEditorState extends State<RequestEditor> {
   bool ready = false, leaving = false, savingToLeave = false;
   bool draftExists = false;
   bool get editing => widget.requestId != null;
+  bool get itemized => initialData['requestType'] == 'product';
+  bool get autoSave => !editing && !itemized;
+  late final String owner;
+  bool sending = false;
+  String orderChoice = '';
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (ready) return;
     ready = true;
     final app = AppScope.read(context);
-    id = widget.requestId ?? widget.draftId ?? newId();
+    owner = app.session.current!.id;
+    final candidate = widget.candidate;
+    id = widget.requestId ?? widget.draftId ?? candidate?.id ?? newId();
+    if (candidate != null) operation = candidate.operation;
     final data = editing
         ? app.workspace.request(id)?.data
         : app.workspace
@@ -334,7 +350,12 @@ class _RequestEditorState extends State<RequestEditor> {
               .where((r) => r.id == id)
               .firstOrNull
               ?.data;
-    initialData = data == null ? <String, Object?>{} : {...data};
+    initialData = data == null
+        ? (candidate?.seed(app.session.current!) ?? <String, Object?>{})
+        : {...data};
+    if (candidate == null || candidate.row['kind'] == 'order') {
+      orderChoice = '새 주문';
+    }
     draftExists = !editing && data != null;
     peer = textOf(initialData, 'uncleId', widget.peerId ?? '');
     if (peer.isEmpty && app.workspace.partners.length == 1) {
@@ -342,7 +363,19 @@ class _RequestEditorState extends State<RequestEditor> {
     }
     photos = stringsOf(initialData, 'photos');
     version = numberOf(initialData, 'version');
-    for (final e in {'product': '', 'option': '', 'quantity': '1'}.entries) {
+    for (final e in {
+      'product': '',
+      'option': '',
+      'quantity': itemized ? '' : '1',
+      if (itemized) ...{
+        'market': '',
+        'unit_price': '',
+        'amount': '',
+        'address': '',
+        'addressDetail': '',
+        'note': '',
+      },
+    }.entries) {
       fields[e.key] = TextEditingController(
         text: initialData.containsKey(e.key)
             ? '${initialData[e.key]}'
@@ -383,7 +416,7 @@ class _RequestEditorState extends State<RequestEditor> {
       }
     });
     saver!.addListener(refresh);
-    if (!editing) {
+    if (autoSave) {
       tabGuard = TabSaveScope.of(context);
       tabGuard?.save = flush;
     }
@@ -490,6 +523,13 @@ class _RequestEditorState extends State<RequestEditor> {
       preserveEmpty: preserveEmptyWholesalers,
     );
     final first = wholesalers.firstOrNull ?? <String, Object?>{};
+    String input(String key) => fields[key]!.text.trim();
+    if (itemized && input('market').isNotEmpty) {
+      final location = textOf(first, 'location');
+      if (!location.startsWith(input('market'))) {
+        first['location'] = "${input('market')} $location";
+      }
+    }
     final destinationOverride = initialData['destinationOverride'] == true;
     final payload = <String, Object?>{
       'wholesalers': wholesalers,
@@ -497,16 +537,24 @@ class _RequestEditorState extends State<RequestEditor> {
       'location': textOf(first, 'location').trim(),
       'product': fields['product']!.text.trim(),
       'option': fields['option']!.text.trim(),
-      'quantity': int.tryParse(fields['quantity']!.text) ?? 1,
+      'quantity': itemized
+          ? orderInteger(input('quantity'), '수량', quantity: true)
+          : int.tryParse(fields['quantity']!.text) ?? 1,
       'uncleId': peer,
       'photos': photos,
-      'address': destinationOverride
+      'address': itemized
+          ? input('address')
+          : destinationOverride
           ? textOf(initialData, 'address', current.s('address'))
           : current.s('address'),
-      'addressDetail': destinationOverride
+      'addressDetail': itemized
+          ? input('addressDetail')
+          : destinationOverride
           ? textOf(initialData, 'addressDetail', current.s('addressDetail'))
           : current.s('addressDetail'),
-      'note': current.s('deliveryNote'),
+      'note': itemized
+          ? orderNote(input('note'), input('unit_price'), input('amount'))
+          : current.s('deliveryNote'),
     };
     for (final key in const [
       'receivingShop',
@@ -517,7 +565,7 @@ class _RequestEditorState extends State<RequestEditor> {
         payload[key] = initialData[key];
       }
     }
-    if (editing && !isWholesalerOnlyRequest(initialData)) {
+    if (itemized || (editing && !isWholesalerOnlyRequest(initialData))) {
       if (initialData.containsKey('requestType')) {
         payload['requestType'] = initialData['requestType'];
       }
@@ -528,7 +576,7 @@ class _RequestEditorState extends State<RequestEditor> {
   }
 
   void changed() {
-    if (!editing) {
+    if (autoSave) {
       saver!.change(values());
     }
     setState(() {});
@@ -548,10 +596,10 @@ class _RequestEditorState extends State<RequestEditor> {
   }
 
   Future<void> leave() async {
-    if (leaving || savingToLeave) return;
+    if (leaving || savingToLeave || sending) return;
     savingToLeave = true;
     try {
-      if (!editing) {
+      if (autoSave) {
         try {
           await flush();
         } catch (_) {
@@ -589,15 +637,22 @@ class _RequestEditorState extends State<RequestEditor> {
       saver!.error ??
       (saver!.saving ? '저장 중…' : (draftExists ? '초안 저장됨' : null));
 
-  String requestSummary(Account? selected) {
+  String requestSummary(Account? selected, Data payload) {
     final lines = <String>['담당: ${selected?.name ?? '미선택'}'];
-    final wholesalers = wholesalerValues(
-      preserveEmpty: false,
+    final wholesalers = requestWholesalers(
+      payload,
     ).where(_hasWholesalerValue).toList();
     for (var i = 0; i < wholesalers.length; i++) {
       lines.add(
         '도매처 ${i + 1}: ${_wholesalerLabel(wholesalers[i], fallback: '미입력')} (${_summaryPaymentModeLabel(textOf(wholesalers[i], 'paymentMode'))})',
       );
+    }
+    if (itemized) {
+      lines.addAll([
+        "${payload['product']} · ${payload['option']} · ${payload['quantity']}개",
+        "수령지: ${payload['address']} ${payload['addressDetail']}",
+        if (textOf(payload, 'note').isNotEmpty) textOf(payload, 'note'),
+      ]);
     }
     return lines.join('\n');
   }
@@ -619,28 +674,69 @@ class _RequestEditorState extends State<RequestEditor> {
   }
 
   Future<void> submit(AppServices app, Account? selected) async {
+    if (sending || leaving) return;
+    if (itemized) {
+      if (orderChoice != '새 주문') {
+        throw const AppFailure('원본에서 새 주문인지 확인해 주세요.');
+      }
+      for (final entry in const {
+        'product': '상품명',
+        'option': '옵션',
+        'address': '수령지',
+        'addressDetail': '상세주소',
+      }.entries) {
+        if (fields[entry.key]!.text.trim().isEmpty) {
+          throw AppFailure('${entry.value} 항목을 입력해 주세요.');
+        }
+      }
+    }
     if (selected == null || peer.isEmpty) {
       throw const AppFailure('담당 사입삼촌을 선택해 주세요.');
     }
     if (wholesalerError != null) throw AppFailure(wholesalerError!);
-    if (!editing) {
+    if (autoSave) {
       saver!.change(values());
       await saver!.flush();
     }
     if (!mounted) return;
+    final payload = values(preserveEmptyWholesalers: false);
     final confirmed = await confirm(
       context,
       editing ? '이 내용으로 수정할까요?' : '요청을 보낼까요?',
-      requestSummary(selected),
+      requestSummary(selected, payload),
     );
     if (!confirmed || !mounted) return;
-    final payload = values(preserveEmptyWholesalers: false);
-    if (editing) {
-      await app.workspace.updateRequest(id, payload, version, operation);
-    } else {
-      saver!.change(payload);
-      await saver!.flush();
-      await app.workspace.sendDraft(id, operation);
+    void checkOwner() {
+      final current = app.session.current;
+      if (current == null ||
+          current.id != owner ||
+          current.role != AppRole.retailer ||
+          !current.complete ||
+          current.b('deletionPending')) {
+        throw const AppFailure('계정이 변경됐어요. 다시 로그인해 주세요.');
+      }
+    }
+
+    checkOwner();
+    setState(() => sending = true);
+    try {
+      if (editing) {
+        await app.workspace.updateRequest(id, payload, version, operation);
+      } else {
+        if (itemized) {
+          // 검토 중에는 쓰지 않는다. 확인한 스냅샷만 기존 상품 요청으로 전송한다.
+          await app.workspace.saveDraft(id, payload);
+        } else {
+          saver!.change(payload);
+          await saver!.flush();
+        }
+        if (!mounted) return;
+        checkOwner();
+        await app.workspace.sendDraft(id, operation);
+        widget.candidate?.sent = true;
+      }
+    } finally {
+      if (mounted) setState(() => sending = false);
     }
     if (!mounted) return;
     setState(() => leaving = true);
@@ -671,14 +767,21 @@ class _RequestEditorState extends State<RequestEditor> {
       // iOS는 canPop이 false이면 제스처 콜백도 호출하지 않는다.
       // 자동저장이 끝난 초안은 바로 돌아가고, 미저장/실패 상태는 보존한다.
       canPop:
-          leaving ||
-          editing ||
-          (!saver!.saving && saver!.pending == null && saver!.error == null),
+          !sending &&
+          (leaving ||
+              !autoSave ||
+              (!saver!.saving &&
+                  saver!.pending == null &&
+                  saver!.error == null)),
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) leave();
       },
       child: PageFrame(
-        title: editing ? '요청 내용 수정' : '새 사입 요청',
+        title: editing
+            ? '요청 내용 수정'
+            : itemized
+            ? '상품 요청 검토'
+            : '새 사입 요청',
         showHeaderDivider: false,
         bottom: Column(
           mainAxisSize: MainAxisSize.min,
@@ -696,13 +799,46 @@ class _RequestEditorState extends State<RequestEditor> {
                 colorToken: 'grey700',
                 onPressed: leave,
                 child: Text(
-                  editing || !_hasDraftContent(values()) ? '닫기' : '초안 저장 후 닫기',
+                  !autoSave || !_hasDraftContent(values())
+                      ? '닫기'
+                      : '초안 저장 후 닫기',
                 ),
               ),
             ),
           ],
         ),
         children: [
+          if (itemized) ...[
+            if (widget.candidate case final candidate?) ...[
+              Info(candidate.evidence),
+              for (final reason in candidate.reasons) Info(reason, error: true),
+              if (candidate.row['kind'] == null) ...[
+                const Section('거래 구분 확인'),
+                Choices(
+                  options: const ['새 주문', '주문 아님'],
+                  value: orderChoice,
+                  onChanged: (next) => setState(() => orderChoice = next),
+                ),
+              ],
+            ],
+            const Section('상품 정보'),
+            Field('상품명', controller: fields['product']!),
+            Field(
+              '옵션',
+              controller: fields['option']!,
+              placeholder: '색상 / 사이즈 또는 옵션 없음',
+            ),
+            Field('요청 수량', controller: fields['quantity']!, numeric: true),
+            if (widget.candidate != null && !draftExists) ...[
+              const Info('확인한 단가와 금액만 메모에 남겨요. 청구나 결제에는 반영되지 않아요.'),
+              Field('단가 (원)', controller: fields['unit_price']!, numeric: true),
+              Field('금액 (원)', controller: fields['amount']!, numeric: true),
+            ],
+            const Section('수령 정보'),
+            Field('수령지', controller: fields['address']!),
+            Field('상세주소', controller: fields['addressDetail']!),
+            Field('요청 메모', controller: fields['note']!, multiline: true),
+          ],
           const Section('담당 사입삼촌'),
           if (selected == null)
             FigmaSurface(
@@ -729,19 +865,22 @@ class _RequestEditorState extends State<RequestEditor> {
               ),
             ),
           const Section('도매처'),
-          ProfileInputTheme(
-            child: FigmaSurface(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              children: [
-                Item(
-                  '즐겨찾기 도매처 불러오기',
-                  leading: const FigmaIcon('store'),
-                  subtitle: '입력한 내용은 유지하고, 빈 칸만 채워요.',
-                  onTap: chooseFavoriteWholesalers,
-                ),
-              ],
+          if (itemized && widget.candidate != null && !draftExists)
+            Field('시장', controller: fields['market']!),
+          if (!itemized)
+            ProfileInputTheme(
+              child: FigmaSurface(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                children: [
+                  Item(
+                    '즐겨찾기 도매처 불러오기',
+                    leading: const FigmaIcon('store'),
+                    subtitle: '입력한 내용은 유지하고, 빈 칸만 채워요.',
+                    onTap: chooseFavoriteWholesalers,
+                  ),
+                ],
+              ),
             ),
-          ),
           ProfileInputTheme(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -810,12 +949,13 @@ class _RequestEditorState extends State<RequestEditor> {
                             },
                             padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
                           ),
-                          ActionButton(
-                            favorite == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
-                            key: ValueKey(wholesalerFields[i]),
-                            weak: true,
-                            onPressed: () => toggleFavorite(app, i),
-                          ),
+                          if (!itemized)
+                            ActionButton(
+                              favorite == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
+                              key: ValueKey(wholesalerFields[i]),
+                              weak: true,
+                              onPressed: () => toggleFavorite(app, i),
+                            ),
                           if (wholesalerFields.length > 1)
                             Inset(
                               padding: const EdgeInsets.symmetric(
@@ -836,16 +976,16 @@ class _RequestEditorState extends State<RequestEditor> {
               ],
             ),
           ),
-          if (wholesalerFields.length < maxRequestWholesalers)
+          if (!itemized && wholesalerFields.length < maxRequestWholesalers)
             ActionButton(
               '도매처 추가 (${wholesalerFields.length}/$maxRequestWholesalers)',
               icon: 'plus',
               weak: true,
               onPressed: addWholesaler,
             )
-          else
+          else if (!itemized)
             const Info('도매처는 최대 10곳까지 입력할 수 있어요.'),
-          if (!editing && draftStatus != null)
+          if (autoSave && draftStatus != null)
             Info(draftStatus, error: saver!.error != null),
           if (saver!.error != null)
             ActionButton(
@@ -1245,6 +1385,22 @@ class RequestDetailPage extends StatelessWidget {
           ],
         ),
         Info(detailInfo),
+        if (r.s('requestType') == 'product')
+          FigmaSurface(
+            children: [
+              Item(
+                r.s('product'),
+                subtitle: "${r.s('option')} · ${r.quantity}개",
+              ),
+              if (wholesalers.isNotEmpty)
+                Item(
+                  '결제 방식',
+                  subtitle: _summaryPaymentModeLabel(
+                    textOf(wholesalers.first, 'paymentMode'),
+                  ),
+                ),
+            ],
+          ),
         if (completionComplete) ...[
           const Section('입금·정산'),
           FigmaSurface(

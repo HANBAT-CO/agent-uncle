@@ -110,6 +110,7 @@ class _ProfileState extends State<_ProfilePage> {
     var value = initial;
     final name = await showDialog<String>(
       context: context,
+      useRootNavigator: false,
       builder: (dialog) => AlertDialog(
         title: const Text('앱 표시 이름'),
         content: TextFormField(
@@ -230,6 +231,7 @@ class _AccountDeletionState extends State<AccountDeletionScreen> {
     try {
       final confirmed = await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (dialog) => AlertDialog(
           title: const Text('정말 탈퇴할까요?'),
           content: const Text('계정 이용이 중단되고 삭제된 정보는 복구할 수 없어요.'),

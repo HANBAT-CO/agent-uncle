@@ -6,6 +6,7 @@ import '../app_services.dart';
 import 'billing_summary.dart';
 import '../domain/models.dart';
 import 'common.dart';
+import 'order_import.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
 import 'retailer_orders.dart';
@@ -48,6 +49,7 @@ class RetailerDashboard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const OrderImport(),
         FigmaSurface(
           margin: 16,
           padding: const EdgeInsets.symmetric(vertical: 8),

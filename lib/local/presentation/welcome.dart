@@ -4,6 +4,7 @@ import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
+import 'order_import.dart';
 
 class OnboardingPage extends StatefulWidget {
   const OnboardingPage({super.key});
@@ -177,6 +178,8 @@ class _RolePageState extends State<RolePage> {
         ],
       ),
       children: [
+        if (!widget.closeOnSelect && AppScope.of(context).summaryFor != null)
+          const OrderImport(),
         const PageHeading(
           '어떤 일을 하고 계신가요?',
           description: '역할에 맞는 가입 항목과 홈 화면을 준비할게요.',

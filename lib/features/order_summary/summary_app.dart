@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import '../../local/presentation/common.dart' show ActionButton;
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';
 import 'import_dialog.dart';
+import 'order_candidate.dart';
 import 'summary_service.dart';
 import 'summary_style.dart';
 
@@ -11,8 +14,14 @@ class OrderSummaryApp extends StatelessWidget {
     this.picker = pickOrderFiles,
     this.signOut,
     this.account,
+    this.history,
+    this.onClose,
+    this.onReview,
     super.key,
   });
+  final SummaryHistory? history;
+  final VoidCallback? onClose;
+  final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
   final SummaryTransport transport;
@@ -24,6 +33,9 @@ class OrderSummaryApp extends StatelessWidget {
       picker: picker,
       signOut: signOut,
       account: account,
+      history: history,
+      onClose: onClose,
+      onReview: onReview,
     ),
   );
   @override
@@ -57,7 +69,13 @@ class _SummaryHome extends StatefulWidget {
     required this.picker,
     this.signOut,
     this.account,
+    this.history,
+    this.onClose,
+    this.onReview,
   });
+  final SummaryHistory? history;
+  final VoidCallback? onClose;
+  final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
   final SummaryTransport transport;
@@ -68,12 +86,10 @@ class _SummaryHome extends StatefulWidget {
 
 class _SummaryHomeState extends State<_SummaryHome> {
   late final service = widget.transport;
-  final results = <DateTime, List<OrderSummary>>{};
-  final updatedAt = <DateTime, DateTime>{};
+  late final history = widget.history ?? SummaryHistory();
   DateTime day = DateUtils.dateOnly(DateTime.now());
   final closedMarkets = <String>{};
   final expandedVendors = <({String market, String vendor, String address})>{};
-  int batch = 0;
   bool showing = false;
   @override
   void initState() {
@@ -87,9 +103,10 @@ class _SummaryHomeState extends State<_SummaryHome> {
     if (showing) return;
     showing = true;
     final submittedDay = day;
-    final id = ++batch;
+    final id = ++history.batch;
     final summary = await showDialog<OrderSummary>(
       context: context,
+      useRootNavigator: false,
       barrierDismissible: false,
       builder: (_) =>
           ImportDialog(service: service, pick: widget.picker, batch: id),
@@ -98,9 +115,10 @@ class _SummaryHomeState extends State<_SummaryHome> {
     showing = false;
     if (summary != null) {
       setState(() {
-        (results[submittedDay] ??= []).add(summary);
-        updatedAt[submittedDay] = DateTime.now();
+        (history.results[submittedDay] ??= []).add(summary);
+        history.updatedAt[submittedDay] = DateTime.now();
       });
+      if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
     }
   }
 
@@ -111,7 +129,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
   });
   @override
   Widget build(BuildContext context) {
-    final daily = results[day] ?? [];
+    final daily = history.results[day] ?? [];
     final groups =
         <
           String,
@@ -135,7 +153,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
             '${s.sourceLabel(source['id'])} · $note',
     ];
     final now = DateTime.now();
-    final time = updatedAt[day] ?? now;
+    final time = history.updatedAt[day] ?? now;
     String two(int value) => value.toString().padLeft(2, '0');
     return Scaffold(
       body: SafeArea(
@@ -151,13 +169,20 @@ class _SummaryHomeState extends State<_SummaryHome> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Image.asset(
-                    'assets/images/summary_brand.png',
-                    width: 40,
-                    height: 25,
-                    fit: BoxFit.cover,
-                    filterQuality: FilterQuality.medium,
-                  ),
+                  if (widget.onClose != null)
+                    TdsTextButton(
+                      size: TdsTextButtonSize.small,
+                      onPressed: widget.onClose,
+                      child: const Text('돌아가기'),
+                    )
+                  else
+                    Image.asset(
+                      'assets/images/summary_brand.png',
+                      width: 40,
+                      height: 25,
+                      fit: BoxFit.cover,
+                      filterQuality: FilterQuality.medium,
+                    ),
                   if (widget.signOut == null)
                     Text('AI 주문서 요약', style: type(16, bold: true))
                   else
@@ -225,6 +250,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
                           onPressed: () async {
                             final chosen = await showDatePicker(
                               context: context,
+                              useRootNavigator: false,
                               initialDate: day,
                               firstDate: DateTime(1900),
                               lastDate: DateTime(now.year + 100),
@@ -362,6 +388,11 @@ class _SummaryHomeState extends State<_SummaryHome> {
                     ),
                   ),
                   const SizedBox(height: 4),
+                  if (widget.onReview != null && groups.isNotEmpty)
+                    ActionButton(
+                      '사입 요청 검토',
+                      onPressed: () => widget.onReview!(daily),
+                    ),
                   SummaryButton(
                     daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
                     icon: artwork('result_add'),

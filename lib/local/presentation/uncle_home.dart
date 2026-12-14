@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
+import 'order_import.dart';
 import 'billing_summary.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
@@ -48,6 +49,7 @@ class UncleDashboard extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const OrderImport(),
         FigmaSurface(
           margin: 16,
           padding: const EdgeInsets.symmetric(vertical: 8),

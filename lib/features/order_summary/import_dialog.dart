@@ -116,6 +116,7 @@ class _ImportDialogState extends State<ImportDialog> {
       confirming = true;
       final allowed = await showDialog<bool>(
         context: context,
+        useRootNavigator: false,
         builder: (inner) => AlertDialog(
           title: const Text('주문서를 분석할까요?'),
           content: const Text(

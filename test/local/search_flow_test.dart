@@ -49,12 +49,20 @@ void main() {
           expect(tester.getRect(search).right, lessThanOrEqualTo(width));
           final appTheme = TdsTheme.of(tester.element(find.byType(HomeShell)));
           final theme = TdsTheme.of(tester.element(search));
-          expect(theme, same(appTheme));
+          // 검색창은 흰색 입력면만 따로 적용하고 나머지 앱 설정을 상속한다.
+          expect(theme.platform, appTheme.platform);
+          expect(theme.colorScheme, appTheme.colorScheme);
+          expect(theme.primary, appTheme.primary);
           expect(theme.platform.fontScale, scale);
           final editor = tester.widget<EditableText>(input);
           expect(editor.style.fontFamily, appTheme.textStyle().fontFamily);
           expect(editor.cursorColor, appTheme.primary);
-          expect(theme.color('opacity100'), appTheme.color('greyOpacity100'));
+          final field = tester.widget<DecoratedBox>(
+            find
+                .descendant(of: search, matching: find.byType(DecoratedBox))
+                .first,
+          );
+          expect((field.decoration as BoxDecoration).color, TdsPalette.white);
           expect(
             tester
                 .widget<ColoredBox>(

@@ -333,6 +333,7 @@ export function summaryHandler(
         repairGroups = false,
         verifyOcr = false,
         contextFormat: "regular" | "compact" | "sparse" = "regular",
+        repairSources: readonly string[] = [],
       ) {
         requestSignal.throwIfAborted();
         const photoContext = ids.some((id) => photoIds.has(id));
@@ -365,6 +366,13 @@ export function summaryHandler(
                   ? contextFormat === "sparse"
                     ? sparsePhotoInstructions
                     : compactPhotoInstructions
+                  : "") +
+                (repairSources.length
+                  ? "\n\n## 실패 원본 집중 재판독\n" +
+                    "다시 자세히 볼 원본 ID: " + JSON.stringify(repairSources) +
+                    ". 원본 크기대로 화면 전체를 확인한다. 시장·호실·업무 근거 줄의 실제 ID를 같은 사진과 말풍선에서 정확히 연결한다. " +
+                    "어떤 사진도 생략하지 않고 원래 묶음과 순서를 유지한다. 다른 사진의 제목이나 표 구조를 복사하지 않는다. " +
+                    "가림·흐림으로 확인이 불가능하면 unknown으로 남기고 업무가 없다고 단정하지 않는다."
                   : ""),
               input: [{ role: "user", content }],
               max_output_tokens: 12000,
@@ -502,6 +510,9 @@ export function summaryHandler(
             false,
             false,
             claimedWorker ? "sparse" : "compact",
+            error instanceof InvalidResult
+              ? (error.repairSources ?? []).filter((id) => photoIds.has(id))
+              : [],
           );
         } else if (
           error instanceof InvalidResult &&

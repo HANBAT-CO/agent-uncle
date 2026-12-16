@@ -201,6 +201,37 @@ const intents = {
   visit: [null, "점포 방문"],
   unclear: [null, "주소별 업무 확인 필요"],
 } as const;
+const escapePattern = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+function rebindTargetEvidence(
+  event: Event,
+  lines: Map<string, VisibleLine>,
+  headerIds: ReadonlySet<string>,
+): string | null {
+  if (!event.booth || !event.market_alias) return null;
+  const booths = photoBoothEvidence(event.booth);
+  if (
+    booths.length !== 1 ||
+    !isCatalogPhotoMarket(event.market_alias, booths[0])
+  ) return null;
+  const pair = new RegExp(
+    "^" + escapePattern(fold(event.market_alias) + fold(event.booth)) +
+      "(?![0-9A-Za-z])",
+    "u",
+  );
+  const candidates = [...lines].filter(([id, line]) =>
+    !headerIds.has(id) && pair.test(fold(line.text))
+  );
+  if (candidates.length !== 1) return null;
+  const [id, evidence] = candidates[0];
+  if (
+    (id !== event.market_line && id !== event.intent_line) ||
+    /[\/;+,]|(?:기존|이전)\s*주소|변경\s*전/u.test(evidence.text)
+  ) return null;
+  return id;
+}
+
 const updates = new Set(["modify", "cancel", "reschedule"]);
 
 // The model's short, visible-line evidence lives only during resolution. No
@@ -272,14 +303,26 @@ export function resolveMessages(
       )
     ) return invalid("line_shape", message.source_id);
     if (message.kind !== "work" || message.actor_role === "system") continue;
-    const { name: retailer, headerIds } = retailerHeading(message, lines);
+    const preliminaryHeaders = retailerHeading(message, lines).headerIds;
     const targetKeys = new Set<string>();
     const lineCounts = new Map<string, number>();
     const signatures = new Set<string>();
-    for (const event of message.targets) {
+    const targets = message.targets.map((event) => {
+      const rebound = lines.has(event.line)
+        ? null
+        : rebindTargetEvidence(event, lines, preliminaryHeaders);
+      return rebound
+        ? { ...event, line: rebound, market_line: rebound, rebound: true }
+        : { ...event, rebound: false };
+    });
+    const { name: retailer, headerIds } = retailerHeading(
+      { ...message, targets },
+      lines,
+    );
+    for (const event of targets) {
       lineCounts.set(event.line, (lineCounts.get(event.line) ?? 0) + 1);
     }
-    for (const event of message.targets) {
+    for (const event of targets) {
       if (!contextId(event.id) || targetKeys.has(event.id)) {
         return invalid("target_id", message.source_id);
       }
@@ -302,7 +345,10 @@ export function resolveMessages(
         str.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
       const boothLiteral = event.booth && fold(event.booth);
       const ownBooth = booth.length === 1 && boothLiteral &&
-        new RegExp("(?<![0-9])" + escaped(boothLiteral) + "(?![0-9])", "u")
+        new RegExp(
+          "(?<![0-9])" + escapePattern(boothLiteral) + "(?![0-9])",
+          "u",
+        )
           .test(compactLine);
       const address = ownBooth && event.booth ? booth[0] : null;
       const alias = event.market_alias ? fold(event.market_alias) : null;
@@ -310,7 +356,8 @@ export function resolveMessages(
       // in the text. Inherited: only a dedicated standalone market header.
       const directMarket = marketLine && marketLine === evidence &&
         alias && boothLiteral && new RegExp(
-        "(?:^|[^\\p{L}0-9])" + escaped(alias + boothLiteral) + "(?![0-9])",
+        "(?:^|[^\\p{L}0-9])" + escapePattern(alias + boothLiteral) +
+          "(?![0-9])",
         "u",
       ).test(compactLine);
       const inheritedMarket = marketLine && marketLine.i < evidence.i &&
@@ -330,7 +377,8 @@ export function resolveMessages(
         : null;
       const interpreted = event.effect !== "instruction" || !intentEvidence ||
           event.intent === "order" &&
-            !["retailer", "operator"].includes(message.actor_role)
+            (event.rebound ||
+              !["retailer", "operator"].includes(message.actor_role))
         ? "unclear"
         : event.intent;
       const [kind, label] = intents[interpreted];

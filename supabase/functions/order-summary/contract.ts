@@ -352,15 +352,25 @@ export function validatedPhotoContext(
       "$.messages",
       undefined,
       reason,
+      "issue" in resolved
+        ? resolved.source ? [resolved.source] : undefined
+        : missingChat
+        ? [missingChat]
+        : undefined,
     );
   }
-  if ([...photoLayouts.values()].includes("unknown")) {
+  const unknownSources = [...photoLayouts].filter(([, layout]) =>
+    layout === "unknown"
+  )
+    .map(([id]) => id);
+  if (unknownSources.length) {
     throw new InvalidResult(
       "domain",
       "source_unverified",
       "$.sources[].layout",
       undefined,
       "unknown_layout",
+      unknownSources,
     );
   }
   const excluded = resolved.consumed;
@@ -413,6 +423,7 @@ export function validatedPhotoContext(
       "$.sources[].notes",
       undefined,
       disclosed?.layout === "chat" ? "unproven_no_task" : "no_invoice_rows",
+      [source.id],
     );
   }
   return validated({ ...legacy, sources, rows: final }, ids);
@@ -434,6 +445,7 @@ export class InvalidResult extends SummaryError {
     readonly path: string,
     readonly grouped?: { sourceId: string; minRows: number; booths: string[] },
     readonly evidenceReason?: string,
+    readonly repairSources?: readonly string[],
   ) {
     super(502, "invalid_result");
   }

@@ -2068,7 +2068,10 @@ Deno.test("증거 사진 순서는 정확한 ID로 복구하고 잘못된 업무
 Deno.test("유실된 주소 근거는 같은 사진 그룹에서 압축된 검증 재판독으로 한 번 복구한다", async () => {
   const ids = ["left", "right"];
   const broken = simpleChat("left", "픽업");
-  (broken.targets as Record<string, unknown>[])[0].line = "missing";
+  const target = (broken.targets as Record<string, unknown>[])[0];
+  target.line = "missing";
+  target.market_line = null;
+  target.intent_line = null;
   const full = {
     version,
     sources: sourceList(ids),
@@ -2086,6 +2089,7 @@ Deno.test("유실된 주소 근거는 같은 사진 그룹에서 압축된 검�
       assert.equal(b.text.format.name, "order_summary_photo_compact_v1");
       assert.deepEqual(modelIds(opts), ids);
       assert(b.instructions.includes("제한된 재판독"));
+      assert(b.instructions.includes('다시 자세히 볼 원본 ID: ["left"]'));
     }
   });
   const response = await h.handler(
@@ -2459,4 +2463,132 @@ Deno.test("소매처 값이 유실돼도 같은 요청의 확인된 업체 머�
   ]);
   assert.equal(body.rows[0].market, "청평화");
   assert.equal(body.rows[0].vendor, "가게10");
+});
+
+Deno.test("끊긴 대상 참조는 같은 말풍선의 유일한 시장·호실로만 복구하고 발주하지 않는다", async () => {
+  const source = "anchor";
+  const chat = simpleChat(source, "합성상품 2개 발주");
+  const event = chat.targets[0];
+  Object.assign(event, {
+    line: "bad_id",
+    intent: "order",
+    qty: 2,
+    product: "합성상품",
+    wholesaler: "합성점",
+  });
+  const raw = {
+    version,
+    sources: sourceList([source]),
+    rows: [],
+    messages: [chat],
+  };
+  const h = scenario([ok(user), ok(true), ok(message(raw))]);
+  const response = await h.handler(
+    request({ version, files: [file(png, "image/png", source)] }),
+  );
+  assert.equal(response.status, 200);
+  assert.equal(h.count(), 3);
+  const row = (await response.json()).rows[0];
+  assert.equal(row.market, "청평화");
+  assert.equal(row.address, "3층 28호");
+  assert.equal(row.vendor, "합성점");
+  assert.equal(row.product, "합성상품");
+  assert.equal(row.quantity, 2);
+  assert.equal(row.kind, null);
+  assert.match(row.location, /행 l$/u);
+  assert.ok(
+    row.review.some(({ reason }: { reason: string }) =>
+      reason === "주소별 업무 확인 필요"
+    ),
+  );
+});
+
+Deno.test("같은 주소가 반복되거나 다른 말풍선에만 있으면 끊긴 대상 참조를 추정하지 않는다", async () => {
+  for (const uniqueButOutside of [false, true]) {
+    const source = "source";
+    const original = simpleChat(source, "픽업");
+    const broken = simpleChat(source, "픽업");
+    broken.id = "b2";
+    (broken.targets as Record<string, unknown>[])[0].line = "dangling";
+    const lines = broken.lines as { id: string; text: string }[];
+    if (uniqueButOutside) {
+      lines[1] = { id: "l", text: "청 3-280 합성점 픽업" }; // Exact prefix collision.
+    } else {
+      lines.push({ id: "duplicate", text: "청 3-28 평행점 픽업" });
+    }
+    const photos = [file(png, "image/png", source)];
+    const failsAgain = {
+      ...compactResponse([source]),
+      messages: [compactChat(source)],
+    };
+    Object.assign(failsAgain.messages[0].a[0], {
+      l: "still_missing",
+      ml: null,
+      al: null,
+    });
+    const h = scenario([
+      ok(user),
+      ok(true),
+      ok(message({
+        version,
+        sources: sourceList([source]),
+        rows: [],
+        messages: [original, broken],
+      })),
+      ok(message(failsAgain)),
+    ]);
+    const result = await h.handler(request({ version, files: photos }));
+    assert.equal(result.status, 502);
+    assert(!("rows" in await result.json()));
+    assert.equal(h.count(), 4);
+  }
+});
+
+Deno.test("확인되지 않은 사진만 재판독 지시의 중점으로 잡고 전체 원래 묶음을 검증한다", async () => {
+  for (const staysUnknown of [false, true]) {
+    const ids = ["kept", "question"];
+    const unknown = {
+      version,
+      sources: [
+        { id: "kept", layout: "chat", notes: [] },
+        { id: "question", layout: "unknown", notes: [] },
+      ],
+      rows: [],
+      messages: [simpleChat("kept", "픽업")],
+    };
+    const recovered = compactResponse(ids);
+    if (staysUnknown) {
+      recovered.sources[1].layout = "unknown";
+      recovered.messages.pop();
+    }
+    const h = scenario([
+      ok(user),
+      ok(true),
+      ok(message(unknown)),
+      ok(message(recovered)),
+    ], (_url, opts, step) => {
+      if (step === 3) {
+        const upstream = JSON.parse(String(opts.body));
+        assert.deepEqual(modelIds(opts), ids);
+        assert(
+          upstream.instructions.includes(
+            '다시 자세히 볼 원본 ID: ["question"]',
+          ),
+        );
+        assert(!upstream.instructions.includes('원본 ID: ["kept"'));
+        assert(upstream.instructions.includes("unknown으로 남기고"));
+      }
+    });
+    const response = await h.handler(
+      request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+    );
+    const body = await response.json();
+    assert.equal(response.status, staysUnknown ? 502 : 200);
+    if (staysUnknown) assert(!("rows" in body));
+    else {assert.deepEqual(
+        body.rows.map((r: { source_id: string }) => r.source_id),
+        ids,
+      );}
+    assert.equal(h.count(), 4);
+  }
 });

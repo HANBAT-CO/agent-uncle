@@ -693,3 +693,111 @@ Deno.test("durable status keeps all 8 evidence-backed retailer markers on v1 wir
     ),
   );
 });
+
+Deno.test("same-job retry keeps six of twelve accepted and only claims unfinished cohorts", async () => {
+  const all = Array.from({ length: 12 }, (_, i) => "p" + (i + 1));
+  const previous = all.slice(0, 6);
+  const saved = new Map<number, unknown>([1, 2].map((seq) => [seq, {
+    version,
+    sources: previous.slice((seq - 1) * 3, seq * 3).map((id) => ({
+      id,
+      notes: ["fixture existing result"],
+    })),
+    rows: [],
+  }]));
+  const old = structuredClone([...saved]);
+  const pending: number[] = [];
+  const claimedOrdinals: number[] = [];
+  const handler = orderJobsRouter(config, () => {
+    throw Error("not legacy");
+  }, async (request) => {
+    const body = await request.json();
+    return Response.json({
+      version,
+      sources: body.files.map(({ id }: { id: string }) => ({
+        id,
+        notes: ["fixture verified after retry"],
+      })),
+      rows: [],
+    });
+  }, (url, options) => {
+    const endpoint = String(url).split("/").pop();
+    const args = JSON.parse(String(options.body ?? "{}"));
+    if (endpoint === "user") {
+      return Response.json({ id: actor, role: "authenticated" });
+    }
+    if (endpoint === "order_summary_job_user_v1") {
+      assert.equal(args.job_id, id);
+      if (args.operation === "retry") {
+        assert.deepEqual(Object.keys(args).sort(), [
+          "actor",
+          "job_id",
+          "operation",
+        ]);
+        for (const ordinal of [3, 4]) {
+          if (!saved.has(ordinal)) pending.push(ordinal);
+        }
+      } else assert.equal(args.operation, "status");
+      return Response.json({
+        id,
+        completed: saved.size * 3,
+        total: 12,
+        source_ids: all,
+        state: saved.size === 4
+          ? "complete"
+          : pending.length
+          ? "queued"
+          : "needs_review",
+        retryable: saved.size !== 4,
+        ...(saved.size === 4 ? { parts: [...saved.values()] } : {}),
+      });
+    }
+    if (endpoint === "order_summary_job_claim_v1") {
+      const ordinal = pending.shift();
+      if (!ordinal) return Response.json(null);
+      claimedOrdinals.push(ordinal);
+      return Response.json({
+        job: id,
+        ordinal,
+        lease: leaseId,
+        packet: all.slice((ordinal - 1) * 3, ordinal * 3).map(image),
+      });
+    }
+    assert.equal(endpoint, "order_summary_job_finish_v1");
+    assert.equal(args.job_id, id);
+    assert.equal(args.lease_id, leaseId);
+    assert.ok(args.seq >= 3 && !saved.has(args.seq));
+    saved.set(args.seq, args.output);
+    return Response.json(true);
+  });
+  const before = await (await handler(req({ job_op: "status", id }))).json();
+  assert.deepEqual([before.state, before.completed, before.total], [
+    "needs_review",
+    6,
+    12,
+  ]);
+  assert(!("result" in before));
+  const resumed = await (await handler(req({ job_op: "retry", id }))).json();
+  assert.deepEqual([resumed.state, resumed.completed, resumed.total], [
+    "queued",
+    6,
+    12,
+  ]);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await (await handler(await worker(workerKey))).json(), {
+      state: "saved",
+    });
+  }
+  const finished = await (await handler(req({ job_op: "status", id }))).json();
+  assert.deepEqual([finished.state, finished.completed, finished.total], [
+    "complete",
+    12,
+    12,
+  ]);
+  assert.deepEqual(
+    finished.result.sources.map(({ id }: { id: string }) => id),
+    all,
+  );
+  assert.deepEqual(claimedOrdinals, [3, 4]);
+  assert.deepEqual([...saved].slice(0, 2), old);
+});

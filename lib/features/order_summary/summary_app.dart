@@ -1,8 +1,10 @@
 import 'dart:ui' show ImageFilter;
+import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../local/presentation/common.dart' show ActionButton;
+import 'summary_statement.dart';
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';
 import 'import_dialog.dart';
@@ -19,12 +21,16 @@ class OrderSummaryApp extends StatelessWidget {
     this.history,
     this.onClose,
     this.onProfile,
+    this.profileLabel,
+    this.retailerLabel,
     this.onReview,
     super.key,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
   final VoidCallback? onProfile;
+  final String? profileLabel;
+  final String? retailerLabel;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
@@ -40,6 +46,8 @@ class OrderSummaryApp extends StatelessWidget {
       history: history,
       onClose: onClose,
       onProfile: onProfile,
+      profileLabel: profileLabel,
+      retailerLabel: retailerLabel,
       onReview: onReview,
     ),
   );
@@ -77,11 +85,15 @@ class _SummaryHome extends StatefulWidget {
     this.history,
     this.onClose,
     this.onProfile,
+    this.profileLabel,
+    this.retailerLabel,
     this.onReview,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
   final VoidCallback? onProfile;
+  final String? profileLabel;
+  final String? retailerLabel;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
@@ -98,6 +110,20 @@ class _SummaryHomeState extends State<_SummaryHome> {
   final closedMarkets = <String>{};
   final expandedVendors = <({String market, String vendor, String address})>{};
   bool showing = false;
+  Object? _editingAmount;
+  ValueChanged<int>? _addAmount;
+
+  void _amountFocus(Object row, ValueChanged<int>? add) {
+    // Focus can change during layout (e.g. switching dates).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || (add == null && !identical(_editingAmount, row))) return;
+      setState(() {
+        _editingAmount = add == null ? null : row;
+        _addAmount = add;
+      });
+    });
+  }
+
   @override
   void initState() {
     super.initState();
@@ -127,10 +153,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
     if (!mounted) return;
     showing = false;
     if (summary != null) {
-      setState(() {
-        (history.results[submittedDay] ??= []).add(summary);
-        history.updatedAt[submittedDay] = DateTime.now();
-      });
+      setState(() => history.record(submittedDay, summary, DateTime.now()));
       if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
     }
   }
@@ -182,25 +205,46 @@ class _SummaryHomeState extends State<_SummaryHome> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  if (widget.onClose != null)
-                    TdsTextButton(
-                      size: TdsTextButtonSize.small,
-                      onPressed: widget.onClose,
-                      child: const Text('돌아가기'),
-                    )
-                  else
-                    Image.asset(
-                      'assets/images/summary_brand.png',
-                      width: 40,
-                      height: 25,
-                      fit: BoxFit.cover,
-                      filterQuality: FilterQuality.medium,
+                  Semantics(
+                    button: widget.onClose != null,
+                    label: '돌아가기',
+                    child: InkWell(
+                      onTap: widget.onClose,
+                      child: Image.asset(
+                        'assets/images/summary_brand.png',
+                        width: 40,
+                        height: 25,
+                        fit: BoxFit.cover,
+                        filterQuality: FilterQuality.medium,
+                      ),
                     ),
+                  ),
                   if (widget.onProfile != null)
-                    TdsTextButton(
-                      size: TdsTextButtonSize.small,
-                      onPressed: widget.onProfile,
-                      child: const Text('내 정보'),
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: TdsTextButton(
+                          size: TdsTextButtonSize.small,
+                          key: const ValueKey('summary-profile'),
+                          semanticLabel: '내 정보',
+                          onPressed: widget.onProfile,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  widget.profileLabel ?? '내 정보',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: type(16, bold: true),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              artwork('figma_chevron', 20),
+                            ],
+                          ),
+                        ),
+                      ),
                     )
                   else if (widget.signOut == null)
                     Text('AI 주문서 요약', style: type(16, bold: true))
@@ -240,7 +284,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
             ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 30),
+                padding: const EdgeInsets.fromLTRB(20, 24, 19, 30),
                 children: [
                   Center(
                     child: Text(
@@ -302,10 +346,13 @@ class _SummaryHomeState extends State<_SummaryHome> {
                   ),
                   const SizedBox(height: 28),
                   SizedBox(
-                    height: (MediaQuery.sizeOf(context).height - 381).clamp(
-                      110.0,
-                      399.0,
-                    ),
+                    height:
+                        (MediaQuery.sizeOf(context).height -
+                                (MediaQuery.viewInsetsOf(context).bottom > 0
+                                    ? MediaQuery.viewInsetsOf(context).bottom +
+                                          205
+                                    : 381))
+                            .clamp(110.0, 399.0),
                     child: ListView(
                       padding: EdgeInsets.zero,
                       children: [
@@ -341,7 +388,11 @@ class _SummaryHomeState extends State<_SummaryHome> {
                             for (final v in entry.value.entries) ...[
                               const SizedBox(height: 6),
                               Material(
-                                color: Colors.white,
+                                color: expandedVendors.contains(v.key)
+                                    ? const Color(0xFFE2E1D8)
+                                    : v.value.every(history.hasSettlementAmount)
+                                    ? paper
+                                    : Colors.white,
                                 borderRadius: BorderRadius.circular(12),
                                 child: Column(
                                   crossAxisAlignment:
@@ -353,7 +404,21 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                           expandedVendors.add(v.key);
                                         }
                                       }),
-                                      child: Padding(
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color:
+                                              v.value.every(
+                                                    history.hasSettlementAmount,
+                                                  ) &&
+                                                  !expandedVendors.contains(
+                                                    v.key,
+                                                  )
+                                              ? paper
+                                              : Colors.white,
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 20,
                                           vertical: 12,
@@ -363,7 +428,19 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                             Expanded(
                                               child: Text(
                                                 '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
-                                                style: type(16, bold: true),
+                                                style: type(
+                                                  16,
+                                                  bold: true,
+                                                  color:
+                                                      v.value.every(
+                                                            history
+                                                                .hasSettlementAmount,
+                                                          ) &&
+                                                          !expandedVendors
+                                                              .contains(v.key)
+                                                      ? muted
+                                                      : ink,
+                                                ),
                                               ),
                                             ),
                                             artwork(
@@ -376,16 +453,46 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                         ),
                                       ),
                                     ),
-                                    if (expandedVendors.contains(v.key))
-                                      for (final row in v.value)
-                                        _ResultLine(
-                                          row: row,
-                                          source: daily
-                                              .firstWhere(
-                                                (s) => s.rows.contains(row),
-                                              )
-                                              .sourceLabel(row['source_id']),
+                                    if (expandedVendors.contains(v.key)) ...[
+                                      const SizedBox(height: 6),
+                                      for (final (index, row)
+                                          in v.value.indexed)
+                                        _AmountRow(
+                                          key: ObjectKey(row),
+                                          index: index + 1,
+                                          onEvidence: () =>
+                                              showModalBottomSheet<void>(
+                                                context: context,
+                                                useRootNavigator: false,
+                                                showDragHandle: true,
+                                                builder: (_) => SafeArea(
+                                                  child: SingleChildScrollView(
+                                                    child: _ResultLine(
+                                                      row: row,
+                                                      source: daily
+                                                          .firstWhere(
+                                                            (s) => s.rows
+                                                                .contains(row),
+                                                          )
+                                                          .sourceLabel(
+                                                            row['source_id'],
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                          onFocus: (add) =>
+                                              _amountFocus(row, add),
+                                          label: widget.retailerLabel,
+                                          amount: history.settlementAmount(row),
+                                          onAmount: (value) => setState(
+                                            () => history.setSettlementAmount(
+                                              row,
+                                              value,
+                                            ),
+                                          ),
                                         ),
+                                    ],
                                   ],
                                 ),
                               ),
@@ -407,20 +514,47 @@ class _SummaryHomeState extends State<_SummaryHome> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  if (widget.onReview != null && groups.isNotEmpty)
-                    ActionButton(
-                      '사입 요청 검토',
-                      onPressed: () => widget.onReview!(daily),
+                  if (_addAmount == null)
+                    SummaryButton(
+                      daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
+                      icon: artwork('result_add'),
+                      fill: true,
+                      onTap: open,
                     ),
-                  SummaryButton(
-                    daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
-                    icon: artwork('result_add'),
-                    fill: true,
-                    onTap: open,
-                  ),
+                  if (_addAmount == null && daily.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    SummaryButton(
+                      '정산 내역서 발급',
+                      outline: true,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => SummaryStatement(
+                            history: history,
+                            initialDay: day,
+                            retailer: widget.retailerLabel,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (_addAmount == null &&
+                      widget.onReview != null &&
+                      groups.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: ActionButton(
+                        '사입 요청 검토',
+                        onPressed: () => widget.onReview!(daily),
+                      ),
+                    ),
                 ],
               ),
             ),
+            if (_addAmount case final add?)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                child: SummaryAmountSteps(onAdd: add),
+              ),
           ],
         ),
       ),
@@ -442,6 +576,161 @@ class _SummaryHomeState extends State<_SummaryHome> {
         ),
         child: artwork(icon, 20),
       ),
+    ),
+  );
+}
+
+class _AmountRow extends StatefulWidget {
+  const _AmountRow({
+    required this.label,
+    required this.amount,
+    required this.onAmount,
+    required this.onFocus,
+    required this.onEvidence,
+    required this.index,
+    super.key,
+  });
+  final String? label;
+  final int? amount;
+  final ValueChanged<int?> onAmount;
+  final ValueChanged<ValueChanged<int>?> onFocus;
+  final VoidCallback onEvidence;
+  final int index;
+
+  @override
+  State<_AmountRow> createState() => _AmountRowState();
+}
+
+class _AmountRowState extends State<_AmountRow> {
+  late final input = TextEditingController(text: widget.amount?.toString());
+  late final focus = FocusNode()..addListener(_focusChanged);
+
+  void _focusChanged() {
+    setState(() {
+      input.text = widget.amount?.toString() ?? '';
+      input.selection = TextSelection.collapsed(offset: input.text.length);
+    });
+    widget.onFocus(focus.hasFocus ? add : null);
+  }
+
+  void add(int value) {
+    final next = ((int.tryParse(input.text) ?? 0) + value).clamp(
+      0,
+      999999999999,
+    );
+    input.text = next.toString();
+    input.selection = TextSelection.collapsed(offset: input.text.length);
+    widget.onAmount(next);
+  }
+
+  @override
+  void dispose() {
+    focus.removeListener(_focusChanged);
+    focus.dispose();
+    input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+    child: Row(
+      children: [
+        Expanded(
+          child: Semantics(
+            button: true,
+            label: '${widget.index}번 품목 원본 대조',
+            child: InkWell(
+              key: ValueKey('summary-evidence-${widget.index}'),
+              onTap: widget.onEvidence,
+              child: Text(widget.label ?? '소매처 미확인', style: type(16)),
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 130,
+          height: 32,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: widget.amount == null || focus.hasFocus ? 0 : 22,
+                  ),
+                  child: TextField(
+                    controller: input,
+                    focusNode: focus,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(12),
+                    ],
+                    onChanged: (v) => widget.onAmount(int.tryParse(v)),
+                    onSubmitted: (_) => focus.unfocus(),
+                    textAlign: TextAlign.center,
+                    style: focus.hasFocus
+                        ? type(14, bold: true)
+                        : const TextStyle(
+                            color: Colors.transparent,
+                            fontSize: 14,
+                          ),
+                    decoration: const InputDecoration(
+                      isCollapsed: true,
+                      border: InputBorder.none,
+                      semanticCounterText: '정산 금액',
+                    ),
+                  ),
+                ),
+                if (!focus.hasFocus)
+                  ExcludeSemantics(
+                    child: IgnorePointer(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          right: widget.amount == null ? 0 : 22,
+                        ),
+                        child: Text(
+                          won(widget.amount ?? 0),
+                          style: type(
+                            14,
+                            bold: widget.amount != null,
+                            color: widget.amount == null
+                                ? const Color(0xFFB9B9B9)
+                                : ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (widget.amount != null && !focus.hasFocus)
+                  Positioned(
+                    right: 3,
+                    child: Semantics(
+                      button: true,
+                      label: '정산 금액 지우기',
+                      child: InkWell(
+                        onTap: () {
+                          focus.unfocus();
+                          input.clear();
+                          widget.onAmount(null);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: artwork('file_remove', 16),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
     ),
   );
 }

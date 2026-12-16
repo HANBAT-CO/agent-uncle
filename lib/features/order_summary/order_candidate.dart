@@ -7,6 +7,29 @@ class SummaryHistory {
   final updatedAt = <DateTime, DateTime>{};
   int batch = 0;
   final _candidates = Map<Json, OrderCandidate>.identity();
+  final _receivedAt = Map<Json, DateTime>.identity();
+
+  DateTime? receivedAt(Json row) => _receivedAt[row];
+
+  void record(DateTime day, OrderSummary summary, DateTime received) {
+    (results[day] ??= []).add(summary);
+    updatedAt[day] = received;
+    for (final row in summary.rows) {
+      _receivedAt[row] = received;
+    }
+  }
+
+  final _settlementAmounts = Map<Json, int>.identity();
+
+  int? settlementAmount(Json row) => _settlementAmounts[row];
+  bool hasSettlementAmount(Json row) => _settlementAmounts.containsKey(row);
+  void setSettlementAmount(Json row, int? amount) {
+    if (amount == null) {
+      _settlementAmounts.remove(row);
+    } else if (amount >= 0) {
+      _settlementAmounts[row] = amount;
+    }
+  }
 
   List<OrderCandidate> candidates(List<OrderSummary> summaries) {
     final items = <OrderCandidate>[];

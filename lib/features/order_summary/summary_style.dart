@@ -34,12 +34,14 @@ class SummaryButton extends StatelessWidget {
     this.label, {
     required this.onTap,
     this.fill = false,
+    this.outline = false,
     this.icon,
     super.key,
   });
   final String label;
   final VoidCallback? onTap;
   final bool fill;
+  final bool outline;
   final Widget? icon;
   @override
   Widget build(BuildContext context) => SizedBox(
@@ -48,7 +50,8 @@ class SummaryButton extends StatelessWidget {
       style: TextButton.styleFrom(
         backgroundColor: fill
             ? (onTap == null ? const Color(0xFFD3E0DE) : green)
-            : Colors.transparent,
+            : (outline ? const Color(0xFFEEF4F3) : Colors.transparent),
+        side: outline ? const BorderSide(color: green) : null,
         padding: EdgeInsets.zero,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),

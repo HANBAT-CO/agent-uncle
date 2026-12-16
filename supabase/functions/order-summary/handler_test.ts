@@ -1047,7 +1047,7 @@ Deno.test("분할 재처리 양쪽은 같은 제한 시간 안에 시작하고 �
       }
       return ok(message(draft));
     },
-    500,
+    25_000,
     () => {},
   );
   const reply = await handler(request({
@@ -1801,4 +1801,54 @@ Deno.test("사진이 채팅인데 말풍선이 누락되면 표 rows로 우회�
     .handler(request());
   assert.equal(fallback.status, 200);
   assert.deepEqual((await fallback.json()).rows, []);
+});
+
+Deno.test("모델 완료 전 한도가 끝나면 직접 재업로드 방지 플래그와 비식별 시간만 반환한다", async () => {
+  let providerCalls = 0;
+  const handler = summaryHandler(config, (url, init) => {
+    if (String(url).endsWith("/auth/v1/user")) return ok(user);
+    if (String(url).endsWith("order_summary_take_slot_v1")) return ok(true);
+    providerCalls++;
+    return new Promise((_resolve, reject) => {
+      const signal = init!.signal!;
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  }, 40);
+  const response = await handler(request());
+  assert.equal(response.status, 504);
+  assert.deepEqual(await response.json(), {
+    error: "timeout",
+    deadline_spent: true,
+  });
+  assert.equal(providerCalls, 1);
+  const timing = response.headers.get("server-timing") ?? "";
+  assert.match(timing, /model_ttfb;dur=\d+/);
+  assert.match(timing, /model_calls;desc="1"/);
+  assert(!timing.includes("b1-1") && !timing.includes("test-session"));
+});
+
+Deno.test("응답 검증에 실패해도 한도 여유가 없으면 모델 분할을 시작하지 않는다", async () => {
+  const ids = ["one", "two"];
+  const bad = denseResult(ids, 25);
+  bad.rows[0].source_id = "wrong";
+  let providerCalls = 0;
+  const handler = summaryHandler(
+    config,
+    (url) => {
+      if (String(url).endsWith("/auth/v1/user")) return ok(user);
+      if (String(url).endsWith("order_summary_take_slot_v1")) return ok(true);
+      providerCalls++;
+      return ok(message(bad));
+    },
+    1000,
+    () => {},
+  );
+  const response = await handler(
+    request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+  );
+  assert.equal(response.status, 502);
+  assert.equal(providerCalls, 1);
+  assert.equal((await response.json()).split_exhausted, true);
 });

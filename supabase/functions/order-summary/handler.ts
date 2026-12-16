@@ -26,6 +26,7 @@ const headers = {
   "access-control-allow-methods": "POST, OPTIONS",
   "access-control-allow-headers":
     "authorization, apikey, content-type, x-client-info",
+  "access-control-expose-headers": "server-timing",
   "cache-control": "no-store",
   "content-type": "application/json; charset=utf-8",
 };
@@ -167,6 +168,33 @@ export function summaryHandler(
     }
     if (request.method !== "POST") return reply(405, { error: "method" });
     const startedAt = performance.now();
+    const stages = {
+      auth: 0,
+      input: 0,
+      model_ttfb: 0,
+      model_body: 0,
+      check: 0,
+    };
+    let calls = 0;
+    const checkpoint = (phase: keyof typeof stages, start: number) => {
+      stages[phase] += performance.now() - start;
+    };
+    const timed = (response: Response) => {
+      const values = Object.entries(stages).map(([name, ms]) =>
+        name + ";dur=" + Math.round(ms)
+      );
+      response.headers.set(
+        "server-timing",
+        [
+          ...values,
+          "total;dur=" + Math.round(performance.now() - startedAt),
+          'model_calls;desc="' + calls + '"',
+        ].join(", "),
+      );
+      return response;
+    };
+    const enoughTimeForRepair = () =>
+      deadlineMs - (performance.now() - startedAt) >= 20_000;
     const deadline = AbortSignal.timeout(deadlineMs);
     const signal = AbortSignal.any([deadline, request.signal]);
     let splitExhausted = false;
@@ -225,6 +253,8 @@ export function summaryHandler(
       if (allowed === false) throw new SummaryError(429, "rate_limited");
       if (allowed !== true) throw new SummaryError(503, "unavailable");
 
+      checkpoint("auth", startedAt);
+      const inputStarted = performance.now();
       let packet: unknown;
       try {
         packet = JSON.parse(
@@ -245,6 +275,7 @@ export function summaryHandler(
       const { ids, content: modelContent, ocr } = await modelInput(
         packet.files,
       );
+      checkpoint("input", inputStarted);
       const photoIds = new Set(
         ids.filter((_, i) => modelContent[i * 2 + 1].type === "input_image"),
       );
@@ -257,42 +288,47 @@ export function summaryHandler(
       ) {
         requestSignal.throwIfAborted();
         const photoContext = ids.some((id) => photoIds.has(id));
-        const upstream = await send("https://api.openai.com/v1/responses", {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
-          headers: {
-            "content-type": "application/json",
-            authorization: "Bearer " + config.openaiKey,
-          },
-          body: JSON.stringify({
-            model: serverModel,
-            ...(serverModel === terraComparisonModel
-              ? { reasoning: { effort: "low" } }
-              : {}),
-            store: false,
-            instructions: (repairGroups
-              ? instructions +
-                "\n\n## 주소 재판독\n원본 이미지를 다시 읽어 각 시장·점포 주소의 직접 근거를 각각 한 행으로 기록한다. 이전 묶음 결과를 사용하지 않는다. 주소마다 근거 위치와 해당 거래만 기록한다. 분리된 상가·호수 목록을 순서로 맞추거나 같은 단가·수량을 복제하지 않는다. 대응이 안 되는 주소의 시장은 null로 두고 합치지 않는다."
-              : instructions) +
-              (verifyOcr
-                ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
-                : "") +
-              (photoContext ? photoContextInstructions : ""),
-            input: [{ role: "user", content }],
-            max_output_tokens: 12000,
-            text: {
-              format: {
-                type: "json_schema",
-                name: photoContext
-                  ? "order_summary_photo_context_v1"
-                  : "order_summary_v1",
-                strict: true,
-                schema: photoContext ? photoContextSchema : schema,
-              },
+        const modelStarted = performance.now();
+        calls++;
+        const upstream = await Promise.resolve(
+          send("https://api.openai.com/v1/responses", {
+            method: "POST",
+            redirect: "error",
+            signal: requestSignal,
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer " + config.openaiKey,
             },
+            body: JSON.stringify({
+              model: serverModel,
+              ...(serverModel === terraComparisonModel
+                ? { reasoning: { effort: "low" } }
+                : {}),
+              store: false,
+              instructions: (repairGroups
+                ? instructions +
+                  "\n\n## 주소 재판독\n원본 이미지를 다시 읽어 각 시장·점포 주소의 직접 근거를 각각 한 행으로 기록한다. 이전 묶음 결과를 사용하지 않는다. 주소마다 근거 위치와 해당 거래만 기록한다. 분리된 상가·호수 목록을 순서로 맞추거나 같은 단가·수량을 복제하지 않는다. 대응이 안 되는 주소의 시장은 null로 두고 합치지 않는다."
+                : instructions) +
+                (verifyOcr
+                  ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
+                  : "") +
+                (photoContext ? photoContextInstructions : ""),
+              input: [{ role: "user", content }],
+              max_output_tokens: 12000,
+              text: {
+                format: {
+                  type: "json_schema",
+                  name: photoContext
+                    ? "order_summary_photo_context_v1"
+                    : "order_summary_v1",
+                  strict: true,
+                  schema: photoContext ? photoContextSchema : schema,
+                },
+              },
+            }),
           }),
-        });
+        ).finally(() => checkpoint("model_ttfb", modelStarted));
+        const bodyStarted = performance.now();
         if (!upstream.ok) {
           const detail = await upstreamError(upstream, requestSignal);
           const category = "http_" + upstream.status;
@@ -305,7 +341,10 @@ export function summaryHandler(
           raw = await jsonOf(upstream, 2_000_000, requestSignal);
         } catch {
           throw new InvalidResult("response", "envelope_decode", "$");
+        } finally {
+          checkpoint("model_body", bodyStarted);
         }
+        const checking = performance.now();
         if (
           !record(raw) || raw.status !== "completed" || raw.error ||
           raw.incomplete_details
@@ -338,9 +377,13 @@ export function summaryHandler(
         if (record(result) && result.version !== version) {
           throw new SummaryError(502, "version_mismatch");
         }
-        return photoContext
-          ? validatedPhotoContext(result, ids, photoIds)
-          : validated(result, ids, photoIds);
+        try {
+          return photoContext
+            ? validatedPhotoContext(result, ids, photoIds)
+            : validated(result, ids, photoIds);
+        } finally {
+          checkpoint("check", checking);
+        }
       }
 
       let result;
@@ -358,6 +401,12 @@ export function summaryHandler(
               error.category === "invalid_json"))) ||
           (error instanceof UpstreamFailure && error.code === "incomplete" &&
             error.path === "max_output_tokens");
+        if (
+          repairable && calls > 0 && !enoughTimeForRepair() && !signal.aborted
+        ) {
+          splitExhausted = true;
+          throw error;
+        }
         if (
           error instanceof InvalidResult &&
           error.category === "grouped_stalls" && !signal.aborted
@@ -550,13 +599,14 @@ export function summaryHandler(
         }
       }
       signal.throwIfAborted();
-      return reply(200, result);
+      return timed(reply(200, result));
     } catch (e) {
       if (signal.aborted) {
-        return reply(504, {
+        return timed(reply(504, {
           error: "timeout",
+          ...(calls > 0 ? { deadline_spent: true } : {}),
           ...(splitExhausted ? { split_exhausted: true } : {}),
-        });
+        }));
       }
       const diagnosed = (
         status: number,
@@ -567,7 +617,7 @@ export function summaryHandler(
         reportInvalid({ request_id: requestId, status, ...entry });
         const response = reply(status, body);
         response.headers.set("x-order-summary-request-id", requestId);
-        return response;
+        return timed(response);
       };
       if (e instanceof InvalidResult) {
         return diagnosed(e.status, {

@@ -1,0 +1,383 @@
+import { isCatalogPhotoMarket, photoBoothEvidence } from "./dongdaemun.ts";
+
+const id = { type: "string" };
+const str = { type: ["string", "null"] };
+const num = { type: ["integer", "null"] };
+const obj = (properties: Record<string, unknown>) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const array = (items: unknown) => ({ type: "array", items });
+const choice = (...values: string[]) => ({ type: "string", enum: values });
+const actionNames = [
+  "order",
+  "add",
+  "modify",
+  "cancel",
+  "reschedule",
+  "advance_payment",
+  "pickup",
+  "return",
+  "exchange",
+  "pending",
+  "sample",
+  "visit",
+  "unclear",
+] as const;
+const target = obj({
+  id,
+  line: id,
+  market_line: str,
+  market_alias: str,
+  booth: str,
+  wholesaler: str,
+  intent: choice(...actionNames),
+  intent_line: str,
+  effect: choice("instruction", "reported", "ambiguous"),
+  prior_source: str,
+  prior_message: str,
+  prior_event: str,
+  product: str,
+  color: str,
+  size: str,
+  qty: num,
+  price: num,
+  amount: num,
+});
+export const photoMessagesShape = array(obj({
+  id,
+  source_id: id,
+  time: str,
+  retailer: str,
+  retailer_line: str,
+  actor_role: choice("retailer", "wholesaler", "operator", "system", "unknown"),
+  kind: choice("work", "admin", "unknown"),
+  lines: array(obj({ id, text: id })),
+  targets: array(target),
+}));
+
+type Event = {
+  id: string;
+  line: string;
+  market_line: string | null;
+  market_alias: string | null;
+  booth: string | null;
+  wholesaler: string | null;
+  intent: typeof actionNames[number];
+  intent_line: string | null;
+  effect: "instruction" | "reported" | "ambiguous";
+  prior_source: string | null;
+  prior_message: string | null;
+  prior_event: string | null;
+  product: string | null;
+  color: string | null;
+  size: string | null;
+  qty: number | null;
+  price: number | null;
+  amount: number | null;
+};
+type Message = {
+  id: string;
+  source_id: string;
+  time: string | null;
+  retailer: string | null;
+  retailer_line: string | null;
+  actor_role: string;
+  kind: string;
+  lines: { id: string; text: string }[];
+  targets: Event[];
+};
+type PublicRow = Record<string, unknown> & {
+  source_id: string;
+  review: { field: string; reason: string }[];
+};
+const fold = (text: string) =>
+  text.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
+const hasLiteral = (line: string | undefined, name: string | null) =>
+  !!line && !!name && fold(name).length > 0 && fold(line).includes(fold(name));
+const safeName = (value: string | null) =>
+  value && /^[\p{L}][\p{L}\p{N} .&()_-]{1,39}$/u.test(value.trim())
+    ? value.trim()
+    : null;
+const contextId = (key: string) => /^[A-Za-z0-9_-]{1,40}$/.test(key);
+const isWhen = (time: string | null) =>
+  time && /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+)?\d{1,2}:\d{2}$/u.test(time)
+    ? time
+    : null;
+const intents = {
+  order: ["order", null],
+  add: ["change", "추가 요청"],
+  modify: ["change", "기존 요청 변경"],
+  cancel: ["cancel", "취소"],
+  reschedule: ["change", "입고 일정 변경"],
+  advance_payment: [null, "대납"],
+  pickup: [null, "픽업"],
+  return: ["return", "반품"],
+  exchange: ["change", "교환"],
+  pending: ["pending", "미송"],
+  sample: ["sample", "샘플"],
+  visit: [null, "점포 방문"],
+  unclear: [null, "주소별 업무 확인 필요"],
+} as const;
+const updates = new Set(["modify", "cancel", "reschedule"]);
+
+// The model's short, visible-line evidence lives only during resolution. No
+// raw conversation, actor name or copied payment instructions are returned.
+export function resolveMessages(
+  messages: unknown[],
+  photoIds: ReadonlySet<string>,
+) {
+  const consumed = new Set<string>();
+  const seen = new Set<string>();
+  const prior = new Map<
+    string,
+    {
+      retailer: string | null;
+      market: string | null;
+      booth: string | null;
+      source: string;
+      message: string;
+      event: string;
+      row: PublicRow;
+      when: string | null;
+    }
+  >();
+  const rows: PublicRow[] = [];
+  const sourceOrder = [...photoIds];
+  let lastSource = -1;
+  for (const message of messages as Message[]) {
+    if (
+      !photoIds.has(message.source_id) || !contextId(message.id) ||
+      message.lines.length > 100 || message.targets.length > 100
+    ) return null;
+    const sourcePosition = sourceOrder.indexOf(message.source_id);
+    if (sourcePosition < lastSource) return null;
+    lastSource = sourcePosition;
+    const msgKey = message.source_id + ":" + message.id;
+    if (seen.has(msgKey)) return null;
+    seen.add(msgKey);
+    consumed.add(message.source_id);
+    const lines = new Map(
+      message.lines.map(({ id, text }, i) => [id, { text, i }]),
+    );
+    if (
+      lines.size !== message.lines.length ||
+      message.lines.some(({ id, text }) =>
+        !contextId(id) || text.length > 300 || /[\r\n]/u.test(text)
+      )
+    ) return null;
+    if (message.kind !== "work" || message.actor_role === "system") continue;
+    const header = message.retailer_line
+      ? lines.get(message.retailer_line)
+      : null;
+    const retailer = hasLiteral(header?.text, message.retailer)
+      ? safeName(message.retailer)
+      : null;
+    const targetKeys = new Set<string>();
+    const lineCounts = new Map<string, number>();
+    const signatures = new Set<string>();
+    for (const event of message.targets) {
+      lineCounts.set(event.line, (lineCounts.get(event.line) ?? 0) + 1);
+    }
+    for (const event of message.targets) {
+      if (!contextId(event.id) || targetKeys.has(event.id)) return null;
+      targetKeys.add(event.id);
+      const evidence = lines.get(event.line);
+      if (!evidence) return null;
+      const intentEvidence = event.intent_line
+        ? lines.get(event.intent_line)
+        : null;
+      if (event.intent_line && !intentEvidence) return null;
+      if (event.effect === "reported") continue;
+      const marketLine = event.market_line
+        ? lines.get(event.market_line)
+        : null;
+      const booth = event.booth ? photoBoothEvidence(event.booth) : [];
+      if (booth.length > 1) return null;
+      const compactLine = fold(evidence.text);
+      const escaped = (str: string) =>
+        str.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      const boothLiteral = event.booth && fold(event.booth);
+      const ownBooth = booth.length === 1 && boothLiteral &&
+        new RegExp("(?<![0-9])" + escaped(boothLiteral) + "(?![0-9])", "u")
+          .test(compactLine);
+      const address = ownBooth && event.booth ? booth[0] : null;
+      const alias = event.market_alias ? fold(event.market_alias) : null;
+      // Direct line: alias immediately before the booth, not merely anywhere
+      // in the text. Inherited: only a dedicated standalone market header.
+      const directMarket = marketLine && marketLine === evidence &&
+        alias && boothLiteral && new RegExp(
+        "(?:^|[^\\p{L}0-9])" + escaped(alias + boothLiteral) + "(?![0-9])",
+        "u",
+      ).test(compactLine);
+      const inheritedMarket = marketLine && marketLine.i < evidence.i &&
+        event.market_line !== message.retailer_line && alias &&
+        [alias, alias + ":", "[" + alias + "]"].includes(fold(marketLine.text));
+      const canonical = address && (directMarket || inheritedMarket) &&
+          !/[\/;+]/u.test(event.market_alias ?? "")
+        ? isCatalogPhotoMarket(event.market_alias!, address)
+        : null;
+      // Do not lift a retailer header into the wholesaler column. When the
+      // same name genuinely appears on a separate target line it may fill both.
+      const vendor = event.line !== message.retailer_line &&
+          hasLiteral(evidence.text, event.wholesaler)
+        ? safeName(event.wholesaler)
+        : null;
+      const interpreted = event.effect !== "instruction" || !intentEvidence ||
+          event.intent === "order" &&
+            !["retailer", "operator"].includes(message.actor_role)
+        ? "unclear"
+        : event.intent;
+      const [kind, label] = intents[interpreted];
+      const review: PublicRow["review"] = [];
+      if (retailer) {
+        review.push({ field: "source", reason: "소매처: " + retailer });
+      }
+      if (label) review.push({ field: "kind", reason: label });
+      const requestedRef =
+        !!(event.prior_source || event.prior_message || event.prior_event);
+      if (requestedRef || updates.has(event.intent)) {
+        const ref = prior.get(
+          [event.prior_source, event.prior_message, event.prior_event].join(
+            ":",
+          ),
+        );
+        const now = isWhen(message.time);
+        const reliableDate = (text: string | null | undefined) =>
+          text && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u.test(text);
+        const compatible = ref &&
+          (!reliableDate(now) || !reliableDate(ref.when) ||
+            ref.when! <= now!) &&
+          (retailer && ref.retailer && fold(retailer) === fold(ref.retailer)) &&
+          (canonical && ref.market === canonical && address &&
+            address === ref.booth);
+        if (
+          compatible && updates.has(interpreted) &&
+          !ref.row.review.some((item) =>
+            item.field === "kind" && item.reason === "후속 요청 확인 필요"
+          )
+        ) {
+          // Keep the original request kind for audit; old app versions
+          // already recognize the generic review-only gate.
+          ref.row.review.push(
+            { field: "kind", reason: "후속 요청 확인 필요" },
+            { field: "kind", reason: "주소별 업무 확인 필요" },
+          );
+        }
+        review.push(
+          compatible
+            ? {
+              field: "source",
+              reason: "이전 요청 근거: " +
+                [ref.source, ref.message, ref.event].join("/"),
+            }
+            : { field: "source", reason: "변경 대상 원본 확인 필요" },
+        );
+      }
+      const product = hasLiteral(evidence.text, event.product)
+        ? safeName(event.product)
+        : null;
+      const color = hasLiteral(evidence.text, event.color)
+        ? safeName(event.color)
+        : null;
+      const size =
+        hasLiteral(evidence.text, event.size) && event.size!.length <= 24
+          ? event.size
+          : null;
+      // Per-target amounts and quantities are only admitted from the target's
+      // own line. Booth numbers never satisfy a quantity/currency unit.
+      const numeric = (value: number | null, unit: string) => {
+        if (
+          value === null || value < 0 || value > 1e12 ||
+          (lineCounts.get(event.line) ?? 0) !== 1
+        ) return null;
+        const candidate = evidence.text.normalize("NFKC").replace(/,/gu, "");
+        return new RegExp(
+            "(?<![0-9])" + value + "\\s*" + unit + "(?![0-9])",
+            "u",
+          )
+            .test(candidate)
+          ? value
+          : null;
+      };
+      const qty = numeric(event.qty, "(?:개|장|벌|세트)");
+      const price = /단가|@/u.test(evidence.text)
+        ? numeric(event.price, "원")
+        : null;
+      const amount = /합계|총액|금액/u.test(evidence.text)
+        ? numeric(event.amount, "원")
+        : null;
+      for (
+        const [field, val] of Object.entries({
+          market: canonical,
+          vendor,
+          address,
+          product,
+          color,
+          size,
+          quantity: qty,
+          unit_price: price,
+          amount,
+          kind,
+        })
+      ) {
+        if (val === null && !review.some((r) => r.field === field)) {
+          review.push({ field, reason: "원본에서 확인되지 않음" });
+        }
+      }
+      // Same apparent output at the identical source line is one event.
+      // Separate line/date/bubble remains distinct, even at the same booth.
+      const signature = JSON.stringify([
+        event.line,
+        address,
+        canonical,
+        vendor,
+        interpreted,
+        product,
+        color,
+        size,
+        qty,
+        price,
+        amount,
+        event.prior_source,
+        event.prior_message,
+        event.prior_event,
+      ]);
+      if (signatures.has(signature)) continue;
+      signatures.add(signature);
+      const row: PublicRow = {
+        source_id: message.source_id,
+        location: [
+          isWhen(message.time),
+          "말풍선 " + message.id,
+          "행 " + event.line,
+        ].filter(Boolean).join(" · "),
+        market: canonical,
+        vendor,
+        address,
+        product,
+        color,
+        size,
+        quantity: qty,
+        unit_price: price,
+        amount,
+        kind,
+        review,
+      };
+      rows.push(row);
+      prior.set([message.source_id, message.id, event.id].join(":"), {
+        retailer,
+        market: canonical,
+        booth: address,
+        source: message.source_id,
+        message: message.id,
+        event: event.id,
+        row,
+        when: isWhen(message.time),
+      });
+    }
+  }
+  return { consumed, rows };
+}

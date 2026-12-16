@@ -1,3 +1,4 @@
+import { photoMessagesShape, resolveMessages } from "./context.ts";
 import {
   hasListingSeparator,
   marketVocabulary,
@@ -31,6 +32,101 @@ export const instructions = (await Deno.readTextFile(
 export const schema = JSON.parse(
   await Deno.readTextFile(new URL("result.schema.json", base)),
 );
+
+const legacySource = schema.properties.sources.items;
+export const photoContextSchema = {
+  ...schema,
+  properties: {
+    ...schema.properties,
+    sources: {
+      ...schema.properties.sources,
+      items: {
+        ...legacySource,
+        properties: {
+          ...legacySource.properties,
+          layout: {
+            type: "string",
+            enum: ["chat", "invoice", "unknown", "workbook"],
+          },
+        },
+        required: [...legacySource.required, "layout"],
+      },
+    },
+    messages: photoMessagesShape,
+  },
+  required: [...schema.required, "messages"],
+};
+export const photoContextInstructions =
+  "\n\n## 사진 대화 우선 (messages 구조)\n" +
+  "먼저 각 sources.layout을 실제 화면 구조로 분류한다. 대화 UI는 chat, 표나 인보이스이고 대화 UI가 없는 경우만 invoice로 기존 rows를 쓴다. 확신이 없으면 unknown으로 남겨 임의 행을 만들지 않는다. 스프레드시트는 workbook이다. chat은 업무가 없는 경우에도 보이는 메시지를 admin으로 표시한다. 대화 화면에서는 먼저 보이는 말풍선마다 messages 항목을 만들고 위에서 아래로 순서를 유지한다. 각 메시지에 사진 source_id, 사진 내부 메시지 id, 명시된 시간(가능하면 YYYY-MM-DD HH:mm), 발신자가 하는 역할, 업무 또는 공지 여부, 필요한 최소 본문 줄만 line id와 함께 옮긴다. 발신자 이름·전화·결제 정보·가려진 내용은 옮기지 않는다.\n" +
+  "각 업무 요청은 targets에 대상 주소별 하나의 항목으로 기록한다. retailer는 해당 말풍선이나 요청 묶음의 소매처 머리말이며 근거 retailer_line을 쓴다. 주소 바로 앞의 실제 시장 별칭만 market_alias에 넣고, 같은 말풍선의 직접 줄 또는 명시적 시장 머리말을 market_line에 쓴다. booth는 시장명을 빼고 같은 줄에 실제 적힌 층과 호수를 그대로 기록하고, line은 해당 주소·업무 근거 줄이다. 도매처는 주소 줄에서 실제로 도매처 위치에 쓰인 개별 상호만 넣는다. 업무를 실제 지시하는 근거 줄을 intent_line에 쓰고, effect는 실행 요청(instruction), 이미 발생한 사실·상태(reported), 불명확(ambiguous)을 구별한다. 주소 없는 업무도 구분하며 안내/결제완료/시간 공지를 신규 발주로 만들지 않는다.\n" +
+  "변경·취소·일정 변경은 실제로 특정된 이전 evidence ID만 prior_source/prior_message/prior_event에 넣는다. 없는 ID를 만들지 않는다. 날짜 또는 사진이 다른 같은 주소는 별도 요청으로 남긴다. 확인이 안 되면 null. targets와 기존 rows에 같은 대화 행을 중복해서 쓰지 않는다.";
+export function validatedPhotoContext(
+  value: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string>,
+) {
+  validateShape(photoContextSchema, value, "$");
+  if (!record(value)) throw new InvalidResult("schema", "type", "$");
+  const originalSources = value.sources as {
+    id: string;
+    notes: string[];
+    layout: string;
+  }[];
+  const photoLayouts = new Map(
+    originalSources.filter((s) => photoIds.has(s.id)).map((
+      s,
+    ) => [s.id, s.layout]),
+  );
+  if ([...photoLayouts.values()].includes("workbook")) {
+    throw new InvalidResult("domain", "photo_layout", "$.sources[].layout");
+  }
+  const chatIds = new Set(
+    [...photoIds].filter((id) => photoLayouts.get(id) === "chat"),
+  );
+  const resolved = resolveMessages(value.messages as unknown[], chatIds);
+  if (!resolved || [...chatIds].some((id) => !resolved.consumed.has(id))) {
+    throw new InvalidResult("domain", "message_evidence", "$.messages");
+  }
+  const excluded = new Set([
+    ...resolved.consumed,
+    ...[...photoLayouts]
+      .filter(([, layout]) => layout === "unknown").map(([id]) => id),
+  ]);
+  const { messages: _, ...legacy } = value;
+  const kept = (legacy.rows as Row[]).filter((r) => !excluded.has(r.source_id));
+  const legacyOnlyPhotoIds = new Set(
+    [...photoIds].filter((id) => !excluded.has(id)),
+  );
+  const sources = originalSources.map(({ id, notes, layout }) => ({
+    id,
+    notes: chatIds.has(id)
+      ? []
+      : photoIds.has(id) && layout === "unknown"
+      ? ["사진의 주문 형식을 확인할 수 없음"]
+      : notes,
+  }));
+  const old = validated(
+    { ...legacy, rows: kept, sources },
+    ids,
+    legacyOnlyPhotoIds,
+  );
+  const oldRows = old.rows as Row[];
+  const final = ids.flatMap((id) =>
+    resolved.consumed.has(id)
+      ? resolved.rows.filter((r) => r.source_id === id)
+      : oldRows.filter((r) => r.source_id === id)
+  );
+  for (const source of sources) {
+    if (
+      resolved.consumed.has(source.id) &&
+      final.some((r) => r.source_id === source.id)
+    ) {
+      source.notes = [];
+    }
+  }
+  return validated({ ...legacy, sources, rows: final }, ids);
+}
 
 interface Shape {
   type: string | string[];

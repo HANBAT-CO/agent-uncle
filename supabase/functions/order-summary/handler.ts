@@ -3,11 +3,14 @@ import { batchLimit, modelInput } from "./inputs.ts";
 import {
   instructions,
   InvalidResult,
+  photoContextInstructions,
+  photoContextSchema,
   readLimited,
   record,
   schema,
   SummaryError,
   validated,
+  validatedPhotoContext,
   version,
 } from "./contract.ts";
 
@@ -253,6 +256,7 @@ export function summaryHandler(
         verifyOcr = false,
       ) {
         requestSignal.throwIfAborted();
+        const photoContext = ids.some((id) => photoIds.has(id));
         const upstream = await send("https://api.openai.com/v1/responses", {
           method: "POST",
           redirect: "error",
@@ -273,15 +277,18 @@ export function summaryHandler(
               : instructions) +
               (verifyOcr
                 ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
-                : ""),
+                : "") +
+              (photoContext ? photoContextInstructions : ""),
             input: [{ role: "user", content }],
             max_output_tokens: 12000,
             text: {
               format: {
                 type: "json_schema",
-                name: "order_summary_v1",
+                name: photoContext
+                  ? "order_summary_photo_context_v1"
+                  : "order_summary_v1",
                 strict: true,
-                schema,
+                schema: photoContext ? photoContextSchema : schema,
               },
             },
           }),
@@ -331,7 +338,9 @@ export function summaryHandler(
         if (record(result) && result.version !== version) {
           throw new SummaryError(502, "version_mismatch");
         }
-        return validated(result, ids, photoIds);
+        return photoContext
+          ? validatedPhotoContext(result, ids, photoIds)
+          : validated(result, ids, photoIds);
       }
 
       let result;

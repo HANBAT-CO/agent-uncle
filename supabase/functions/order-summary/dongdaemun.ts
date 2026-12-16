@@ -68,11 +68,11 @@ export function resolvePhotoMarket(market: string, address: unknown) {
   const token = key(market);
   if (["디", "평", "w", "ddp", "테"].includes(token)) return null;
   const canonical = aliases.get(token);
-  if (!canonical) {
-    return /^[가-힣A-Za-z0-9 ]{2,40}(?:시장|상가)$/u.test(market.trim())
-      ? market.trim()
-      : null;
-  }
+  if (
+    !canonical || typeof address !== "string" ||
+    (!parsedAddress(address) &&
+      !/^[A-Z가-힣]?[0-9]{1,5}호$/iu.test(address.trim()))
+  ) return null;
   if (
     token.length === 1 &&
     (typeof address !== "string" || !parsedAddress(address))
@@ -171,4 +171,9 @@ export function photoBoothEvidence(value: string): string[] {
       parsedAddress(piece);
     return address ? [address] : [];
   });
+}
+
+/** Canonical market for context envelopes: catalogue only, verified booth. */
+export function isCatalogPhotoMarket(market: string, address: string) {
+  return parsedAddress(address) ? aliases.get(key(market)) ?? null : null;
 }

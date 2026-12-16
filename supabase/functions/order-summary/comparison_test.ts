@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { compareRows, compareSyntheticOrderModels } from "./comparison.ts";
-import { instructions, schema, version } from "./contract.ts";
+import {
+  instructions,
+  photoContextInstructions,
+  photoContextSchema,
+  version,
+} from "./contract.ts";
 import { model, summaryHandler, terraComparisonModel } from "./handler.ts";
 
 const rows = [
@@ -39,9 +44,11 @@ const report = (outputRows: typeof rows) =>
         type: "output_text",
         text: JSON.stringify({
           version,
+          messages: [],
           sources: ["synthetic-clear", "synthetic-dense"].map((id) => ({
             id,
             notes: [],
+            layout: "invoice",
           })),
           rows: outputRows.map((row, i) => ({
             ...row,
@@ -67,14 +74,14 @@ Deno.test("격리된 두 모델은 동일 합성 이미지와 엄격 스키마�
     assert.equal(body.model, profile);
     assert.equal(body.store, false);
     assert.equal(body.max_output_tokens, 12000);
-    assert.equal(body.instructions, instructions);
+    assert.equal(body.instructions, instructions + photoContextInstructions);
     assert.equal(body.tools, undefined);
     assert.equal(body.temperature, undefined);
     assert.deepEqual(body.text.format, {
       type: "json_schema",
-      name: "order_summary_v1",
+      name: "order_summary_photo_context_v1",
       strict: true,
-      schema,
+      schema: photoContextSchema,
     });
     assert.deepEqual(
       body.input[0].content.map((item: { type: string }) => item.type),

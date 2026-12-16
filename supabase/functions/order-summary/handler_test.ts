@@ -6,7 +6,8 @@ import {
   emptySourceNote,
   instructions,
   missingValueReason,
-  schema,
+  photoContextInstructions,
+  photoContextSchema,
   version,
 } from "./contract.ts";
 import { visibleCells } from "./workbook.ts";
@@ -16,6 +17,11 @@ const fixtures = new URL("../../../test/fixtures/", import.meta.url);
 const result = JSON.parse(
   await Deno.readTextFile(new URL("order_summary_response.json", fixtures)),
 );
+// Contract HTTP fixtures use a real registry alias and a fictitious booth.
+for (const row of result.rows) {
+  row.market = "청평화";
+  row.address = "3층 979호";
+}
 const png = Buffer.from(
   await Deno.readFile(new URL("synthetic-order.png", fixtures)),
 );
@@ -45,7 +51,26 @@ const message = (json: unknown = result) => ({
     type: "message",
     role: "assistant",
     status: "completed",
-    content: [{ type: "output_text", text: JSON.stringify(json) }],
+    content: [{
+      type: "output_text",
+      text: JSON.stringify(
+        typeof json === "object" && json !== null && "rows" in json
+          ? {
+            messages: [],
+            ...json,
+            sources: "sources" in json && Array.isArray(json.sources)
+              ? json.sources.map((source) => ({
+                layout: "messages" in json && Array.isArray(json.messages) &&
+                    json.messages.some((m) => m.source_id === source.id)
+                  ? "chat"
+                  : "invoice",
+                ...source,
+              }))
+              : undefined,
+          }
+          : json,
+      ),
+    }],
   }],
 });
 const config = {
@@ -105,12 +130,12 @@ Deno.test("인증, 원자적 할당량, 서버 키와 실제 Responses HTTP 계�
   const b = JSON.parse(String(upstream.body));
   assert.equal(b.model, model);
   assert.equal(b.store, false);
-  assert.equal(b.instructions, instructions);
+  assert.equal(b.instructions, instructions + photoContextInstructions);
   assert.deepEqual(b.text.format, {
     type: "json_schema",
-    name: "order_summary_v1",
+    name: "order_summary_photo_context_v1",
     strict: true,
-    schema,
+    schema: photoContextSchema,
   });
   assert.equal(b.input[0].content[1].type, "input_image");
   assert.match(b.input[0].content[1].image_url, /^data:image\/png;base64,/);
@@ -442,6 +467,13 @@ Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 �
       r: { field: string },
     ) => r.field !== field);
     const expected = structuredClone(changed);
+    if (field === "address") {
+      expected.rows[0].market = null;
+      expected.rows[0].review.push({
+        field: "market",
+        reason: "상가 약칭만으로 기존 구역을 특정할 수 없음",
+      });
+    }
     expected.rows[0].review.push({ field, reason: missingValueReason });
     const diagnostics: unknown[] = [];
     const responses = [ok(user), ok(true), ok(message(changed))];
@@ -1445,4 +1477,328 @@ Deno.test("OCR 호환 확인은 사진·인증·모델 호출 없이 OPTIONS로 
   assert.equal(response.headers.get("x-order-summary-ocr"), "1");
   assert.equal(await response.text(), "");
   assert.equal(downstream, 0);
+});
+
+const contextTarget = (
+  id: string,
+  line: string,
+  details: Record<string, unknown> = {},
+) => ({
+  id,
+  line,
+  market_line: null,
+  market_alias: null,
+  booth: null,
+  wholesaler: null,
+  intent: "visit",
+  intent_line: line,
+  effect: "instruction",
+  prior_source: null,
+  prior_message: null,
+  prior_event: null,
+  product: null,
+  color: null,
+  size: null,
+  qty: null,
+  price: null,
+  amount: null,
+  ...details,
+});
+const contextMessage = (
+  source_id: string,
+  id: string,
+  details: Record<string, unknown> = {},
+) => ({
+  source_id,
+  id,
+  time: null,
+  retailer: null,
+  retailer_line: null,
+  actor_role: "retailer",
+  kind: "work",
+  lines: [],
+  targets: [],
+  ...details,
+});
+
+Deno.test("맥락 우선: 한 소매처 8주소, 동일 문자열의 세 역할, 모호한 시장·도매처 억제", async () => {
+  const aliases = [
+    "청",
+    "남평",
+    "디오트",
+    "벨포스트",
+    "제평",
+    "APM",
+    "근거없는시장",
+    "디오트",
+  ];
+  const lines = aliases.map((market, i) => ({
+    id: "l" + (i + 1),
+    text: market + " 2-" + (i + 1) + " " + (i === 7 ? "디오트" : "가상상호") +
+      " 픽업",
+  }));
+  const m = contextMessage("b1-1", "m1", {
+    retailer: "디오트",
+    retailer_line: "head",
+    lines: [{ id: "head", text: "디오트" }, ...lines],
+    targets: lines.map(({ id }, i) =>
+      contextTarget("e" + (i + 1), id, {
+        market_line: id,
+        market_alias: aliases[i],
+        booth: "2-" + (i + 1),
+        wholesaler: i === 7 ? "디오트" : i === 6 ? "디오트" : "가상상호",
+        intent: "pickup",
+        qty: i + 1,
+        amount: 0,
+      })
+    ),
+  });
+  const payload = { ...structuredClone(result), messages: [m] };
+  const h = scenario([ok(user), ok(true), ok(message(payload))]);
+  const response = await h.handler(request());
+  assert.equal(response.status, 200);
+  assert.equal(h.count(), 3, "모델 한 번 호출");
+  const output = await response.json();
+  assert.equal("messages" in output, false);
+  assert.equal(output.rows.length, 8);
+  assert.deepEqual(output.rows.map((r: { market: string }) => r.market), [
+    "청평화",
+    "남평화",
+    "디오트",
+    "벨포스트",
+    "제일평화",
+    "APM",
+    null,
+    "디오트",
+  ]);
+  assert(
+    output.rows.every((
+      row: {
+        quantity: number | null;
+        amount: number | null;
+        review: { reason: string }[];
+      },
+    ) =>
+      row.quantity === null && row.amount === null &&
+      row.review.some(({ reason }) => reason === "소매처: 디오트")
+    ),
+  );
+  assert.equal(output.rows[6].vendor, null);
+  assert.equal(output.rows[7].vendor, "디오트");
+  assert(!JSON.stringify(output).includes("가상상호 픽업"));
+});
+
+Deno.test("수정 대상 근거: 날짜·사진별 독립 이벤트, 모호한 대상 검토, 관리자 공지 제외", async () => {
+  const group = (
+    source: string,
+    mid: string,
+    time: string,
+    intent: string,
+    prior?: [string, string, string],
+  ) =>
+    contextMessage(source, mid, {
+      time,
+      retailer: "가상업무실",
+      retailer_line: "h",
+      lines: [{ id: "h", text: "가상업무실" }, {
+        id: "l",
+        text: "제평 3-51 합성점 요청",
+      }],
+      targets: [contextTarget("a", "l", {
+        market_line: "l",
+        market_alias: "제평",
+        booth: "3-51",
+        wholesaler: "합성점",
+        intent,
+        ...(prior
+          ? {
+            prior_source: prior[0],
+            prior_message: prior[1],
+            prior_event: prior[2],
+          }
+          : {}),
+      })],
+    });
+  const raw = {
+    version,
+    sources: [{ id: "left", notes: [] }, { id: "right", notes: [] }],
+    rows: [],
+    messages: [
+      group("left", "m1", "2027-01-02 09:00", "order"),
+      group("left", "m2", "2027-01-02 09:05", "reschedule", [
+        "left",
+        "m1",
+        "a",
+      ]),
+      group("right", "m1", "2027-01-03 09:00", "pickup"),
+      group("right", "m2", "2027-01-03 09:05", "cancel", [
+        "right",
+        "unknown",
+        "a",
+      ]),
+      contextMessage("right", "m3", {
+        actor_role: "system",
+        kind: "admin",
+        lines: [{ id: "l", text: "합성 운영 공지" }],
+        targets: [contextTarget("bad", "l", { intent: "order" })],
+      }),
+      contextMessage("right", "m4", {
+        lines: [{ id: "l", text: "합성 상태 공유" }],
+        targets: [
+          contextTarget("reported", "l", {
+            intent: "order",
+            effect: "reported",
+          }),
+        ],
+      }),
+      group("right", "m5", "2027-01-03 09:20", "modify", ["left", "m1", "a"]),
+    ],
+  };
+  const h = scenario([ok(user), ok(true), ok(message(raw))]);
+  const response = await h.handler(
+    request({
+      version,
+      files: [file(png, "image/png", "left"), file(png, "image/png", "right")],
+    }),
+  );
+  assert.equal(response.status, 200);
+  const out = await response.json();
+  assert.deepEqual(
+    out.rows.map((
+      row: { source_id: string; kind: string },
+    ) => [row.source_id, row.kind]),
+    [["left", "order"], ["left", "change"], ["right", null], [
+      "right",
+      "cancel",
+    ], ["right", "change"]],
+  );
+  assert(
+    out.rows[1].review.some(({ reason }: { reason: string }) =>
+      reason === "이전 요청 근거: left/m1/a"
+    ),
+  );
+  assert(
+    out.rows[3].review.some(({ reason }: { reason: string }) =>
+      reason === "변경 대상 원본 확인 필요"
+    ),
+  );
+  assert(
+    out.rows[0].review.some(({ reason }: { reason: string }) =>
+      reason === "후속 요청 확인 필요"
+    ),
+  );
+  assert(
+    out.rows[0].review.some(({ reason }: { reason: string }) =>
+      reason === "주소별 업무 확인 필요"
+    ),
+    "구버전 앱 발주도 차단한다",
+  );
+  assert(
+    out.rows[4].review.some(({ reason }: { reason: string }) =>
+      reason === "이전 요청 근거: left/m1/a"
+    ),
+  );
+  assert(out.rows[0].location.startsWith("2027-01-02"));
+  assert(out.rows[2].location.startsWith("2027-01-03"));
+});
+
+for (const count of [12, 17]) {
+  Deno.test(`맥락 우선 사진 ${count}장: 세션 묶음과 이미지별 8주소·소매처 유지`, async () => {
+    const ids = Array.from({ length: count }, (_, i) => "photo" + i);
+    const messages = ids.map((id, i) =>
+      contextMessage(id, "m", {
+        retailer: "합성브랜드" + i,
+        retailer_line: "r",
+        lines: [
+          { id: "r", text: "합성브랜드" + i },
+          ...Array.from(
+            { length: 8 },
+            (_, j) => ({
+              id: "l" + j,
+              text: "청 4-" + (j + 1) + " 합성점 대납",
+            }),
+          ),
+        ],
+        targets: Array.from({ length: 8 }, (_, j) =>
+          contextTarget("a" + j, "l" + j, {
+            market_line: "l" + j,
+            market_alias: "청",
+            booth: "4-" + (j + 1),
+            intent: "advance_payment",
+          })),
+      })
+    );
+    let calls = 0;
+    const h = summaryHandler(config, (url, init) => {
+      if (String(url).endsWith("/auth/v1/user")) {
+        return Promise.resolve(ok(user));
+      }
+      if (String(url).includes("/rest/v1/rpc/")) {
+        return Promise.resolve(ok(true));
+      }
+      const payload = JSON.parse(String(init?.body));
+      const group = payload.input[0].content.filter((
+        { type }: { type: string },
+      ) => type === "input_text").map(({ text }: { text: string }) =>
+        text.split(" = ")[1]
+      );
+      calls++;
+      return Promise.resolve(
+        ok(
+          message({
+            version,
+            sources: group.map((id: string) => ({ id, notes: [] })),
+            rows: [],
+            messages: messages.filter((m) => group.includes(m.source_id)),
+          }),
+        ),
+      );
+    });
+    const groups = count === 12 ? [3, 3, 3, 3] : [4, 4, 3, 3, 3];
+    let offset = 0;
+    const out: {
+      source_id: string;
+      market: string;
+      review: { reason: string }[];
+    }[] = [];
+    for (const size of groups) {
+      const files = ids.slice(offset, offset + size).map((id) =>
+        file(png, "image/png", id)
+      );
+      offset += size;
+      const response = await h(request({ version, files }));
+      assert.equal(response.status, 200);
+      out.push(...(await response.json()).rows);
+    }
+    assert.equal(calls, groups.length);
+    assert.equal(out.length, count * 8);
+    for (const [i, id] of ids.entries()) {
+      const own = out.filter((r) => r.source_id === id);
+      assert.equal(own.length, 8);
+      assert(
+        own.every((r) =>
+          r.market === "청평화" &&
+          r.review.some(({ reason }: { reason: string }) =>
+            reason === "소매처: 합성브랜드" + i
+          )
+        ),
+      );
+    }
+  });
+}
+
+Deno.test("사진이 채팅인데 말풍선이 누락되면 표 rows로 우회하지 않는다", async () => {
+  const chat = structuredClone(result);
+  chat.sources[0].layout = "chat";
+  chat.messages = [];
+  const h = scenario([ok(user), ok(true), ok(message(chat))]);
+  const response = await h.handler(request());
+  assert.equal(response.status, 502);
+  assert(!("rows" in await response.json()));
+  const uncertain = structuredClone(chat);
+  uncertain.sources[0].layout = "unknown";
+  const fallback = await scenario([ok(user), ok(true), ok(message(uncertain))])
+    .handler(request());
+  assert.equal(fallback.status, 200);
+  assert.deepEqual((await fallback.json()).rows, []);
 });

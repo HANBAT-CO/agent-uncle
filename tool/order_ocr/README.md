@@ -22,3 +22,9 @@ Apple Vision이 실제 픽셀에서 텍스트를 인식하고, 줄의 좌표를 
 3. 익명 처리한 독립 정답 세트에서 주소 및 품목 재현율/정밀도, 업무·가격·수량 오류, 겹침/잘림·판독 불가 처리, p95 지연, 처리 토큰과 비용을 비교해 도입 여부를 결정합니다. 결제 안내나 가려진 주소를 모델이 임의 생성하면 실패로 평가합니다. 로컬 비교를 먼저 하고, 승인 없는 실제 사진의 외부 전송은 하지 않습니다.
 
 참고: [Apple Vision 텍스트 및 좌표](https://developer.apple.com/documentation/vision/locating-and-displaying-recognized-text), [Android ML Kit의 한글·좌표 OCR](https://developers.google.com/ml-kit/vision/text-recognition/v2), [Microsoft Document Intelligence 레이아웃](https://learn.microsoft.com/en-us/azure/ai-services/document-intelligence/concept-layout), [Google Document AI 평가](https://docs.cloud.google.com/document-ai/docs/evaluate), [OpenAI 구조화 출력의 한계](https://developers.openai.com/api/docs/guides/structured-outputs).
+
+## iOS 연결 경로
+
+iOS 16 이상 사진 분석에서만 Apple Vision을 호출합니다. 10MB·4천만 픽셀 이하의 방향이 일치하는 이미지에서 긴 변 3000픽셀로 제한한 뒤, 시장·업무·호실이 같은 줄에서 높은 신뢰도로 맞을 때만 사진당 최대 32개의 주소 토큰과 정규화 위치를 보냅니다. OCR 원문, 계좌, 발신자, 파일명 또는 로그는 주소 후보에 포함하지 않습니다. 지원하지 않는 OS, 엑셀, 흐린 화면, 회전 메타가 있는 사진, OCR 시간 초과는 기존 분석 경로를 씁니다.
+
+서버는 같은 사진에서 서로 다른 후보가 둘 이상 일치하고 후보의 절반 이상이 본 분석과 일치할 때만, 남은 시간에 여유가 있으면 해당 사진을 최대 한 번 더 모델로 대조합니다. 모델의 검토 결과가 확인한 새 호실만 주문할 수 없는 검토 행으로 표시합니다. 원래 행을 버리거나 주소 후보만으로 품목·가격·수량을 만들지 않습니다. 남은 불확실성은 짧은 안내로 표시합니다. 앱은 사진 없는 사전 요청에서 서버가 OCR 지원을 명시한 경우만 주소 후보를 전송합니다. 구버전 서버 또는 확인 실패 시 기존 형식으로 한 번만 업로드합니다. 두 버전이 모두 반영돼야 OCR 대조가 활성화됩니다. iOS 실기기의 연속 사진 처리 지연과 실제 주문서 정확도는 별도 검증 대상입니다.

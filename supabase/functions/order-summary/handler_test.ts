@@ -8,6 +8,8 @@ import {
   missingValueReason,
   photoContextInstructions,
   photoContextSchema,
+  sparseInvoiceKeys,
+  sparsePhotoCoordinates,
   version,
 } from "./contract.ts";
 import { visibleCells } from "./workbook.ts";
@@ -2083,3 +2085,243 @@ for (const ids of [["one"], ["one", "two", "three", "four"]]) {
     assert(!JSON.stringify(output).includes("never read"));
   });
 }
+
+const denseCompactResponse = (ids: string[], rowsPerSource: number) => ({
+  version,
+  sources: sourceList(ids),
+  rows: [],
+  messages: ids.map((source) => ({
+    ...compactChat(source),
+    l: [
+      { i: "r", t: "합성소매" },
+      ...Array.from({ length: rowsPerSource }, (_, j) => ({
+        i: "l" + j,
+        t: `청 3-${j + 141} 상품${j + 101} 2개 발주`,
+      })),
+    ],
+    a: Array.from({ length: rowsPerSource }, (_, j) => ({
+      ...compactChat(source).a[0],
+      i: "a" + j,
+      l: "l" + j,
+      ml: "l" + j,
+      al: "l" + j,
+      w: null,
+      b: "3-" + (j + 141),
+      p: "상품" + (j + 101),
+      a: "order",
+      q: 2,
+    })),
+  })),
+});
+type DenseResponse = ReturnType<typeof denseCompactResponse>;
+function trimEnd(values: unknown[]) {
+  while (values.length && values[values.length - 1] === null) values.pop();
+  return values;
+}
+const sparseResponse = (compact: DenseResponse) => ({
+  ...compact,
+  messages: compact.messages.map((m) => ({
+    ...m,
+    a: m.a.map((target) => ({
+      i: target.i,
+      l: target.l,
+      a: target.a,
+      e: target.e,
+      s: trimEnd(sparsePhotoCoordinates.strings.map((key) => target[key])),
+      n: trimEnd(sparsePhotoCoordinates.numbers.map((key) => target[key])),
+    })),
+  })),
+});
+const tokensCut = () =>
+  ok({
+    status: "incomplete",
+    incomplete_details: { reason: "max_output_tokens" },
+    output: [{
+      type: "message",
+      content: [{ type: "output_text", text: '{"partial_sensitive_example":' }],
+    }],
+  });
+
+Deno.test("worker retries same dense photo with the smaller sparse schema; full evidence and 30 rows survive", async () => {
+  const ids = ["one"];
+  const original = denseCompactResponse(ids, 30);
+  const sparse = sparseResponse(original);
+  assert.ok(
+    JSON.stringify(sparse).length < 0.80 * JSON.stringify(original).length,
+  );
+  let attempts = 0;
+  const h = summaryHandler(
+    config,
+    (url, opts) => {
+      assert.equal(url, "https://api.openai.com/v1/responses");
+      assert.deepEqual(modelIds(opts), ids);
+      const format = JSON.parse(String(opts.body));
+      assert.equal(format.max_output_tokens, 12000);
+      assert.equal(format.text.format.strict, true);
+      attempts += 1;
+      if (attempts === 1) {
+        assert.equal(format.text.format.name, "order_summary_photo_compact_v1");
+        return tokensCut();
+      }
+      assert.equal(format.text.format.name, "order_summary_photo_sparse_v1");
+      return ok(message(sparse));
+    },
+    undefined,
+    () => {},
+    undefined,
+    true,
+  );
+  const res = await h(
+    request({ version, files: [file(png, "image/png", "one")] }),
+  );
+  assert.equal(res.status, 200);
+  const output = await res.json();
+  assert.equal(attempts, 2);
+  assert.equal(output.rows.length, 30);
+  for (const [idx, row] of output.rows.entries()) {
+    assert.equal(row.source_id, "one");
+    assert.equal(row.address, `3층 ${141 + idx}호`);
+    assert.equal(row.product, `상품${101 + idx}`);
+    assert.equal(row.quantity, 2);
+    assert.equal(row.kind, "order");
+    assert.equal(row.unit_price, null);
+  }
+  assert(!JSON.stringify(output).includes("partial_sensitive_example"));
+});
+
+Deno.test("out-of-range sparse attributes and a persistently truncated dense photo fail closed", async () => {
+  for (const duplicate of [true, false]) {
+    let calls = 0;
+    const ids = ["one"];
+    const fixture = sparseResponse(denseCompactResponse(ids, 2));
+    fixture.messages[0].a[0].n.push(null, null, 999);
+    const h = summaryHandler(
+      config,
+      () => {
+        calls += 1;
+        return calls === 2 && duplicate ? ok(message(fixture)) : tokensCut();
+      },
+      undefined,
+      () => {},
+      undefined,
+      true,
+    );
+    const res = await h(
+      request({ version, files: [file(png, "image/png", "one")] }),
+    );
+    assert.equal(res.status, 502);
+    assert.equal(calls, 2);
+    assert.equal((await res.json()).split_exhausted, true);
+  }
+});
+
+Deno.test("durable 12/17 synthetic photos: only affected two-photo cohorts reduce again; no partially accepted order", async () => {
+  for (const count of [12, 17]) {
+    const ids = Array.from({ length: count }, (_, i) => "photo-" + (i + 1));
+    const seen: string[] = [];
+    for (let i = 0; i < count; i += 4) {
+      const plan = ids.slice(i, i + 4);
+      const attempts: string[][] = [];
+      let split = false;
+      const h = summaryHandler(
+        config,
+        (_url, opt) => {
+          const cohort = modelIds(opt);
+          const format = JSON.parse(String(opt.body)).text.format.name;
+          attempts.push(cohort);
+          if (
+            cohort.length === 4 ||
+            (cohort.length === 2 && cohort[0] === plan[0])
+          ) {
+            split = true;
+            return tokensCut();
+          }
+          return ok(message(
+            format === "order_summary_photo_sparse_v1"
+              ? sparseResponse(denseCompactResponse(cohort, 20))
+              : denseCompactResponse(cohort, 20),
+          ));
+        },
+        undefined,
+        () => {},
+        undefined,
+        true,
+      );
+      const response = await h(
+        request({
+          version,
+          files: plan.map((id) => file(png, "image/png", id)),
+        }),
+      );
+      assert.equal(response.status, 200);
+      const output = await response.json();
+      assert.deepEqual(output.sources.map((s: { id: string }) => s.id), plan);
+      assert.equal(output.rows.length, 20 * plan.length);
+      assert.equal(attempts.length, split ? 5 : 1);
+      assert.deepEqual([
+        ...new Set(output.rows.map((r: { source_id: string }) => r.source_id)),
+      ], plan);
+      assert.ok(
+        output.rows.every((row: { review: { reason: string }[] }) =>
+          row.review.some((item) => item.reason === "주소별 업무 확인 필요") ===
+            split
+        ),
+      );
+      seen.push(...output.sources.map((s: { id: string }) => s.id));
+    }
+    assert.deepEqual(seen, ids);
+  }
+});
+
+Deno.test("worker dense invoices also use short rows without weakening null-evidence rules", async () => {
+  for (const valid of [true, false]) {
+    let attempts = 0;
+    const fixture = JSON.parse(JSON.stringify(result)) as typeof result;
+    fixture.sources = [{ id: "b1-1", notes: [], layout: "invoice" }];
+    fixture.rows = fixture.rows.map((row: Record<string, unknown>) => ({
+      ...row,
+      market: "청평화",
+      source_id: "b1-1",
+    }));
+    if (!valid) {
+      fixture.rows[0].product = null;
+      fixture.rows[0].review = fixture.rows[0].review.filter((
+        r: { field: string },
+      ) => r.field !== "product");
+    }
+    const packed = {
+      ...fixture,
+      messages: [],
+      rows: fixture.rows.map((row: Record<string, unknown>) => ({
+        ...Object.fromEntries(
+          Object.entries(sparseInvoiceKeys).map((
+            [key, short],
+          ) => [short, row[key]]),
+        ),
+        r: (row.review as { field: string; reason: string }[]).map((
+          { field, reason },
+        ) => ({ f: field, r: reason })),
+      })),
+    };
+    const h = summaryHandler(
+      config,
+      (_url, opts) => {
+        attempts += 1;
+        if (attempts === 1) return tokensCut();
+        assert.equal(
+          JSON.parse(String(opts.body)).text.format.name,
+          "order_summary_photo_sparse_v1",
+        );
+        return ok(message(packed));
+      },
+      undefined,
+      () => {},
+      undefined,
+      true,
+    );
+    const got = await h(request());
+    assert.equal(got.status, valid ? 200 : 502);
+    if (valid) assert.equal((await got.json()).rows.length, result.rows.length);
+    assert.equal(attempts, 2);
+  }
+});

@@ -167,7 +167,7 @@ Deno.test("protected tick processes the existing context extractor and persists 
     (url, opts) => {
       assert.equal(url, "https://api.openai.com/v1/responses");
       const body = JSON.parse(String(opts.body));
-      assert.equal(body.text.format.name, "order_summary_photo_context_v1");
+      assert.equal(body.text.format.name, "order_summary_photo_compact_v1");
       providerCalls++;
       return Response.json({
         status: "completed",

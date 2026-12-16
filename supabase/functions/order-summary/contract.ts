@@ -157,6 +157,134 @@ export function validatedCompactPhotoContext(
   return validatedPhotoContext(expandCompressed(raw), ids, photoIds);
 }
 
+// Dense rereads keep evidence topology, while absent attributes cost no
+// output tokens. No model values are invented during expansion.
+export const sparsePhotoCoordinates = {
+  strings: ["b", "ma", "ml", "al", "w", "p", "c", "z", "ps", "pm", "pe"],
+  numbers: ["q", "u", "v"],
+} as const;
+const sparseTextFields = sparsePhotoCoordinates.strings;
+const sparseNumberFields = sparsePhotoCoordinates.numbers;
+const member = (properties: Record<string, Shape>): Shape => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const sparseCore = miniTargets.items!.properties!;
+const sparseTarget = member({
+  i: sparseCore.i,
+  l: sparseCore.l,
+  a: sparseCore.a,
+  e: sparseCore.e,
+  s: { type: "array", items: { type: ["string", "null"] } },
+  n: { type: "array", items: { type: ["integer", "null"] } },
+});
+export const sparseInvoiceKeys = {
+  source_id: "s",
+  location: "l",
+  market: "m",
+  vendor: "v",
+  address: "a",
+  product: "p",
+  color: "c",
+  size: "z",
+  quantity: "q",
+  unit_price: "u",
+  amount: "t",
+  kind: "k",
+  review: "r",
+};
+const sparseReviewKeys = { field: "f", reason: "r" };
+const rowForm = schema.properties.rows.items as Shape;
+const reviewForm = rowForm.properties!.review;
+const sparseRows = {
+  ...schema.properties.rows,
+  items: rewrite(rowForm, sparseInvoiceKeys, {
+    review: {
+      ...reviewForm,
+      items: rewrite(reviewForm.items!, sparseReviewKeys),
+    },
+  }),
+};
+export const sparsePhotoContextSchema = {
+  ...compactPhotoContextSchema,
+  properties: {
+    ...compactPhotoContextSchema.properties,
+    rows: sparseRows,
+    messages: {
+      ...photoMessagesShape,
+      items: rewrite(messageForm, messageKeys, {
+        lines: miniLines,
+        targets: { ...miniTargets, items: sparseTarget },
+      }),
+    },
+  },
+};
+
+export const sparsePhotoInstructions = compactPhotoInstructions +
+  "\n\n## 밀집 사진: 확인된 값만 짧은 속성 목록으로 옮긴다. " +
+  "대상에는 i, l, a, e, s, n만 쓴다. s는 문자열 값, n은 단위가 적힌 정수 값 배열이다. " +
+  "s 위치 순서 [" + sparseTextFields.join(", ") + "], n 위치 순서 [" +
+  sparseNumberFields.join(", ") + "]. 다른 위치로 값을 옮기지 않는다. " +
+  "모르는 중간 위치는 null, 뒤에 연속된 null만 생략한다. 예: 수량만 2개면 n=[2], 단가만 900원이면 n=[null,900]. 확인된 속성이나 주문 대상을 건너뛰지 않는다. " +
+  "주소, 상품과 수량 근거는 짧은 줄 그대로, 동일 종속 줄은 참조 재사용. 안내에 업무가 없으면 대상 목록은 빈 배열이다." +
+  " 인보이스/표 rows 키 " + JSON.stringify(sparseInvoiceKeys) +
+  ", 검토 항목 키 " + JSON.stringify(sparseReviewKeys) +
+  ". 인보이스에서도 확인된 모든 행을 기록하고 원래 열과 타입을 바꾸지 않는다.";
+
+export function validatedSparsePhotoContext(
+  raw: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string>,
+) {
+  validateShape(sparsePhotoContextSchema as Shape, raw, "$");
+  if (!record(raw)) throw new InvalidResult("schema", "type", "$");
+  const expand = (value: Record<string, unknown>) => {
+    const strings = value.s as unknown[];
+    const numbers = value.n as unknown[];
+    if (
+      strings.length > sparseTextFields.length ||
+      numbers.length > sparseNumberFields.length
+    ) {
+      throw new InvalidResult(
+        "domain",
+        "message_evidence",
+        "$.messages",
+        undefined,
+        "invalid_sparse_position",
+      );
+    }
+    const extras = Object.fromEntries([
+      ...sparseTextFields.map((key, i) => [key, strings[i] ?? null]),
+      ...sparseNumberFields.map((key, i) => [key, numbers[i] ?? null]),
+    ]);
+    return { ...extras, i: value.i, l: value.l, a: value.a, e: value.e };
+  };
+  return validatedCompactPhotoContext(
+    {
+      ...raw,
+      rows: (raw.rows as Record<string, unknown>[]).map((row) => ({
+        ...Object.fromEntries(
+          Object.entries(sparseInvoiceKeys).map((
+            [name, key],
+          ) => [name, row[key]]),
+        ),
+        review: (row.r as Record<string, unknown>[]).map((item) => ({
+          field: item.f,
+          reason: item.r,
+        })),
+      })),
+      messages: (raw.messages as Record<string, unknown>[]).map((message) => ({
+        ...message,
+        a: (message.a as Record<string, unknown>[]).map(expand),
+      })),
+    },
+    ids,
+    photoIds,
+  );
+}
+
 export const photoContextInstructions =
   "\n\n## 사진 대화 우선 (messages 구조)\n" +
   "먼저 각 sources.layout을 실제 화면 구조로 분류한다. 대화 UI는 chat, 표나 인보이스이고 대화 UI가 없는 경우만 invoice로 기존 rows를 쓴다. 확신이 없으면 unknown으로 남겨 임의 행을 만들지 않는다. 스프레드시트는 workbook이다. chat은 업무가 없는 경우에도 보이는 메시지를 admin으로 표시한다. 대화 화면에서는 먼저 보이는 말풍선마다 messages 항목을 만들고 위에서 아래로 순서를 유지한다. 각 메시지에 사진 source_id, 사진 내부 메시지 id, 명시된 시간(가능하면 YYYY-MM-DD HH:mm), 발신자가 하는 역할, 업무 또는 공지 여부, 필요한 최소 본문 줄만 line id와 함께 옮긴다. 발신자 이름·전화·결제 정보·가려진 내용은 옮기지 않는다.\n" +

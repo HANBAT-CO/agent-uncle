@@ -18,10 +18,13 @@ import {
   readLimited,
   record,
   schema,
+  sparsePhotoContextSchema,
+  sparsePhotoInstructions,
   SummaryError,
   validated,
   validatedCompactPhotoContext,
   validatedPhotoContext,
+  validatedSparsePhotoContext,
   version,
 } from "./contract.ts";
 
@@ -329,7 +332,7 @@ export function summaryHandler(
         requestSignal = signal,
         repairGroups = false,
         verifyOcr = false,
-        compactContext = false,
+        contextFormat: "regular" | "compact" | "sparse" = "regular",
       ) {
         requestSignal.throwIfAborted();
         const photoContext = ids.some((id) => photoIds.has(id));
@@ -358,8 +361,10 @@ export function summaryHandler(
                   ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
                   : "") +
                 (photoContext ? photoContextInstructions : "") +
-                (photoContext && compactContext
-                  ? compactPhotoInstructions
+                (photoContext && contextFormat !== "regular"
+                  ? contextFormat === "sparse"
+                    ? sparsePhotoInstructions
+                    : compactPhotoInstructions
                   : ""),
               input: [{ role: "user", content }],
               max_output_tokens: 12000,
@@ -367,15 +372,19 @@ export function summaryHandler(
                 format: {
                   type: "json_schema",
                   name: photoContext
-                    ? (compactContext
+                    ? contextFormat === "sparse"
+                      ? "order_summary_photo_sparse_v1"
+                      : contextFormat === "compact"
                       ? "order_summary_photo_compact_v1"
-                      : "order_summary_photo_context_v1")
+                      : "order_summary_photo_context_v1"
                     : "order_summary_v1",
                   strict: true,
                   schema: photoContext
-                    ? (compactContext
+                    ? contextFormat === "sparse"
+                      ? sparsePhotoContextSchema
+                      : contextFormat === "compact"
                       ? compactPhotoContextSchema
-                      : photoContextSchema)
+                      : photoContextSchema
                     : schema,
                 },
               },
@@ -433,18 +442,30 @@ export function summaryHandler(
         }
         try {
           return photoContext
-            ? (compactContext
+            ? contextFormat === "sparse"
+              ? validatedSparsePhotoContext(result, ids, photoIds)
+              : contextFormat === "compact"
               ? validatedCompactPhotoContext(result, ids, photoIds)
-              : validatedPhotoContext(result, ids, photoIds))
+              : validatedPhotoContext(result, ids, photoIds)
             : validated(result, ids, photoIds);
         } finally {
           checkpoint("check", checking);
         }
       }
 
+      const truncated = (error: unknown) =>
+        error instanceof UpstreamFailure && error.code === "incomplete" &&
+        error.path === "max_output_tokens";
       let result;
       try {
-        result = await extract(ids, modelContent);
+        result = await extract(
+          ids,
+          modelContent,
+          signal,
+          false,
+          false,
+          claimedWorker ? "compact" : "regular",
+        );
       } catch (error) {
         // All children remain under the original authenticated request, quota
         // slot and deadline. No recursion or retry for rate limits, refusals,
@@ -463,8 +484,7 @@ export function summaryHandler(
           splitExhausted = true;
           throw error;
         }
-        const maxTokens = error instanceof UpstreamFailure &&
-          error.code === "incomplete" && error.path === "max_output_tokens";
+        const maxTokens = truncated(error);
         const evidenceFailure = error instanceof InvalidResult &&
           error.category === "message_evidence";
         if (
@@ -474,7 +494,14 @@ export function summaryHandler(
           // Same cohort and original images. Never splice JSON fragments from
           // truncated output or treat an invalid evidence pointer as a row.
           splitExhausted = true;
-          result = await extract(ids, modelContent, signal, false, false, true);
+          result = await extract(
+            ids,
+            modelContent,
+            signal,
+            false,
+            false,
+            claimedWorker ? "sparse" : "compact",
+          );
         } else if (
           error instanceof InvalidResult &&
           error.category === "grouped_stalls" && !signal.aborted
@@ -518,24 +545,63 @@ export function summaryHandler(
           const siblingAbort = new AbortController();
           const splitSignal = AbortSignal.any([signal, siblingAbort.signal]);
           let left, right;
+          const extractChild = async (
+            childIds: string[],
+            childContent: typeof modelContent,
+          ) => {
+            try {
+              return await extract(
+                childIds,
+                childContent,
+                splitSignal,
+                false,
+                false,
+                claimedWorker ? "sparse" : maxTokens ? "compact" : "regular",
+              );
+            } catch (failure) {
+              if (
+                !claimedWorker || !truncated(failure) ||
+                childIds.length !== 2 ||
+                splitSignal.aborted || !enoughTimeForRepair() || calls > 3
+              ) {
+                throw failure;
+              }
+              // At most one of the two children can reserve two extra calls.
+              // A separately truncated sibling cannot become partial success.
+              const [first, second] = await Promise.all([
+                extract(
+                  childIds.slice(0, 1),
+                  childContent.slice(0, 2),
+                  splitSignal,
+                  false,
+                  false,
+                  "sparse",
+                ),
+                extract(
+                  childIds.slice(1, 2),
+                  childContent.slice(2),
+                  splitSignal,
+                  false,
+                  false,
+                  "sparse",
+                ),
+              ]);
+              return {
+                sources: [
+                  ...first.sources as unknown[],
+                  ...second.sources as unknown[],
+                ],
+                rows: [...first.rows as unknown[], ...second.rows as unknown[]],
+              };
+            }
+          };
           try {
             [left, right] = await Promise.all([
-              extract(
+              extractChild(
                 ids.slice(0, middle),
                 modelContent.slice(0, middle * 2),
-                splitSignal,
-                false,
-                false,
-                maxTokens,
               ),
-              extract(
-                ids.slice(middle),
-                modelContent.slice(middle * 2),
-                splitSignal,
-                false,
-                false,
-                maxTokens,
-              ),
+              extractChild(ids.slice(middle), modelContent.slice(middle * 2)),
             ]);
           } catch (error) {
             siblingAbort.abort();

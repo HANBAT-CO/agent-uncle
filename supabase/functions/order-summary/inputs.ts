@@ -3,6 +3,7 @@ import { record, SummaryError } from "./contract.ts";
 import { photoBoothEvidence } from "./dongdaemun.ts";
 import { visibleCells } from "./workbook.ts";
 
+export const newFileLimit = 10;
 export const batchLimit = 20 * 1024 * 1024;
 const xlsx =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -125,7 +126,7 @@ function opticalHints(raw: unknown): PhotoHint[] {
   return hints;
 }
 export async function modelInput(files: unknown) {
-  if (!Array.isArray(files) || !files.length || files.length > 20) {
+  if (!Array.isArray(files) || !files.length || files.length > newFileLimit) {
     throw new SummaryError(400, "input");
   }
   const ids: string[] = [], content: Item[] = [];

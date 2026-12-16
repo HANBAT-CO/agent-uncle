@@ -335,17 +335,99 @@ Deno.test("503 identifies durable auth, intake and status without exposing depen
   }
 });
 
-Deno.test("12 photos: 9 staged, retry only missing fragments and replay lost publication acknowledgement", async () => {
+Deno.test("신규 작업은 모든 묶음 합계 10개까지 허용하고 11개는 저장 전에 거절한다", async () => {
+  const files = Array.from({ length: 11 }, (_, i) => image(`p${i + 1}`));
+  for (const stagedIntake of [true, false]) {
+    let starts = 0;
+    const reject = () => {
+      throw Error("unexpected model call");
+    };
+    const h = orderJobsRouter(
+      { ...config, stagedIntake },
+      reject,
+      reject,
+      (url, init) => {
+        if (String(url).endsWith("/auth/v1/user")) {
+          return Response.json({ id: actor, role: "authenticated" });
+        }
+        starts++;
+        const body = JSON.parse(String(init.body));
+        assert.deepEqual(
+          body.sources,
+          files.slice(0, 10).map((f) => f.id),
+        );
+        const snapshot = {
+          id,
+          state: "queued",
+          total: 10,
+          completed: 0,
+          source_ids: body.sources,
+        };
+        return Response.json(stagedIntake ? { snapshot } : snapshot);
+      },
+    );
+    const start = (count: number) =>
+      h(req({
+        job_op: "start",
+        key,
+        groups: [files.slice(0, 4), files.slice(4, 8), files.slice(8, count)],
+      }));
+    assert.equal((await start(11)).status, 400);
+    assert.equal(starts, 0);
+    assert.equal((await start(10)).status, 202);
+    assert.equal(starts, 1);
+  }
+});
+
+Deno.test("기접수 11~20개는 최신·지정 조회와 재시도에서 출처를 모두 보존한다", async () => {
+  const reject = () => {
+    throw Error("unexpected model call");
+  };
+  for (let total = 11; total <= 20; total++) {
+    const source_ids = Array.from({ length: total }, (_, i) => `p${i + 1}`);
+    const ops: string[] = [];
+    const h = orderJobsRouter(config, reject, reject, (url, init) => {
+      if (String(url).endsWith("/auth/v1/user")) {
+        return Response.json({ id: actor, role: "authenticated" });
+      }
+      const body = JSON.parse(String(init.body));
+      ops.push(body.operation);
+      assert.deepEqual(body, {
+        actor,
+        operation: body.operation,
+        ...(body.operation === "latest" ? {} : { job_id: id }),
+      });
+      return Response.json({
+        id,
+        state: body.operation === "retry" ? "queued" : "needs_review",
+        completed: total - 1,
+        total,
+        source_ids,
+        retryable: true,
+      });
+    });
+    for (const job_op of ["latest", "status", "retry"]) {
+      const response = await h(
+        req(job_op === "latest" ? { job_op } : { job_op, id }),
+      );
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).source_ids, source_ids);
+    }
+    assert.deepEqual(ops, ["latest", "status", "retry"]);
+  }
+});
+
+Deno.test("10 photos: 8 staged, retry only missing fragments and replay lost publication acknowledgement", async () => {
   const uploadId = "77777777-7777-4777-8777-777777777777";
   const photo = Buffer.concat([
     Buffer.from("ffd8ffc00008080001000100ffda0002", "hex"),
-    Buffer.alloc(748100, 97),
+    Buffer.alloc(900000, 97),
     Buffer.from("ffd9", "hex"),
   ]).toString("base64");
   const groups = Array.from(
     { length: 4 },
     (_, i) =>
-      Array.from({ length: 3 }, (_, j) => ({
+      Array.from({ length: i < 2 ? 3 : 2 }, (_, j) => ({
         id: `p${i * 3 + j + 1}`,
         mime: "image/jpeg",
         data: photo,
@@ -355,8 +437,13 @@ Deno.test("12 photos: 9 staged, retry only missing fragments and replay lost pub
   assert.ok(JSON.stringify(packet).length > 11_970_000);
   const expected = groups.map((g) => JSON.stringify(g));
   const source_ids = groups.flat().map((f) => f.id);
+  const fragments = (count: number) =>
+    expected.slice(0, count).reduce(
+      (total, g) => total + Math.ceil(g.length / 524288),
+      0,
+    );
   const saved = new Map<string, string>();
-  const snapshot = { id, state: "queued", completed: 0, total: 12, source_ids };
+  const snapshot = { id, state: "queued", completed: 0, total: 10, source_ids };
   let blocked = true;
   let lostAck = true;
   let published = false;
@@ -408,7 +495,7 @@ Deno.test("12 photos: 9 staged, retry only missing fragments and replay lost pub
     }
     assert.equal(name, "order_summary_job_publish_upload_v1");
     publishCalls += 1;
-    assert.equal(saved.size, 24);
+    assert.equal(saved.size, fragments(4));
     published = true;
     if (lostAck) {
       lostAck = false;
@@ -417,11 +504,11 @@ Deno.test("12 photos: 9 staged, retry only missing fragments and replay lost pub
     return Response.json(snapshot);
   }, () => {});
   assert.equal((await h(req(packet))).status, 503);
-  assert.equal(saved.size, 18);
+  assert.equal(saved.size, fragments(3));
   assert.equal(publishCalls, 0);
   blocked = false;
   assert.equal((await h(req(packet))).status, 503);
-  assert.equal(saved.size, 24);
+  assert.equal(saved.size, fragments(4));
   const response = await h(req(packet));
   assert.equal(response.status, 202);
   assert.deepEqual(await response.json(), { ...snapshot, retryable: false });

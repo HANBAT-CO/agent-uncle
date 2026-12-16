@@ -720,6 +720,26 @@ function denseResult(ids: string[], perImage: number) {
   };
 }
 
+Deno.test("직접 분석에서 PNG 9개와 XLSX 1개는 허용하고 11번째 파일은 모델 호출 전에 거절한다", async () => {
+  const files = [
+    ...Array.from({ length: 9 }, (_, i) => file(png, "image/png", `p${i + 1}`)),
+    file(book, mime, "sheet"),
+  ];
+  const s = scenario([
+    ok(user),
+    ok(true),
+    ok(message(denseResult(files.map((f) => f.id), 1))),
+  ]);
+  assert.equal((await s.handler(request({ version, files }))).status, 200);
+  assert.equal(s.count(), 3);
+  const rejected = scenario([ok(user), ok(true)]);
+  const over = await rejected.handler(
+    request({ version, files: [...files, file(png, "image/png", "extra")] }),
+  );
+  assert.equal(over.status, 400);
+  assert.equal(rejected.count(), 2);
+});
+
 function modelIds(init: RequestInit): string[] {
   return JSON.parse(String(init.body)).input[0].content
     .filter((part: { type: string; text?: string }) =>

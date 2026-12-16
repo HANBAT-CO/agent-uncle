@@ -17,7 +17,7 @@ import {
   validated,
   version,
 } from "./contract.ts";
-import { batchLimit, modelInput } from "./inputs.ts";
+import { batchLimit, modelInput, newFileLimit } from "./inputs.ts";
 import { readStagedPacket, stagedUpload } from "./intake.ts";
 
 type Send = (
@@ -72,13 +72,19 @@ async function checkedGroups(groups: unknown) {
   if (!Array.isArray(groups) || groups.length < 1 || groups.length > 5) {
     throw new SummaryError(400, "input");
   }
+  // Reject the entire start request before decoding or staging any part.
+  let count = 0;
+  for (const group of groups) {
+    if (!Array.isArray(group) || !group.length || group.length > 4) {
+      throw new SummaryError(400, "input");
+    }
+    count += group.length;
+  }
+  if (count > newFileLimit) throw new SummaryError(400, "input");
   const pending: { id: string; mime: string; data: string }[][] = [];
   const sources: string[] = [];
   let bytes = 0;
   for (const raw of groups) {
-    if (!Array.isArray(raw) || !raw.length || raw.length > 4) {
-      throw new SummaryError(400, "input");
-    }
     const group = [];
     for (const file of raw) {
       if (
@@ -98,7 +104,6 @@ async function checkedGroups(groups: unknown) {
     await modelInput(group);
     pending.push(group);
   }
-  if (sources.length > 20) throw new SummaryError(400, "input");
   return { groups: pending, sources };
 }
 function reviewedCheckpoints(raw: unknown, ids: string[]): SourceOutcome[] {
@@ -140,6 +145,7 @@ function checkpointSelections(raw: unknown, ids: string[]): SourceOutcome[] {
   );
 }
 
+// Existing jobs (including 11–20 files) retain their original receipt limit.
 function publicSnapshot(raw: unknown) {
   if (
     !record(raw) || typeof raw.id !== "string" || !uuid.test(raw.id) ||

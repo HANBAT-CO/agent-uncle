@@ -146,17 +146,40 @@ export function resolveMessages(
   >();
   const rows: PublicRow[] = [];
   const sourceOrder = [...photoIds];
-  let lastSource = -1;
-  for (const message of messages as Message[]) {
+  const sourceRank = new Map(sourceOrder.map((id, index) => [id, index]));
+  const invalid = (
+    reason:
+      | "scope"
+      | "message_id"
+      | "message_duplicate"
+      | "line_shape"
+      | "target_id"
+      | "target_line"
+      | "grouped_booths",
+    source?: string,
+  ) => ({
+    issue: reason,
+    source: source && photoIds.has(source) ? source : undefined,
+  } as const);
+  // Reconcile provider ordering across photos to the *request's* established
+  // order. Within the same photo, stable sort preserves message chronology.
+  for (
+    const message of (messages as Message[]).slice().sort((a, b) =>
+      (sourceRank.get(a.source_id) ?? Infinity) -
+      (sourceRank.get(b.source_id) ?? Infinity)
+    )
+  ) {
+    if (!photoIds.has(message.source_id)) return invalid("scope");
     if (
-      !photoIds.has(message.source_id) || !contextId(message.id) ||
-      message.lines.length > 100 || message.targets.length > 100
-    ) return null;
-    const sourcePosition = sourceOrder.indexOf(message.source_id);
-    if (sourcePosition < lastSource) return null;
-    lastSource = sourcePosition;
+      !contextId(message.id) || message.lines.length > 100 ||
+      message.targets.length > 100
+    ) {
+      return invalid("message_id", message.source_id);
+    }
     const msgKey = message.source_id + ":" + message.id;
-    if (seen.has(msgKey)) return null;
+    if (seen.has(msgKey)) {
+      return invalid("message_duplicate", message.source_id);
+    }
     seen.add(msgKey);
     consumed.add(message.source_id);
     const lines = new Map(
@@ -167,7 +190,7 @@ export function resolveMessages(
       message.lines.some(({ id, text }) =>
         !contextId(id) || text.length > 300 || /[\r\n]/u.test(text)
       )
-    ) return null;
+    ) return invalid("line_shape", message.source_id);
     if (message.kind !== "work" || message.actor_role === "system") continue;
     const header = message.retailer_line
       ? lines.get(message.retailer_line)
@@ -182,20 +205,23 @@ export function resolveMessages(
       lineCounts.set(event.line, (lineCounts.get(event.line) ?? 0) + 1);
     }
     for (const event of message.targets) {
-      if (!contextId(event.id) || targetKeys.has(event.id)) return null;
+      if (!contextId(event.id) || targetKeys.has(event.id)) {
+        return invalid("target_id", message.source_id);
+      }
       targetKeys.add(event.id);
       const evidence = lines.get(event.line);
-      if (!evidence) return null;
+      if (!evidence) return invalid("target_line", message.source_id);
       const intentEvidence = event.intent_line
         ? lines.get(event.intent_line)
         : null;
-      if (event.intent_line && !intentEvidence) return null;
+      // The visible target survives a bad intent pointer, but intent is review-only.
+      // Do not borrow text from another message or generate a new order.
       if (event.effect === "reported") continue;
       const marketLine = event.market_line
         ? lines.get(event.market_line)
         : null;
       const booth = event.booth ? photoBoothEvidence(event.booth) : [];
-      if (booth.length > 1) return null;
+      if (booth.length > 1) return invalid("grouped_booths", message.source_id);
       const compactLine = fold(evidence.text);
       const escaped = (str: string) =>
         str.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");

@@ -574,7 +574,12 @@ Deno.test("OpenAI 오류·미완료·예상 밖 예외는 고정 식별자만 �
       ],
     ] as [Response, number, string, string, string][]
   ) {
-    const responses = [ok(user), ok(true), res];
+    const responses = [
+      ok(user),
+      ok(true),
+      res,
+      ...(path === "max_output_tokens" ? [res.clone()] : []),
+    ];
     const diagnostics: unknown[] = [];
     const handler = summaryHandler(
       config,
@@ -586,7 +591,10 @@ Deno.test("OpenAI 오류·미완료·예상 밖 예외는 고정 식별자만 �
     const id = response.headers.get("x-order-summary-request-id");
     assert.match(id ?? "", /^[a-f0-9-]{36}$/);
     assert.equal(response.status, status);
-    assert.deepEqual(await response.json(), { error: code });
+    assert.deepEqual(await response.json(), {
+      error: code,
+      ...(path === "max_output_tokens" ? { split_exhausted: true } : {}),
+    });
     assert.deepEqual(diagnostics, [{
       request_id: id,
       status,
@@ -1791,7 +1799,12 @@ Deno.test("사진이 채팅인데 말풍선이 누락되면 표 rows로 우회�
   const chat = structuredClone(result);
   chat.sources[0].layout = "chat";
   chat.messages = [];
-  const h = scenario([ok(user), ok(true), ok(message(chat))]);
+  const h = scenario([
+    ok(user),
+    ok(true),
+    ok(message(chat)),
+    ok(message(chat)),
+  ]);
   const response = await h.handler(request());
   assert.equal(response.status, 502);
   assert(!("rows" in await response.json()));
@@ -1870,3 +1883,170 @@ Deno.test("런타임 번들 계약과 Flutter가 쓰는 원본 계약이 일치�
     ),
   );
 });
+
+const simpleChat = (source_id: string, label: string) =>
+  contextMessage(source_id, "m", {
+    retailer: "합성소매",
+    retailer_line: "r",
+    lines: [{ id: "r", text: "합성소매" }, {
+      id: "l",
+      text: "청 3-28 합성점 " + label,
+    }],
+    targets: [
+      contextTarget("a", "l", {
+        market_line: "l",
+        market_alias: "청",
+        booth: "3-28",
+        intent: "pickup",
+      }),
+    ],
+  });
+const sourceList = (ids: string[]) =>
+  ids.map((id) => ({ id, notes: [], layout: "chat" }));
+const compactChat = (id: string) => ({
+  i: "m",
+  s: id,
+  t: null,
+  r: "합성소매",
+  rl: "r",
+  ar: "retailer",
+  k: "work",
+  l: [{ i: "r", t: "합성소매" }, { i: "l", t: "청 3-28 합성점 픽업" }],
+  a: [{
+    i: "a",
+    l: "l",
+    ml: "l",
+    ma: "청",
+    b: "3-28",
+    w: "합성점",
+    a: "pickup",
+    al: "l",
+    e: "instruction",
+    ps: null,
+    pm: null,
+    pe: null,
+    p: null,
+    c: null,
+    z: null,
+    q: null,
+    u: null,
+    v: null,
+  }],
+});
+const compactResponse = (ids: string[]) => ({
+  version,
+  sources: sourceList(ids),
+  rows: [],
+  messages: ids.map(compactChat),
+});
+
+Deno.test("증거 사진 순서는 정확한 ID로 복구하고 잘못된 업무 근거 포인터는 발주하지 않는다", async () => {
+  const ids = ["left", "right"];
+  const broken = simpleChat("left", "합성 주문");
+  (broken.targets as Record<string, unknown>[])[0].intent = "order";
+  (broken.targets as Record<string, unknown>[])[0].intent_line = "other";
+  const h = scenario([
+    ok(user),
+    ok(true),
+    ok(
+      message({
+        version,
+        sources: sourceList(ids),
+        rows: [],
+        messages: [simpleChat("right", "픽업"), broken],
+      }),
+    ),
+  ]);
+  const res = await h.handler(
+    request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+  );
+  assert.equal(res.status, 200);
+  const output = await res.json();
+  assert.deepEqual(
+    output.rows.map((
+      r: { source_id: string; kind: string },
+    ) => [r.source_id, r.kind]),
+    [["left", null], ["right", null]],
+  );
+  assert(
+    output.rows[0].review.some((r: { reason: string }) =>
+      r.reason === "주소별 업무 확인 필요"
+    ),
+  );
+  assert.equal(h.count(), 3);
+});
+
+Deno.test("유실된 주소 근거는 같은 사진 그룹에서 압축된 검증 재판독으로 한 번 복구한다", async () => {
+  const ids = ["left", "right"];
+  const broken = simpleChat("left", "픽업");
+  (broken.targets as Record<string, unknown>[])[0].line = "missing";
+  const full = {
+    version,
+    sources: sourceList(ids),
+    rows: [],
+    messages: [broken, simpleChat("right", "픽업")],
+  };
+  const h = scenario([
+    ok(user),
+    ok(true),
+    ok(message(full)),
+    ok(message(compactResponse(ids))),
+  ], (_url, opts, n) => {
+    if (n === 3) {
+      const b = JSON.parse(String(opts.body));
+      assert.equal(b.text.format.name, "order_summary_photo_compact_v1");
+      assert.deepEqual(modelIds(opts), ids);
+      assert(b.instructions.includes("제한된 재판독"));
+    }
+  });
+  const response = await h.handler(
+    request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(
+    (await response.json()).rows.map((
+      r: { source_id: string; address: string },
+    ) => [r.source_id, r.address]),
+    [["left", "3층 28호"], ["right", "3층 28호"]],
+  );
+  assert.equal(h.count(), 4);
+});
+
+for (const ids of [["one"], ["one", "two", "three", "four"]]) {
+  Deno.test(`출력 잘림 ${ids.length}장: 불완전 JSON 폐기 및 압축 재판독으로 출처별 행 복원`, async () => {
+    const modelCalls: string[][] = [];
+    const h = summaryHandler(config, (url, opts) => {
+      if (String(url).endsWith("/auth/v1/user")) return ok(user);
+      if (String(url).endsWith("order_summary_take_slot_v1")) return ok(true);
+      const group = modelIds(opts);
+      modelCalls.push(group);
+      if (modelCalls.length === 1) {
+        return ok({
+          status: "incomplete",
+          incomplete_details: { reason: "max_output_tokens" },
+          output: [{
+            type: "message",
+            role: "assistant",
+            content: [{ type: "output_text", text: '{"private":"never read' }],
+          }],
+        });
+      }
+      assert.equal(
+        JSON.parse(String(opts.body)).text.format.name,
+        "order_summary_photo_compact_v1",
+      );
+      return ok(message(compactResponse(group)));
+    });
+    const response = await h(
+      request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+    );
+    assert.equal(response.status, 200);
+    const output = await response.json();
+    assert.deepEqual(
+      output.rows.map((r: { source_id: string }) => r.source_id),
+      ids,
+    );
+    assert.equal(modelCalls.length, ids.length === 1 ? 2 : 3);
+    assert(!JSON.stringify(output).includes("never read"));
+  });
+}

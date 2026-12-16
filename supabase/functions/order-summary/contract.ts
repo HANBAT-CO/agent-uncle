@@ -53,11 +53,116 @@ export const photoContextSchema = {
   },
   required: [...schema.required, "messages"],
 };
+// Compact internal Responses format for one bounded recovery pass. The
+// serializer changes keys only, not required fields or evidence semantics.
+const targetKeys = {
+  id: "i",
+  line: "l",
+  market_line: "ml",
+  market_alias: "ma",
+  booth: "b",
+  wholesaler: "w",
+  intent: "a",
+  intent_line: "al",
+  effect: "e",
+  prior_source: "ps",
+  prior_message: "pm",
+  prior_event: "pe",
+  product: "p",
+  color: "c",
+  size: "z",
+  qty: "q",
+  price: "u",
+  amount: "v",
+} as const;
+const messageKeys = {
+  id: "i",
+  source_id: "s",
+  time: "t",
+  retailer: "r",
+  retailer_line: "rl",
+  actor_role: "ar",
+  kind: "k",
+  lines: "l",
+  targets: "a",
+} as const;
+const evidenceKeys = { id: "i", text: "t" } as const;
+type Renames = Readonly<Record<string, string>>;
+const rewrite = (
+  node: Shape,
+  keys: Renames,
+  children: Record<string, Shape> = {},
+): Shape => ({
+  ...node,
+  properties: Object.fromEntries(
+    Object.entries(node.properties ?? {}).map((
+      [k, v],
+    ) => [keys[k], children[k] ?? v]),
+  ),
+  required: node.required?.map((k) => keys[k]),
+});
+const messageForm = photoMessagesShape.items as Shape;
+const miniLines = {
+  ...messageForm.properties!.lines,
+  items: rewrite(messageForm.properties!.lines.items!, evidenceKeys),
+};
+const miniTargets = {
+  ...messageForm.properties!.targets,
+  items: rewrite(messageForm.properties!.targets.items!, targetKeys),
+};
+export const compactPhotoContextSchema = {
+  ...photoContextSchema,
+  properties: {
+    ...photoContextSchema.properties,
+    messages: {
+      ...photoMessagesShape,
+      items: rewrite(messageForm, messageKeys, {
+        lines: miniLines,
+        targets: miniTargets,
+      }),
+    },
+  },
+};
+export const compactPhotoInstructions =
+  "\n\n## 제한된 재판독: 근거·주소를 그대로 유지하고 짧은 키를 사용함\n" +
+  "메시지 키 " + JSON.stringify(messageKeys) + ", 본문 줄 키 " +
+  JSON.stringify(evidenceKeys) +
+  ", 주소 대상 키 " + JSON.stringify(targetKeys) + ". " +
+  "source ID와 각 참조 대상은 실제 값 그대로 유지한다. 짧은 영숫자 근거 ID를 선택해 본문 행/업무 행 참조가 같은 메시지 대상에 정확히 연결되게 한다. 확실한 업무 근거가 없으면 참조를 null로 하고 ambiguous로 남긴다. 소매처·주소·업무 범위를 추정하거나 항목을 건너뛰지 않는다. 최소 인용만 남기고 새로운 자연어 설명을 출력하지 않는다.";
+function expandCompressed(raw: Record<string, unknown>) {
+  const expand = (entry: Record<string, unknown>, map: Renames) =>
+    Object.fromEntries(
+      Object.entries(map).map(([name, key]) => [name, entry[key]]),
+    );
+  return {
+    ...raw,
+    messages: (raw.messages as Record<string, unknown>[]).map((item) => ({
+      ...expand(item, messageKeys),
+      lines: (item.l as Record<string, unknown>[]).map((l) =>
+        expand(l, evidenceKeys)
+      ),
+      targets: (item.a as Record<string, unknown>[]).map((a) =>
+        expand(a, targetKeys)
+      ),
+    })),
+  };
+}
+export function validatedCompactPhotoContext(
+  raw: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string>,
+) {
+  validateShape(compactPhotoContextSchema as Shape, raw, "$");
+  if (!record(raw)) throw new InvalidResult("schema", "type", "$");
+  return validatedPhotoContext(expandCompressed(raw), ids, photoIds);
+}
+
 export const photoContextInstructions =
   "\n\n## 사진 대화 우선 (messages 구조)\n" +
   "먼저 각 sources.layout을 실제 화면 구조로 분류한다. 대화 UI는 chat, 표나 인보이스이고 대화 UI가 없는 경우만 invoice로 기존 rows를 쓴다. 확신이 없으면 unknown으로 남겨 임의 행을 만들지 않는다. 스프레드시트는 workbook이다. chat은 업무가 없는 경우에도 보이는 메시지를 admin으로 표시한다. 대화 화면에서는 먼저 보이는 말풍선마다 messages 항목을 만들고 위에서 아래로 순서를 유지한다. 각 메시지에 사진 source_id, 사진 내부 메시지 id, 명시된 시간(가능하면 YYYY-MM-DD HH:mm), 발신자가 하는 역할, 업무 또는 공지 여부, 필요한 최소 본문 줄만 line id와 함께 옮긴다. 발신자 이름·전화·결제 정보·가려진 내용은 옮기지 않는다.\n" +
   "각 업무 요청은 targets에 대상 주소별 하나의 항목으로 기록한다. retailer는 해당 말풍선이나 요청 묶음의 소매처 머리말이며 근거 retailer_line을 쓴다. 주소 바로 앞의 실제 시장 별칭만 market_alias에 넣고, 같은 말풍선의 직접 줄 또는 명시적 시장 머리말을 market_line에 쓴다. booth는 시장명을 빼고 같은 줄에 실제 적힌 층과 호수를 그대로 기록하고, line은 해당 주소·업무 근거 줄이다. 도매처는 주소 줄에서 실제로 도매처 위치에 쓰인 개별 상호만 넣는다. 업무를 실제 지시하는 근거 줄을 intent_line에 쓰고, effect는 실행 요청(instruction), 이미 발생한 사실·상태(reported), 불명확(ambiguous)을 구별한다. 주소 없는 업무도 구분하며 안내/결제완료/시간 공지를 신규 발주로 만들지 않는다.\n" +
-  "변경·취소·일정 변경은 실제로 특정된 이전 evidence ID만 prior_source/prior_message/prior_event에 넣는다. 없는 ID를 만들지 않는다. 날짜 또는 사진이 다른 같은 주소는 별도 요청으로 남긴다. 확인이 안 되면 null. targets와 기존 rows에 같은 대화 행을 중복해서 쓰지 않는다.";
+  "변경·취소·일정 변경은 실제로 특정된 이전 evidence ID만 prior_source/prior_message/prior_event에 넣는다. 없는 ID를 만들지 않는다. 날짜 또는 사진이 다른 같은 주소는 별도 요청으로 남긴다. 확인이 안 되면 null. targets와 기존 rows에 같은 대화 행을 중복해서 쓰지 않는다.\n" +
+  "OCR 원문 전체를 출력하지 않는다. 모든 업무 대상은 빠짐없이 보존하되 각 evidence 줄에는 주소·상품/수량 인용 또는 요청 판정에 꼭 필요한 한 줄만 남긴다. 동일한 근거 줄은 해당 메시지에 한 번만 기록하고 ID를 재사용한다. 설명·중복 인용·인사/결제 본문은 출력하지 않는다. 근거 ID는 사진 순서와 말풍선 내에서 짧은 영숫자로 지정한다.";
 export function validatedPhotoContext(
   value: unknown,
   ids: string[],
@@ -82,8 +187,18 @@ export function validatedPhotoContext(
     [...photoIds].filter((id) => photoLayouts.get(id) === "chat"),
   );
   const resolved = resolveMessages(value.messages as unknown[], chatIds);
-  if (!resolved || [...chatIds].some((id) => !resolved.consumed.has(id))) {
-    throw new InvalidResult("domain", "message_evidence", "$.messages");
+  const missingChat = "consumed" in resolved
+    ? [...chatIds].find((id) => !resolved.consumed.has(id))
+    : undefined;
+  if (!("consumed" in resolved) || missingChat) {
+    const reason = "issue" in resolved ? resolved.issue : "missing_chat";
+    throw new InvalidResult(
+      "domain",
+      "message_evidence",
+      "$.messages",
+      undefined,
+      reason,
+    );
   }
   const excluded = new Set([
     ...resolved.consumed,
@@ -140,6 +255,7 @@ export class InvalidResult extends SummaryError {
     readonly category: string,
     readonly path: string,
     readonly grouped?: { sourceId: string; minRows: number; booths: string[] },
+    readonly evidenceReason?: string,
   ) {
     super(502, "invalid_result");
   }

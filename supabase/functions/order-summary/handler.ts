@@ -1,6 +1,8 @@
 import { photoBoothEvidence } from "./dongdaemun.ts";
 import { batchLimit, modelInput } from "./inputs.ts";
 import {
+  compactPhotoContextSchema,
+  compactPhotoInstructions,
   instructions,
   InvalidResult,
   photoContextInstructions,
@@ -10,6 +12,7 @@ import {
   schema,
   SummaryError,
   validated,
+  validatedCompactPhotoContext,
   validatedPhotoContext,
   version,
 } from "./contract.ts";
@@ -142,6 +145,7 @@ export type ResultDiagnostic = {
   stage: InvalidResult["stage"] | "upstream" | "internal";
   category: string;
   path: string;
+  evidence_reason?: string;
 };
 
 export function summaryHandler(
@@ -295,6 +299,7 @@ export function summaryHandler(
         requestSignal = signal,
         repairGroups = false,
         verifyOcr = false,
+        compactContext = false,
       ) {
         requestSignal.throwIfAborted();
         const photoContext = ids.some((id) => photoIds.has(id));
@@ -322,17 +327,26 @@ export function summaryHandler(
                 (verifyOcr
                   ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
                   : "") +
-                (photoContext ? photoContextInstructions : ""),
+                (photoContext ? photoContextInstructions : "") +
+                (photoContext && compactContext
+                  ? compactPhotoInstructions
+                  : ""),
               input: [{ role: "user", content }],
               max_output_tokens: 12000,
               text: {
                 format: {
                   type: "json_schema",
                   name: photoContext
-                    ? "order_summary_photo_context_v1"
+                    ? (compactContext
+                      ? "order_summary_photo_compact_v1"
+                      : "order_summary_photo_context_v1")
                     : "order_summary_v1",
                   strict: true,
-                  schema: photoContext ? photoContextSchema : schema,
+                  schema: photoContext
+                    ? (compactContext
+                      ? compactPhotoContextSchema
+                      : photoContextSchema)
+                    : schema,
                 },
               },
             }),
@@ -389,7 +403,9 @@ export function summaryHandler(
         }
         try {
           return photoContext
-            ? validatedPhotoContext(result, ids, photoIds)
+            ? (compactContext
+              ? validatedCompactPhotoContext(result, ids, photoIds)
+              : validatedPhotoContext(result, ids, photoIds))
             : validated(result, ids, photoIds);
         } finally {
           checkpoint("check", checking);
@@ -417,7 +433,19 @@ export function summaryHandler(
           splitExhausted = true;
           throw error;
         }
+        const maxTokens = error instanceof UpstreamFailure &&
+          error.code === "incomplete" && error.path === "max_output_tokens";
+        const evidenceFailure = error instanceof InvalidResult &&
+          error.category === "message_evidence";
         if (
+          (evidenceFailure || (maxTokens && ids.length === 1)) &&
+          photoIds.size > 0 && !signal.aborted
+        ) {
+          // Same cohort and original images. Never splice JSON fragments from
+          // truncated output or treat an invalid evidence pointer as a row.
+          splitExhausted = true;
+          result = await extract(ids, modelContent, signal, false, false, true);
+        } else if (
           error instanceof InvalidResult &&
           error.category === "grouped_stalls" && !signal.aborted
         ) {
@@ -466,11 +494,17 @@ export function summaryHandler(
                 ids.slice(0, middle),
                 modelContent.slice(0, middle * 2),
                 splitSignal,
+                false,
+                false,
+                maxTokens,
               ),
               extract(
                 ids.slice(middle),
                 modelContent.slice(middle * 2),
                 splitSignal,
+                false,
+                false,
+                maxTokens,
               ),
             ]);
           } catch (error) {
@@ -483,7 +517,27 @@ export function summaryHandler(
               ...left.sources as unknown[],
               ...right.sources as unknown[],
             ],
-            rows: [...left.rows as unknown[], ...right.rows as unknown[]],
+            rows: [
+              ...left.rows as Record<string, unknown>[],
+              ...right.rows as Record<string, unknown>[],
+            ].map((row) => {
+              // A split cannot confirm a follow-up in the other half. Protect
+              // chat re-reads from a new purchase until the original is checked.
+              if (
+                row.kind === "order" && typeof row.location === "string" &&
+                row.location.includes("말풍선 ") &&
+                row.location.includes(" · 행 ")
+              ) {
+                return {
+                  ...row,
+                  review: [...row.review as unknown[], {
+                    field: "kind",
+                    reason: "주소별 업무 확인 필요",
+                  }],
+                };
+              }
+              return row;
+            }),
           }, ids);
         }
       }
@@ -637,6 +691,7 @@ export function summaryHandler(
           stage: e.stage,
           category: e.category,
           path: e.path,
+          ...(e.evidenceReason ? { evidence_reason: e.evidenceReason } : {}),
         });
       }
       if (e instanceof UpstreamFailure) {

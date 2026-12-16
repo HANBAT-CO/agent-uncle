@@ -1,3 +1,4 @@
+import { photoBoothEvidence } from "./dongdaemun.ts";
 import { batchLimit, modelInput } from "./inputs.ts";
 import {
   instructions,
@@ -28,10 +29,10 @@ const headers = {
 function reply(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers });
 }
-async function jsonOf(r: Response, max: number) {
+async function jsonOf(r: Response, max: number, signal?: AbortSignal) {
   return JSON.parse(
     new TextDecoder("utf-8", { fatal: true }).decode(
-      await readLimited(r.body, max),
+      await readLimited(r.body, max, signal),
     ),
   );
 }
@@ -121,9 +122,9 @@ class UpstreamFailure extends SummaryError {
     super(status, code);
   }
 }
-async function upstreamError(r: Response) {
+async function upstreamError(r: Response, signal: AbortSignal) {
   try {
-    const body = await jsonOf(r, 64_000);
+    const body = await jsonOf(r, 64_000, signal);
     const error = record(body) && record(body.error) ? body.error : {};
     return label(error.type) + "/" + label(error.code);
   } catch {
@@ -185,7 +186,7 @@ export function summaryHandler(
           auth.status === 401 || auth.status === 403 ? "auth" : "unavailable",
         );
       }
-      const user = await jsonOf(auth, 64_000);
+      const user = await jsonOf(auth, 64_000, signal);
       if (
         !record(user) || typeof user.id !== "string" ||
         !/^[0-9a-f-]{36}$/i.test(user.id) ||
@@ -213,7 +214,7 @@ export function summaryHandler(
         },
       );
       if (!quota.ok) throw new SummaryError(503, "unavailable");
-      const allowed = await jsonOf(quota, 64);
+      const allowed = await jsonOf(quota, 64, signal);
       if (allowed === false) throw new SummaryError(429, "rate_limited");
       if (allowed !== true) throw new SummaryError(503, "unavailable");
 
@@ -238,12 +239,17 @@ export function summaryHandler(
       const photoIds = new Set(
         ids.filter((_, i) => modelContent[i * 2 + 1].type === "input_image"),
       );
-      async function extract(ids: string[], content: typeof modelContent) {
-        signal.throwIfAborted();
+      async function extract(
+        ids: string[],
+        content: typeof modelContent,
+        requestSignal = signal,
+        repairGroups = false,
+      ) {
+        requestSignal.throwIfAborted();
         const upstream = await send("https://api.openai.com/v1/responses", {
           method: "POST",
           redirect: "error",
-          signal,
+          signal: requestSignal,
           headers: {
             "content-type": "application/json",
             authorization: "Bearer " + config.openaiKey,
@@ -254,7 +260,10 @@ export function summaryHandler(
               ? { reasoning: { effort: "low" } }
               : {}),
             store: false,
-            instructions,
+            instructions: repairGroups
+              ? instructions +
+                "\n\n## 주소 재판독\n원본 이미지를 다시 읽어 각 시장·점포 주소의 직접 근거를 각각 한 행으로 기록한다. 이전 묶음 결과를 사용하지 않는다. 주소마다 근거 위치와 해당 거래만 기록한다. 분리된 상가·호수 목록을 순서로 맞추거나 같은 단가·수량을 복제하지 않는다. 대응이 안 되는 주소의 시장은 null로 두고 합치지 않는다."
+              : instructions,
             input: [{ role: "user", content }],
             max_output_tokens: 12000,
             text: {
@@ -268,7 +277,7 @@ export function summaryHandler(
           }),
         });
         if (!upstream.ok) {
-          const detail = await upstreamError(upstream);
+          const detail = await upstreamError(upstream, requestSignal);
           const category = "http_" + upstream.status;
           throw upstream.status === 429
             ? new UpstreamFailure(429, "rate_limited", category, detail)
@@ -276,7 +285,7 @@ export function summaryHandler(
         }
         let raw;
         try {
-          raw = await jsonOf(upstream, 2_000_000);
+          raw = await jsonOf(upstream, 2_000_000, requestSignal);
         } catch {
           throw new InvalidResult("response", "envelope_decode", "$");
         }
@@ -330,33 +339,85 @@ export function summaryHandler(
               error.category === "invalid_json"))) ||
           (error instanceof UpstreamFailure && error.code === "incomplete" &&
             error.path === "max_output_tokens");
-        if (!repairable || ids.length < 2 || ids.length > 4 || signal.aborted) {
-          throw error;
+        if (
+          error instanceof InvalidResult &&
+          error.category === "grouped_stalls" && !signal.aborted
+        ) {
+          splitExhausted = true;
+          result = await extract(ids, modelContent, signal, true);
+          if (error.grouped) {
+            const { sourceId, minRows, booths } = error.grouped;
+            const recovered = (result.rows as Record<string, unknown>[])
+              .filter((row) => row.source_id === sourceId);
+            const remaining = recovered.flatMap((row) =>
+              typeof row.address === "string"
+                ? photoBoothEvidence(row.address)
+                : []
+            );
+            const intact = booths.every((booth) => {
+              const index = remaining.indexOf(booth);
+              if (index < 0) return false;
+              remaining.splice(index, 1);
+              return true;
+            });
+            if (recovered.length < minRows || !intact) {
+              throw new InvalidResult(
+                "domain",
+                "group_repair_coverage",
+                "$.rows",
+              );
+            }
+          }
+        } else {
+          if (
+            !repairable || ids.length < 2 || ids.length > 4 || signal.aborted
+          ) {
+            throw error;
+          }
+          // Signal an attempted, exhausted split so the client does not repeat it.
+          splitExhausted = true;
+          const middle = Math.ceil(ids.length / 2);
+          // Both smaller calls share the original edge deadline. If either
+          // fails, abort its sibling and never expose a partial response.
+          const siblingAbort = new AbortController();
+          const splitSignal = AbortSignal.any([signal, siblingAbort.signal]);
+          let left, right;
+          try {
+            [left, right] = await Promise.all([
+              extract(
+                ids.slice(0, middle),
+                modelContent.slice(0, middle * 2),
+                splitSignal,
+              ),
+              extract(
+                ids.slice(middle),
+                modelContent.slice(middle * 2),
+                splitSignal,
+              ),
+            ]);
+          } catch (error) {
+            siblingAbort.abort();
+            throw error;
+          }
+          result = validated({
+            version,
+            sources: [
+              ...left.sources as unknown[],
+              ...right.sources as unknown[],
+            ],
+            rows: [...left.rows as unknown[], ...right.rows as unknown[]],
+          }, ids);
         }
-        // Signal an attempted, exhausted split so the client does not repeat it.
-        splitExhausted = true;
-        const middle = Math.ceil(ids.length / 2);
-        const left = await extract(
-          ids.slice(0, middle),
-          modelContent.slice(0, middle * 2),
-        );
-        const right = await extract(
-          ids.slice(middle),
-          modelContent.slice(middle * 2),
-        );
-        result = validated({
-          version,
-          sources: [
-            ...left.sources as unknown[],
-            ...right.sources as unknown[],
-          ],
-          rows: [...left.rows as unknown[], ...right.rows as unknown[]],
-        }, ids);
       }
       signal.throwIfAborted();
       return reply(200, result);
     } catch (e) {
-      if (signal.aborted) return reply(504, { error: "timeout" });
+      if (signal.aborted) {
+        return reply(504, {
+          error: "timeout",
+          ...(splitExhausted ? { split_exhausted: true } : {}),
+        });
+      }
       const diagnosed = (
         status: number,
         body: unknown,

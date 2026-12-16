@@ -96,6 +96,8 @@ class OrderCandidate {
     '추가 요청',
     '추가 요청 (업무 미확인)',
     '재주문 확인 필요',
+    '주소별 업무 확인 필요',
+    '교환',
   };
   static String? operationLabel(Json row) {
     for (final issue in row['review'] as List) {
@@ -119,17 +121,57 @@ class OrderCandidate {
       (operationLabel(row) != null
           ? row['vendor'] as String? ?? row['address'] as String? ?? '위치 미확인'
           : '품명 미확인');
-  String get evidence => "$source · ${row['location']}";
+  static String? retailerContext(Json row) {
+    const marker = '소매처: ';
+    for (final issue in row['review'] as List) {
+      final reason = issue['reason'];
+      if (issue['field'] == 'source' &&
+          reason is String &&
+          reason.startsWith(marker)) {
+        final label = reason.substring(marker.length);
+        if (label.length >= 2 &&
+            label.length <= 28 &&
+            !label.contains(RegExp(r'[\r\n]')))
+          return label;
+      }
+    }
+    return null;
+  }
+
+  static String? evidenceLocation(Json row) {
+    final location = (row['location'] as String?)?.trim();
+    if (location == null ||
+        location.isEmpty ||
+        location.length > 70 ||
+        location.contains(RegExp(r'[\r\n]')))
+      return null;
+    return location;
+  }
+
+  String get evidence =>
+      [source, if (evidenceLocation(row) case final at?) at].join(' · ');
   String get option => [
     row['color'],
     row['size'],
   ].whereType<String>().map((s) => s.trim()).join(' / ');
-  Iterable<String> get reasons sync* {
-    yield* notes;
-    for (final issue in row['review'] as List) {
-      yield "${labels[issue['field']]} 확인 필요 · ${issue['reason']}";
-    }
+
+  /// Model prose is not customer-facing. Preserve raw evidence in the row but
+  /// display only bounded, known review labels.
+  static Set<String> reviewLabels(Json row) {
+    const actionable = {'market', 'vendor', 'address', 'product', 'quantity'};
+    final operational = operationLabel(row) != null;
+    return {
+      for (final issue in row['review'] as List)
+        if (issue['field'] == 'overlap')
+          '겹치는 캡처 확인'
+        else if (actionable.contains(issue['field']) &&
+            !(operational &&
+                {'vendor', 'product', 'quantity'}.contains(issue['field'])))
+          "${labels[issue['field']]} 확인 필요",
+    };
   }
+
+  Iterable<String> get reasons => reviewLabels(row);
 
   Data seed(Account user) => {
     'requestType': 'product',

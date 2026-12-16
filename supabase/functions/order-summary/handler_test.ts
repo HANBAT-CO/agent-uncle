@@ -981,3 +981,332 @@ Deno.test("비정형 채팅: 여러 주소, 이어지는 날짜, 미확정 층�
     ),
   );
 });
+
+Deno.test("분할 재처리 양쪽은 같은 제한 시간 안에 시작하고 결과는 입력 순서대로 합친다", async () => {
+  const ids = ["one", "two", "three", "four"];
+  const calls: string[][] = [];
+  let releaseLeft!: () => void;
+  const rightStarted = new Promise<void>((resolve) => {
+    releaseLeft = resolve;
+  });
+  const handler = summaryHandler(
+    config,
+    async (url, init) => {
+      if (String(url).endsWith("/auth/v1/user")) return ok(user);
+      if (String(url).endsWith("order_summary_take_slot_v1")) return ok(true);
+      const current = modelIds(init);
+      calls.push(current);
+      const draft = denseResult(current, 25);
+      if (current.length === 4) {
+        draft.rows[0].source_id = "unexpected";
+      } else if (current[0] === "one") {
+        // A serial split never starts the right group, so this would abort.
+        const signal = init.signal!;
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+          void rightStarted.then(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+          });
+        });
+      } else {
+        releaseLeft();
+      }
+      return ok(message(draft));
+    },
+    500,
+    () => {},
+  );
+  const reply = await handler(request({
+    version,
+    files: ids.map((id) => file(png, "image/png", id)),
+  }));
+  assert.equal(reply.status, 200);
+  const body = await reply.json();
+  assert.deepEqual(calls, [ids, ids.slice(0, 2), ids.slice(2)]);
+  assert.deepEqual(
+    body.rows.map((row: { source_id: string }) => row.source_id),
+    ids.flatMap((id) => Array(25).fill(id)),
+  );
+});
+
+Deno.test("합성 요청: 수신자 머리말 제거, 복합 주소 분리, 축약 주소 복원, 동일 주소의 별도 요청 보존", async () => {
+  const src = structuredClone(result);
+  const sample = {
+    ...result.rows[0],
+    market: "가상갤러리",
+    vendor: null,
+    kind: null,
+    product: null,
+    quantity: null,
+    unit_price: null,
+    amount: null,
+    color: null,
+    size: null,
+    review: [{ field: "kind", reason: "대납" }, {
+      field: "source",
+      reason: "소매처: 가상갤러리",
+    }, {
+      field: "product",
+      reason: "표기 없음",
+    }, { field: "quantity", reason: "표기 없음" }],
+  };
+  src.rows = [
+    {
+      ...sample,
+      address: "APM 럭스 4-10 예시점 대납 + 제평 2-7 가상점 픽업",
+      location: "10월 1일 09:20 말풍선",
+    },
+    { ...sample, address: "청 지하라6", location: "10월 1일 09:21 말풍선" },
+    {
+      ...sample,
+      address: "벨포스트1층109호",
+      location: "10월 2일 09:20 말풍선",
+    },
+    {
+      ...sample,
+      address: "벨포스트 1층 109호",
+      location: "10월 3일 09:20 말풍선",
+    },
+    { ...sample, address: null, location: "10월 3일 09:40 말풍선" },
+  ];
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(
+    body.rows.map((
+      r: Record<string, unknown>,
+    ) => [r.market, r.address, r.vendor, r.amount]),
+    [
+      ["APM LUXE", "4층 10호", "예시점", null],
+      ["제일평화", "2층 7호", "가상점", null],
+      ["청평화", "지하 라6호", null, null],
+      ["벨포스트", "1층 109호", null, null],
+      ["벨포스트", "1층 109호", null, null],
+      [null, null, null, null],
+    ],
+  );
+  assert.equal(
+    body.rows[0].review.find((r: Record<string, unknown>) => r.field === "kind")
+      .reason,
+    "대납",
+  );
+  assert.equal(
+    body.rows[1].review.find((r: Record<string, unknown>) => r.field === "kind")
+      .reason,
+    "픽업",
+  );
+  assert.notEqual(body.rows[3].location, body.rows[4].location);
+  assert(
+    body.rows.every((row: { review: { field: string; reason: string }[] }) =>
+      row.review.some(({ field, reason }) =>
+        field === "source" && reason === "소매처: 가상갤러리"
+      )
+    ),
+  );
+});
+
+Deno.test("장문 목록의 25개 주소와 독립적인 소매처 역할을 보존한다", async () => {
+  const src = structuredClone(result);
+  const blank = {
+    ...src.rows[0],
+    kind: null,
+    color: null,
+    size: null,
+    product: null,
+    quantity: null,
+    unit_price: null,
+    amount: null,
+    vendor: null,
+    review: [
+      { field: "source", reason: "소매처: 디오트" },
+      { field: "product", reason: "표기 없음" },
+      { field: "quantity", reason: "표기 없음" },
+    ],
+  };
+  const markets = ["APM", "디오트", "벨포스트", "제평", "청"];
+  const symbols = ["F", "A", "J", "B"];
+  const entries = Array.from({ length: 25 }, (_, i) => {
+    const n = (i * 7 + 11) % 27;
+    return markets[n % markets.length] + " " + (n % 5 + 1) + "-" +
+      symbols[n % 4] + "-" + String(n + 1).padStart(2, "0");
+  });
+  src.rows = [
+    { ...blank, market: "디오트", address: entries.join(" / ") },
+    {
+      ...blank,
+      market: "APM",
+      address: "4층 f-20 / 3층 e-8",
+      review: [
+        ...blank.review.filter((entry: { field: string }) =>
+          entry.field !== "source"
+        ),
+        { field: "source", reason: "소매처: 모노라인" },
+      ],
+    },
+    { ...blank, market: "디오트", address: "2층 F-07" },
+  ];
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const { rows } = await response.json();
+  assert.equal(rows.length, 28);
+  assert.equal(
+    rows.slice(0, 25).filter((r: { market: string }) => r.market === "디오트")
+      .length,
+    entries.filter((value) => value.startsWith("디오트")).length,
+  );
+  assert.deepEqual(
+    rows.slice(25).map((
+      r: { market: string; address: string },
+    ) => [r.market, r.address]),
+    [["APM", "4층 F-20호"], ["APM", "3층 E-8호"], [null, "2층 F-07"]],
+  );
+  assert(
+    rows.slice(0, 27).every((
+      r: {
+        amount: unknown;
+        quantity: unknown;
+        vendor: unknown;
+        review: { reason: string }[];
+      },
+    ) =>
+      r.amount === null && r.quantity === null && r.vendor === null &&
+      r.review.some((entry) => entry.reason === "주소별 업무 확인 필요")
+    ),
+  );
+});
+
+Deno.test("상가 배열과 호실 배열은 결합하지 않고 원본을 한 번 재판독한다", async () => {
+  const src = structuredClone(result);
+  src.rows = [{
+    ...src.rows[0],
+    market: "APM / 디오트",
+    address: "b1 f1 / 3-39 / 4-i-01 / 4-A-05",
+  }];
+  const repaired = structuredClone(result);
+  repaired.rows = [
+    {
+      ...result.rows[0],
+      market: "디오트",
+      address: "3층 39호",
+      location: "합성 1번 주소",
+    },
+    {
+      ...result.rows[0],
+      market: null,
+      address: "4층 A-05호",
+      location: "합성 2번 주소",
+    },
+    {
+      ...result.rows[0],
+      market: "APM",
+      address: "지하1층 F1호",
+      location: "합성 3번 주소",
+    },
+    {
+      ...result.rows[0],
+      market: null,
+      address: "4층 I-01호",
+      location: "합성 4번 주소",
+    },
+  ];
+  let attempts = 0;
+  const handler = summaryHandler(config, (url, init) => {
+    if (String(url).endsWith("/auth/v1/user")) return Promise.resolve(ok(user));
+    if (String(url).includes("/rest/v1/rpc/")) return Promise.resolve(ok(true));
+    const payload = JSON.parse(String(init?.body));
+    if (attempts++ === 0) {
+      assert(!payload.instructions.includes("## 주소 재판독"));
+      return Promise.resolve(ok(message(src)));
+    }
+    assert(payload.instructions.includes("## 주소 재판독"));
+    assert(!JSON.stringify(payload).includes("APM / 디오트"));
+    return Promise.resolve(ok(message(repaired)));
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.equal(attempts, 2);
+  const body = await response.json();
+  assert.deepEqual(body.rows.map((r: { market: string }) => r.market), [
+    "디오트",
+    null,
+    "APM",
+    null,
+  ]);
+  const fewer = scenario([
+    ok(user),
+    ok(true),
+    ok(message(src)),
+    ok(message({ ...repaired, rows: repaired.rows.slice(0, 2) })),
+  ]);
+  const truncated = await fewer.handler(request());
+  assert.equal(truncated.status, 502);
+  assert(!("rows" in await truncated.json()));
+  const wrongBooth = structuredClone(repaired);
+  wrongBooth.rows[0].address = "3층 45호";
+  const withWrongBooth = scenario([
+    ok(user),
+    ok(true),
+    ok(message(src)),
+    ok(message(wrongBooth)),
+  ]);
+  const wrong = await withWrongBooth.handler(request());
+  assert.equal(wrong.status, 502);
+  assert(!("rows" in await wrong.json()));
+  const again = scenario([
+    ok(user),
+    ok(true),
+    ok(message(src)),
+    ok(message(src)),
+  ]);
+  const failed = await again.handler(request());
+  assert.equal(failed.status, 502);
+  const error = await failed.json();
+  assert.equal(error.split_exhausted, true);
+  assert(!("rows" in error));
+});
+
+Deno.test("상품이 없는 대납·픽업·반품·교환·취소·추가도 주소별로 분리한다", async () => {
+  const src = structuredClone(result);
+  const actions = ["대납", "픽업", "반품", "교환", "취소", "추가 요청"];
+  src.rows = [{
+    ...result.rows[0],
+    market: null,
+    vendor: null,
+    kind: null,
+    color: null,
+    size: null,
+    product: null,
+    quantity: null,
+    unit_price: null,
+    amount: null,
+    address: actions.map((action, i) =>
+      "제평 4-" + (i + 1) + " 합성점 " + action
+    ).join(" / "),
+    review: [
+      { field: "product", reason: "표기 없음" },
+      { field: "quantity", reason: "표기 없음" },
+    ],
+  }];
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(body.rows.map((r: { kind: unknown }) => r.kind), [
+    null,
+    null,
+    "return",
+    "change",
+    "cancel",
+    "change",
+  ]);
+  assert.deepEqual(
+    body.rows.map((r: { review: { field: string; reason: string }[] }) =>
+      r.review.find((r) => r.field === "kind")?.reason
+    ),
+    actions,
+  );
+});

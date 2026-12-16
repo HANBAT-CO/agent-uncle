@@ -38,7 +38,8 @@ const normalizedSpaces = (value: string) =>
 function parsedAddress(address: string) {
   const text = normalizedSpaces(address);
   const unnumberedBasement =
-    /^(?:B|지하)(?:\s*-\s*|\s+)([A-Z가-힣]?\s*-?\s*[0-9]+)\s*호?$/iu.exec(text);
+    /^(?:B|지하)(?:\s*-\s*|\s+|(?<=지하)(?=[가-힣A-Z]))([A-Z가-힣]?\s*-?\s*[0-9]+)\s*호?$/iu
+      .exec(text);
   if (unnumberedBasement) {
     return "지하 " + unnumberedBasement[1].toUpperCase().replace(/\s+/gu, "") +
       "호";
@@ -67,7 +68,11 @@ export function resolvePhotoMarket(market: string, address: unknown) {
   const token = key(market);
   if (["디", "평", "w", "ddp", "테"].includes(token)) return null;
   const canonical = aliases.get(token);
-  if (!canonical) return token.length === 1 ? null : market;
+  if (!canonical) {
+    return /^[가-힣A-Za-z0-9 ]{2,40}(?:시장|상가)$/u.test(market.trim())
+      ? market.trim()
+      : null;
+  }
   if (
     token.length === 1 &&
     (typeof address !== "string" || !parsedAddress(address))
@@ -90,4 +95,80 @@ export function splitCompactPhotoAddress(address: string) {
     if (normalized) return { token, address: normalized };
   }
   return null;
+}
+
+// Recover only complete independent operational clauses; never copy a row's
+// quantity, price or product across stalls or infer a missing action.
+export function splitExplicitPhotoOperations(value: string) {
+  const chunks = normalizedSpaces(value).split(/\s*(?:[+＋;；/]|\r?\n)\s*/u);
+  if (chunks.length < 2 || chunks.length > 100) return null;
+  const parsed = chunks.map((chunk) => {
+    const clause =
+      /^(.*?)\s+(대납 및 픽업|픽업 및 반품|대납|픽업|점포 방문|반품|교환|취소|추가 요청)$/u
+        .exec(chunk);
+    if (!clause) return null;
+    const listing = clause[1];
+    for (let i = listing.length; i > 0; i--) {
+      if (i < listing.length && !/\s/u.test(listing[i])) continue;
+      const stall = splitCompactPhotoAddress(listing.slice(0, i).trim());
+      if (!stall) continue;
+      const vendor = listing.slice(i).trim();
+      if (vendor && !/^[\p{L}][\p{L}\p{N} .&()/-]{0,39}$/u.test(vendor)) {
+        return null;
+      }
+      return {
+        market: resolvePhotoMarket(stall.token, stall.address),
+        address: stall.address,
+        vendor: vendor || null,
+        action: clause[2],
+      };
+    }
+    return null;
+  });
+  return parsed.every((clause) => clause !== null) ? parsed : null;
+}
+
+export function hasListingSeparator(text: unknown): text is string {
+  return typeof text === "string" && /[\/;+\n]/u.test(normalizedSpaces(text));
+}
+
+export function splitPhotoStalls(value: string, market: unknown) {
+  const pieces = normalizedSpaces(value).split(/\s*[\/;+\n]\s*/u);
+  if (pieces.length < 2 || pieces.length > 100 || pieces.some((p) => !p)) {
+    return null;
+  }
+  const pairs = pieces.map((piece) => {
+    const explicit = splitCompactPhotoAddress(piece);
+    if (explicit) {
+      return {
+        market: resolvePhotoMarket(explicit.token, explicit.address),
+        address: explicit.address,
+      };
+    }
+    const address = parsedAddress(piece);
+    return address ? { market: null, address } : null;
+  });
+  if (!pairs.every((p) => p !== null)) return null;
+  if (pairs.every((p) => p.market !== null)) return pairs;
+  // Establish one enclosing market only, never zip a detached market array
+  // or inherit a sequence containing switches.
+  if (hasListingSeparator(market)) return null;
+  const header = typeof market === "string"
+    ? resolvePhotoMarket(market, pairs[0].address)
+    : null;
+  const initial = pairs[0].market ?? header;
+  if (
+    !initial || (header && header !== initial) ||
+    pairs.some((p) => p.market && p.market !== initial)
+  ) return null;
+  return pairs.map((p) => ({ ...p, market: initial }));
+}
+
+/// Normalized location tokens are evidence, not market pairings.
+export function photoBoothEvidence(value: string): string[] {
+  return normalizedSpaces(value).split(/\s*[\/;+\n]\s*/u).flatMap((piece) => {
+    const address = splitCompactPhotoAddress(piece)?.address ??
+      parsedAddress(piece);
+    return address ? [address] : [];
+  });
 }

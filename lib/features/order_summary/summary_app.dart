@@ -182,17 +182,19 @@ class _SummaryHomeState extends State<_SummaryHome> {
         final market = row['market'] as String? ?? '시장 미확인';
         final group = (
           market: market,
-          vendor: row['vendor'] as String? ?? '도매처 미확인',
-          address: row['address'] as String? ?? '',
+          vendor: row['address'] == null
+              ? (row['vendor'] as String? ?? '도매처 미확인').trim()
+              : '',
+          address: (row['address'] as String? ?? '').trim(),
         );
         ((groups[market] ??= {})[group] ??= []).add(row);
       }
     }
-    final notes = [
-      for (final s in daily)
-        for (final source in s.sources)
-          for (final note in source['notes'])
-            '${s.sourceLabel(source['id'])} · $note',
+    final emptySources = [
+      for (final summary in daily)
+        for (final source in summary.sources)
+          if (!summary.rows.any((row) => row['source_id'] == source['id']))
+            summary.sourceLabel(source['id']),
     ];
     final now = DateTime.now();
     final time = history.updatedAt[day];
@@ -529,7 +531,9 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                           ),
                                         ),
                                     onFocus: (add) => _amountFocus(row, add),
-                                    label: widget.retailerLabel,
+                                    label:
+                                        OrderCandidate.retailerContext(row) ??
+                                        widget.retailerLabel,
                                     amount: history.settlementAmount(row),
                                     onAmount: (value) => setState(
                                       () => history.setSettlementAmount(
@@ -548,10 +552,13 @@ class _SummaryHomeState extends State<_SummaryHome> {
                   ],
                   if (daily.isNotEmpty && groups.isEmpty)
                     Text('확인된 주문 항목이 없어요.', style: type(16)),
-                  for (final note in notes)
+                  for (final source in emptySources)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(note, style: type(14, color: failureRed)),
+                      child: Text(
+                        '$source · 확인된 항목 없음',
+                        style: type(14, color: muted),
+                      ),
                     ),
                   const SizedBox(height: 4),
                 ],
@@ -703,7 +710,7 @@ class _AmountRowState extends State<_AmountRow> {
                           right: widget.amount == null ? 0 : 22,
                         ),
                         child: Text(
-                          won(widget.amount ?? 0),
+                          widget.amount == null ? '미입력' : won(widget.amount!),
                           style: type(
                             14,
                             bold: widget.amount != null,
@@ -753,46 +760,43 @@ class _ResultLine extends StatelessWidget {
       row['color'],
       row['size'],
     ].whereType<String>().join(' · ');
-    const fields = {
-      'market': '시장',
-      'vendor': '도매처',
-      'address': '위치',
-      'product': '품명',
-      'color': '색상',
-      'size': '사이즈',
-      'quantity': '수량',
-      'unit_price': '단가',
-      'amount': '금액',
-      'kind': '거래 구분',
-      'source': '원본',
-      'overlap': '겹치는 행',
-    };
+    final checks = OrderCandidate.reviewLabels(row);
+    final evidence = [
+      source,
+      if (OrderCandidate.evidenceLocation(row) case final at?) at,
+      '원본 대조 전',
+    ].join(' · ');
+    final action = OrderCandidate.operationLabel(row);
+    final vendor = row['vendor'] as String?;
+    final locality = [
+      row['market'],
+      row['address'],
+    ].whereType<String>().join(' ');
+    final fields = [
+      if (OrderCandidate.retailerContext(row) case final retailer?)
+        '소매처: $retailer',
+      if (vendor != null) vendor,
+      OrderCandidate.kindLabel(row),
+      if (row['quantity'] != null) "수량 ${row['quantity']}",
+    ];
+    final prices = [
+      if (row['unit_price'] is int) '단가 ${won(row['unit_price'] as int)}',
+      if (row['amount'] is int) '금액 ${won(row['amount'] as int)}',
+    ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${row['product'] ?? (OrderCandidate.operationLabel(row) != null ? row['address'] ?? '위치 미확인' : '품명 미확인')}${variants.isEmpty ? '' : ' · $variants'}',
+            '${row['product'] ?? (action != null ? (locality.isEmpty ? action : locality) : '품명 미확인')}${variants.isEmpty ? '' : ' · $variants'}',
             style: type(16, bold: true),
           ),
-          Text(
-            '${row['vendor'] ?? '도매처 미확인'} · ${OrderCandidate.kindLabel(row)} · 수량 ${row['quantity'] ?? '미확인'}',
-            style: type(14),
-          ),
-          Text(
-            '단가 ${row['unit_price'] ?? '미확인'} · 금액 ${row['amount'] ?? '미확인'}',
-            style: type(14),
-          ),
-          Text(
-            '$source · ${row['location']} · 원본 대조 전',
-            style: type(12, color: muted),
-          ),
-          for (final issue in row['review'])
-            Text(
-              '${fields[issue['field']]} 확인 필요 · ${issue['reason']}',
-              style: type(12, color: failureRed),
-            ),
+          Text(fields.join(' · '), style: type(14)),
+          if (prices.isNotEmpty) Text(prices.join(' · '), style: type(14)),
+          Text(evidence, style: type(12, color: muted)),
+          if (checks.isNotEmpty)
+            Text(checks.join(' · '), style: type(12, color: muted)),
         ],
       ),
     );

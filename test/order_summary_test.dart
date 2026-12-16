@@ -153,7 +153,16 @@ void main() {
     expect(service.submitted!.single.bytes, png);
     expect(service.submitted!.single.id, 'b1-1');
     await capture(t, '05-loading');
-    service.response.complete(fixture());
+    final response = fixture();
+    final rows = (response['rows'] as List).cast<Map>();
+    rows[1]['vendor'] = '동일 호실의 다른 표기';
+    rows[0]['review'] = [
+      ...rows[0]['review'] as List,
+      {'field': 'source', 'reason': '소매처: 가상갤러리'},
+      {'field': 'source', 'reason': '합성 테스트용 송금 화면이 잘린 긴 진단 문구'},
+      {'field': 'overlap', 'reason': '합성 테스트용 서로 겹치는 대화 진단 문구'},
+    ];
+    service.response.complete(response);
     // AssetBundle resolves the bundled schema using the engine's I/O thread.
     await t.pump();
     await t.runAsync(
@@ -171,11 +180,17 @@ void main() {
     await capture(t, '06-results');
     await t.tap(find.text('가상 위치 가 (3)'));
     await t.pumpAndSettle();
+    expect(find.text('미입력'), findsNWidgets(3));
+    expect(find.text('0원'), findsNothing);
     await capture(t, '07-expanded');
     await t.tap(find.byKey(const ValueKey('summary-evidence-1')).first);
     await t.pumpAndSettle();
     expect(find.text('시험용 물품 · 파랑 · 작음'), findsOneWidget);
     expect(find.textContaining('가상 시트'), findsOneWidget);
+    expect(find.text('겹치는 캡처 확인'), findsOneWidget);
+    expect(find.textContaining('소매처: 가상갤러리'), findsOneWidget);
+    expect(find.textContaining('긴 진단 문구'), findsNothing);
+    expect(find.textContaining('대화 진단 문구'), findsNothing);
     await capture(t, '07-review');
     await t.tapAt(const Offset(10, 110));
     await t.pumpAndSettle();

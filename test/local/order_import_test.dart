@@ -234,7 +234,7 @@ void main() {
     );
     await t.tap(first);
     await settle(t);
-    expect(find.text('주소 확인 필요 · 원본에 위치가 없음'), findsOneWidget);
+    expect(find.text('주소 확인 필요'), findsOneWidget);
     expect(find.text('파랑 / 작음'), findsOneWidget);
     await tapButton(t, '요청 내용 확인');
     expect(find.text('도매처 위치를 입력해 주세요.'), findsOneWidget);

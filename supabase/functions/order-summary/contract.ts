@@ -1,8 +1,12 @@
 import {
+  hasListingSeparator,
   marketVocabulary,
   normalizePhotoShopAddress,
+  photoBoothEvidence,
   resolvePhotoMarket,
   splitCompactPhotoAddress,
+  splitExplicitPhotoOperations,
+  splitPhotoStalls,
 } from "./dongdaemun.ts";
 
 export const version = "order-summary.v1";
@@ -42,6 +46,7 @@ export class InvalidResult extends SummaryError {
     readonly stage: "response" | "schema" | "domain",
     readonly category: string,
     readonly path: string,
+    readonly grouped?: { sourceId: string; minRows: number; booths: string[] },
   ) {
     super(502, "invalid_result");
   }
@@ -129,12 +134,128 @@ export function validated(
   if (sources.some((s, i) => s.id !== ids[i])) {
     throw new InvalidResult("domain", "source_order_or_id", "$.sources[].id");
   }
-  for (const row of rows) {
+  // Fix only a mechanically separable malformed operational row. Preserve the
+  // source location and never split/copy a commercial product or price.
+  const expanded = rows.flatMap((row) => {
+    if (photoIds.has(row.source_id)) {
+      // v1 compatibility: typed source context in existing source review slot.
+      // Only validated business labels; never preserve sender names or body text.
+      row.review = row.review.filter(({ field, reason }) =>
+        field !== "source" || !reason.startsWith("소매처: ") ||
+        /^소매처: [\p{L}][\p{L}\p{N} .&()-]{1,27}$/u.test(reason)
+      );
+    }
+    if (!photoIds.has(row.source_id)) return [row];
+    const retailer = row.review.find(({ field, reason }) =>
+      field === "source" && reason.startsWith("소매처: ")
+    )?.reason.slice("소매처: ".length);
+    // An identical string may be a real market in an independent address,
+    // but not when it occurs solely in a retailer header.
+    if (
+      typeof row.market === "string" && retailer &&
+      row.market.normalize("NFKC").replace(/\s+/gu, "").toLowerCase() ===
+        retailer.normalize("NFKC").replace(/\s+/gu, "").toLowerCase()
+    ) {
+      row.market = null;
+    }
+    const split = (row.address != null && hasListingSeparator(row.address)) ||
+      hasListingSeparator(row.market);
+    const noPooledMerchandise = [
+      row.product,
+      row.color,
+      row.size,
+      row.quantity,
+      row.unit_price,
+      row.amount,
+    ].every((field) => field === null);
+    if (noPooledMerchandise) {
+      for (const raw of [row.address, row.vendor, row.market]) {
+        if (typeof raw !== "string") continue;
+        const operations = splitExplicitPhotoOperations(raw);
+        if (operations) {
+          return operations.map(({ market, address, vendor, action }, i) => ({
+            ...row,
+            market,
+            address,
+            vendor,
+            location: row.location + " · 항목 " + (i + 1),
+            kind: action === "반품"
+              ? "return"
+              : action === "취소"
+              ? "cancel"
+              : action === "교환" || action === "추가 요청"
+              ? "change"
+              : null,
+            review: [
+              ...row.review.filter(({ field }) =>
+                !["market", "address", "vendor", "kind"].includes(field)
+              ),
+              { field: "kind", reason: action },
+            ],
+          }));
+        }
+      }
+      // The booths are recoverable, but a pooled action/vendor is not: retain
+      // only verified address pairs and require review of individual intent.
+      if (typeof row.address === "string" && hasListingSeparator(row.address)) {
+        const stalls = splitPhotoStalls(row.address, row.market);
+        if (stalls) {
+          return stalls.map(({ market, address }, i) => ({
+            ...row,
+            market,
+            address,
+            vendor: null,
+            kind: null,
+            location: row.location + " · 항목 " + (i + 1),
+            review: [
+              ...row.review.filter(({ field }) =>
+                !["market", "address", "vendor", "kind"].includes(field)
+              ),
+              { field: "kind", reason: "주소별 업무 확인 필요" },
+            ],
+          }));
+        }
+      }
+    }
+    if (split) {
+      const boothCount = typeof row.address === "string"
+        ? row.address.normalize("NFKC").split(/\s*[\/;+\n]\s*/u).filter(Boolean)
+          .length
+        : 0;
+      throw new InvalidResult("domain", "grouped_stalls", "$.rows[].address", {
+        sourceId: row.source_id,
+        booths: typeof row.address === "string"
+          ? photoBoothEvidence(row.address)
+          : [],
+        minRows: rows.filter((entry) =>
+          entry.source_id === row.source_id
+        ).length +
+          Math.max(boothCount - 1, 0),
+      });
+    }
+    return [row];
+  });
+  if (expanded.length > 1000) {
+    throw new InvalidResult("schema", "array_bounds", "$.rows");
+  }
+  value.rows = expanded;
+  for (const row of expanded) {
     if (!ids.includes(row.source_id)) {
       throw new InvalidResult("domain", "unknown_source", "$.rows[].source_id");
     }
     if (photoIds.has(row.source_id)) {
       const hadMarket = typeof row.market === "string";
+      // Some model rows put an entire compact address into the market field.
+      if (row.address === null && typeof row.market === "string") {
+        const compact = splitCompactPhotoAddress(row.market);
+        if (compact) {
+          row.market = resolvePhotoMarket(compact.token, compact.address);
+          row.address = compact.address;
+          row.review = row.review.filter(({ field }) =>
+            !["market", "address"].includes(field)
+          );
+        }
+      }
       if (typeof row.address === "string") {
         const compact = splitCompactPhotoAddress(row.address);
         if (compact) {
@@ -145,7 +266,7 @@ export function validated(
           const fromMarket = typeof row.market === "string"
             ? resolvePhotoMarket(row.market, compact.address)
             : null;
-          if (!row.market || fromMarket === fromAddress) {
+          if (!fromMarket || fromMarket === fromAddress) {
             row.market = fromAddress;
             row.address = compact.address;
             if (fromAddress) {
@@ -196,7 +317,9 @@ export function validated(
   }
   // 품목을 못 찾은 원본에 메모가 없다고 다른 원본의 결과까지 버리지 않는다.
   for (const source of sources) {
-    if (!source.notes.length && !rows.some((r) => r.source_id === source.id)) {
+    if (
+      !source.notes.length && !expanded.some((r) => r.source_id === source.id)
+    ) {
       source.notes.push(emptySourceNote);
     }
   }

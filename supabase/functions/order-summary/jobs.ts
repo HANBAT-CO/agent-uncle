@@ -174,6 +174,13 @@ function publicSnapshot(raw: unknown) {
     source_ids: raw.source_ids,
     retryable: raw.retryable === true,
     ...(acceptedStates ? { source_states: acceptedStates } : {}),
+    ...(raw.state === "needs_review" && raw.retryable === false &&
+        raw.block_reason === "daily_quota"
+      ? {
+        block_reason: "daily_quota",
+        can_resume_after_reset: raw.can_resume_after_reset === true,
+      }
+      : {}),
   };
   if (raw.state !== "complete") return result;
   if (

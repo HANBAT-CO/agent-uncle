@@ -1067,3 +1067,51 @@ Deno.test("schema on with checkpoint creation off keeps freshly claimed work on 
     state: "saved",
   });
 });
+
+Deno.test("daily quota returns terminal legacy-compatible metadata without partial rows", async () => {
+  const source_ids = Array.from({ length: 12 }, (_, i) => "p" + (i + 1));
+  const notCalled = () => {
+    throw Error("status cannot call the model");
+  };
+  const h = orderJobsRouter(
+    { ...config, sourceCheckpointSchema: true },
+    notCalled,
+    notCalled,
+    (url, opts) => {
+      if (String(url).endsWith("/auth/v1/user")) {
+        return Response.json({
+          id: actor,
+          role: "authenticated",
+        });
+      }
+      assert(String(url).endsWith("user_sources_v1"));
+      const body = JSON.parse(String(opts.body));
+      assert.equal(body.job_id, id);
+      return Response.json({
+        id,
+        state: "needs_review",
+        completed: 1,
+        total: 12,
+        source_ids,
+        retryable: false,
+        block_reason: "daily_quota",
+        can_resume_after_reset: false,
+        source_states: source_ids.map((id, i) => ({
+          id,
+          state: i === 0 ? "confirmed" : i < 3 ? "review" : "pending",
+        })),
+      });
+    },
+  );
+  for (const op of ["status", "retry"]) {
+    const response = await h(req({ job_op: op, id }));
+    assert.equal(response.status, 200);
+    const state = await response.json();
+    assert.equal(state.completed, 1);
+    assert.equal(state.state, "needs_review");
+    assert.equal(state.retryable, false);
+    assert.equal(state.block_reason, "daily_quota");
+    assert.equal(state.can_resume_after_reset, false);
+    assert(!("result" in state));
+  }
+});

@@ -309,7 +309,10 @@ Deno.test("503 identifies durable auth, intake and status without exposing depen
       if (String(url).endsWith("/auth/v1/user") && stage !== "auth") {
         return Response.json({ id: actor, role: "authenticated" });
       }
-      return new Response(marker, { status: 500 });
+      return Response.json({
+        code: stage === "intake" ? "PGRST003" : marker,
+        message: marker,
+      }, { status: stage === "intake" ? 504 : 500 });
     }, (event) => log.push(event));
     const response = await h(req(packet));
     assert.equal(response.status, 503);
@@ -322,8 +325,10 @@ Deno.test("503 identifies durable auth, intake and status without exposing depen
       event: "order_summary_unavailable",
       route: "durable",
       stage,
-      reason: "upstream",
+      reason: stage === "intake" ? "timeout" : "upstream",
       status: 503,
+      http_status: stage === "intake" ? 504 : 500,
+      ...(stage === "intake" ? { dependency_code: "PGRST003" } : {}),
       request_id: idHeader,
       elapsed_ms,
     }]);

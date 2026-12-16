@@ -1,6 +1,8 @@
 import {
   type AvailabilityReporter,
+  type DependencyDiagnostic,
   dependencyReason,
+  describeDependency,
   logUnavailable,
   type Reason,
   reportAvailability,
@@ -165,6 +167,7 @@ export function orderJobsRouter(
     const startedAt = performance.now();
     let failureStage: Stage = "config";
     let failureReason: Reason = "server";
+    let dependency: DependencyDiagnostic | undefined;
     let activeSignal: AbortSignal | undefined;
     const unavailable = (response: Response) =>
       logUnavailable(
@@ -174,6 +177,7 @@ export function orderJobsRouter(
         failureStage,
         activeSignal?.aborted ? "timeout" : failureReason,
         report503,
+        dependency,
       );
     const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
       activeSignal = signal;
@@ -196,7 +200,10 @@ export function orderJobsRouter(
         },
       );
       failureReason = dependencyReason(response.status);
-      if (!response.ok) throw new SummaryError(503, "unavailable");
+      if (!response.ok) {
+        dependency = await describeDependency(response);
+        throw new SummaryError(503, "unavailable");
+      }
       failureReason = "server";
       return await decode(response, scopeLimit + 2_000_000, signal);
     };
@@ -285,7 +292,10 @@ export function orderJobsRouter(
         return reply(401, { error: "auth" });
       }
       failureReason = dependencyReason(auth.status);
-      if (!auth.ok) throw new SummaryError(503, "unavailable");
+      if (!auth.ok) {
+        dependency = await describeDependency(auth);
+        throw new SummaryError(503, "unavailable");
+      }
       failureReason = "server";
       const user = await decode(auth, 64_000, signal);
       if (

@@ -177,10 +177,12 @@ int compareRetailerOrders(RequestRecord a, RequestRecord b, {DateTime? now}) {
 class RetailerOrdersSection extends StatefulWidget {
   const RetailerOrdersSection({
     this.initialFilter = RetailerOrderFilter.all,
+    this.afterSearch,
     super.key,
   });
 
   final RetailerOrderFilter initialFilter;
+  final Widget? afterSearch;
 
   @override
   State<RetailerOrdersSection> createState() => RetailerOrdersSectionState();
@@ -254,6 +256,7 @@ class RetailerOrdersSectionState extends State<RetailerOrdersSection> {
           value: query,
           onChanged: (value) => setState(() => query = value),
         ),
+        ?widget.afterSearch,
         OrderHistoryFilters(
           compact: true,
           selectedIndex: _filters.indexOf(filter),

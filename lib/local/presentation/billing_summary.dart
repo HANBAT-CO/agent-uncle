@@ -7,7 +7,8 @@ import 'billing.dart';
 import 'common.dart';
 
 class BillingHistorySection extends StatefulWidget {
-  const BillingHistorySection({super.key});
+  const BillingHistorySection({this.showAllLink = true, super.key});
+  final bool showAllLink;
 
   @override
   State<BillingHistorySection> createState() => _BillingHistorySectionState();
@@ -90,11 +91,12 @@ class _BillingHistorySectionState extends State<BillingHistorySection> {
                 ),
               },
           ],
-        ActionButton(
-          '청구 내역 모두 보기',
-          onPressed: () =>
-              openPage(context, InvoiceListPage(initialTab: selectedTab)),
-        ),
+        if (widget.showAllLink)
+          ActionButton(
+            '청구 내역 모두 보기',
+            onPressed: () =>
+                openPage(context, InvoiceListPage(initialTab: selectedTab)),
+          ),
       ],
     );
   }

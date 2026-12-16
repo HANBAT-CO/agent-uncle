@@ -130,10 +130,12 @@ int compareUncleOrders(RequestRecord a, RequestRecord b) {
 class UncleOrdersSection extends StatefulWidget {
   const UncleOrdersSection({
     this.initialFilter = UncleOrderFilter.all,
+    this.afterSearch,
     super.key,
   });
 
   final UncleOrderFilter initialFilter;
+  final Widget? afterSearch;
 
   @override
   State<UncleOrdersSection> createState() => UncleOrdersSectionState();
@@ -205,6 +207,7 @@ class UncleOrdersSectionState extends State<UncleOrdersSection> {
           value: query,
           onChanged: (value) => setState(() => query = value),
         ),
+        ?widget.afterSearch,
         OrderHistoryFilters(
           compact: true,
           selectedIndex: filters.indexOf(selectedFilter),

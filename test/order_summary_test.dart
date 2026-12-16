@@ -182,6 +182,7 @@ void main() {
     await t.testTextInput.receiveAction(TextInputAction.done);
     await t.pumpAndSettle();
     expect(find.text('1,000,000원'), findsOneWidget);
+    await t.ensureVisible(find.text('정산 내역서 발급'));
     await t.tap(find.text('정산 내역서 발급'));
     await t.pumpAndSettle();
     expect(find.text('총 금액: 1,000,000원'), findsOneWidget);

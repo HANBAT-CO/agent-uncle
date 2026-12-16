@@ -4,18 +4,13 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../features/order_summary/order_candidate.dart';
 import '../../features/order_summary/summary_app.dart';
 import '../../features/order_summary/summary_service.dart';
-import '../../features/order_summary/summary_profile.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
 import 'requests.dart';
-import 'profile_avatar.dart';
-import 'entry.dart'
-    show NotificationSettingsPage, ProfileForm, openLegalDocument;
 
 class OrderImport extends StatelessWidget {
-  const OrderImport({super.key, required this.onProfile});
-  final VoidCallback onProfile;
+  const OrderImport({super.key});
   Future<void> open(BuildContext context, AppServices app, Account user) async {
     final access = app.summaryFor!(user.id);
     final history = app.summaryHistory;
@@ -31,62 +26,11 @@ class OrderImport extends StatelessWidget {
         history: history,
         picker: app.orderPicker,
         transport: access,
-        profileLabel: user.name.trim().isEmpty ? null : user.name.trim(),
+        autoOpen: false,
         retailerLabel:
             user.role == AppRole.retailer && user.name.trim().isNotEmpty
             ? user.name.trim()
             : null,
-        onProfile: () {
-          if (!context.mounted || history != app.summaryHistory) return;
-          openPage(
-            context,
-            ListenableBuilder(
-              listenable: Listenable.merge([app.session, app.push]),
-              builder: (profileContext, _) {
-                final current = app.session.current;
-                if (current == null || current.id != user.id) {
-                  return const SizedBox.shrink();
-                }
-                return SummaryDesignProfile(
-                  name: current.name,
-                  email: current.s('email', current.s('label')),
-                  avatar: current.s('photoId').trim().isEmpty
-                      ? const SizedBox.square(dimension: 56)
-                      : ProfileAvatar(current, size: 56),
-                  pushEnabled: app.push?.enabled,
-                  openPush: app.push == null
-                      ? null
-                      : () => openPage(
-                          profileContext,
-                          const NotificationSettingsPage(),
-                        ),
-                  openPolicy: (doc) => openLegalDocument(profileContext, doc),
-                  onEdit: () => openPage(profileContext, const ProfileForm()),
-                  onSignOut: () async {
-                    if (await confirm(
-                          profileContext,
-                          '로그아웃할까요?',
-                          '거래 기록은 그대로 유지돼요.',
-                        ) &&
-                        profileContext.mounted &&
-                        app.session.current?.id == user.id) {
-                      Navigator.of(profileContext).pop();
-                      if (context.mounted) Navigator.of(context).pop();
-                      await app.session.signOut();
-                    }
-                  },
-                  onAccount: () {
-                    Navigator.of(profileContext).pop();
-                    if (context.mounted) {
-                      Navigator.of(context).pop();
-                      onProfile();
-                    }
-                  },
-                );
-              },
-            ),
-          );
-        },
         onClose: () => Navigator.of(context).pop(),
         onReview: user.complete && user.role == AppRole.retailer
             ? review
@@ -105,11 +49,47 @@ class OrderImport extends StatelessWidget {
         app.summaryFor == null) {
       return const SizedBox.shrink();
     }
-    return TdsTextButton(
-      size: TdsTextButtonSize.small,
-      semanticLabel: 'AI 주문서 가져오기',
-      onPressed: () => open(context, app, user),
-      child: const Text('AI 주문서'),
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: FigmaSurface(
+        radius: 20,
+        tinted: true,
+        padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+        children: [
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TdsBadge(
+                size: TdsBadgeSize.medium,
+                color: TdsBadgeColor.teal,
+                variant: TdsBadgeVariant.weak,
+                child: Text('AI 주문서'),
+              ),
+            ),
+          ),
+          const Section(
+            '사진으로 사입 시작',
+            typography: TdsTypography.t3,
+            fontWeight: TdsFontWeight.bold,
+            padding: EdgeInsets.fromLTRB(12, 10, 12, 4),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: Text('주문서 요약에서 사진과 엑셀을 추가하세요.'),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: TdsButton(
+              key: const ValueKey('order-ai-workspace'),
+              size: TdsButtonSize.large,
+              display: TdsButtonDisplay.block,
+              onPressed: () => open(context, app, user),
+              child: const Text('주문서 요약 열기'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

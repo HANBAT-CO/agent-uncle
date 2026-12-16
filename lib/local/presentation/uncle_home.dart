@@ -5,6 +5,7 @@ import 'dashboard_counts.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'billing_summary.dart';
+import 'order_import.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
 import 'uncle_orders.dart';
@@ -39,7 +40,8 @@ class UncleDashboard extends StatelessWidget {
           recheck: entry(UncleOrderFilter.recheck),
           openAll: () => onOpenOrders(UncleOrderFilter.all),
         ),
-        const BillingHistorySection(),
+        const OrderImport(),
+        const BillingHistorySection(showAllLink: false),
         const WorkflowSyncNotice(),
         const UpdateNotice(),
       ],
@@ -55,7 +57,7 @@ class UncleWorkTab extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      UncleOrdersSection(key: ordersKey),
+      UncleOrdersSection(key: ordersKey, afterSearch: const OrderImport()),
       const WorkflowSyncNotice(),
       const TdsSpacing(32),
     ],

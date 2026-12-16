@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+
 import '../../core/theme/app_theme.dart';
 import '../../core/navigation/app_page_route.dart';
 import '../app_services.dart';
@@ -11,7 +13,6 @@ import '../domain/models.dart';
 import 'common.dart';
 import 'entry.dart';
 import 'foreground_notices.dart';
-import 'order_import.dart';
 import 'retailer_home.dart';
 import 'retailer_orders.dart';
 import 'retailer_purchase.dart';
@@ -614,19 +615,12 @@ class HomeTabPage extends StatelessWidget {
           : null,
 
       trailing: isHome
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (app.summaryFor != null)
-                  OrderImport(onProfile: () => onTab(AppTab.profile.index)),
-                TdsGlassIconButton(
-                  semanticLabel: '알림',
-                  symbol: 'bell',
-                  icon: const FigmaIcon('bell'),
-                  unreadCount: notices,
-                  onPressed: () => openPage(context, const NoticesPage()),
-                ),
-              ],
+          ? TdsGlassIconButton(
+              semanticLabel: '알림',
+              symbol: 'bell',
+              icon: const FigmaIcon('bell'),
+              unreadCount: notices,
+              onPressed: () => openPage(context, const NoticesPage()),
             )
           : index == AppTab.chat.index
           ? TdsTextButton(
@@ -640,12 +634,6 @@ class HomeTabPage extends StatelessWidget {
                 }
               },
               child: const Text('+ 추가'),
-            )
-          : a.role == AppRole.retailer && index == AppTab.business.index
-          ? TdsButton(
-              size: TdsButtonSize.large,
-              onPressed: () => openPage(context, const RequestEditor()),
-              child: const Text('사입하기'),
             )
           : null,
       scrollKey: '${a.id}-tab-$index',

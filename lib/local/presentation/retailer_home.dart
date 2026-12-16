@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'dashboard_counts.dart';
 import '../app_services.dart';
 import 'billing_summary.dart';
+import 'order_import.dart';
 import '../domain/models.dart';
 import 'workflow_sync.dart';
 import 'update_notice.dart';
@@ -42,7 +43,8 @@ class RetailerDashboard extends StatelessWidget {
           recheck: entry(RetailerHomeStatus.recheck),
           openAll: () => onOpenOrders(RetailerOrderFilter.all),
         ),
-        const BillingHistorySection(),
+        const OrderImport(),
+        const BillingHistorySection(showAllLink: false),
         const WorkflowSyncNotice(),
         const UpdateNotice(),
       ],

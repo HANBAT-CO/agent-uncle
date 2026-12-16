@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+
 import '../../local/domain/models.dart' show AppFailure;
 import 'summary_service.dart';
 import 'summary_style.dart';
@@ -10,11 +12,13 @@ class ImportDialog extends StatefulWidget {
     required this.service,
     required this.pick,
     required this.batch,
+    this.initialSource,
     super.key,
   });
   final SummaryTransport service;
   final FilePicker pick;
   final int batch;
+  final OrderInputSource? initialSource;
   @override
   State<ImportDialog> createState() => _ImportDialogState();
 }
@@ -24,14 +28,43 @@ class _ImportDialogState extends State<ImportDialog> {
   int nextFile = 0, generation = 0;
   bool picking = false, loading = false, confirming = false;
   String? notice, failedSource;
+  Animation<double>? _entry;
+  VoidCallback? _autoPick;
+
+  @override
+  void initState() {
+    super.initState();
+    final source = widget.initialSource;
+    if (source == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _entry = ModalRoute.of(context)?.animation;
+      if (_entry == null || _entry!.status == AnimationStatus.completed) {
+        pick(source);
+        return;
+      }
+      _entry!.addStatusListener(_entryStatus);
+      _autoPick = () => pick(source);
+    });
+  }
+
+  void _entryStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    _entry?.removeStatusListener(_entryStatus);
+    final pickNow = _autoPick;
+    _autoPick = null;
+    if (mounted) pickNow?.call();
+  }
+
   @override
   void dispose() {
+    _entry?.removeStatusListener(_entryStatus);
     generation++;
     widget.service.cancel();
     super.dispose();
   }
 
-  Future<void> pick() async {
+  Future<void> pick([OrderInputSource? preferred]) async {
     if (picking || loading) return;
     setState(() {
       picking = true;
@@ -44,30 +77,33 @@ class _ImportDialogState extends State<ImportDialog> {
         setState(() => notice = '첨부 한도에 도달했어요. 파일을 삭제한 뒤 추가해 주세요.');
         return;
       }
-      final source = await showModalBottomSheet<OrderInputSource>(
-        context: context,
-        builder: (sheet) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: const Text('사진 보관함'),
-                subtitle: const Text('카톡 캡처 · 사진 여러 장'),
-                onTap: () => Navigator.pop(sheet, OrderInputSource.photos),
+      final source =
+          preferred ??
+          await showModalBottomSheet<OrderInputSource>(
+            context: context,
+            builder: (sheet) => SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    title: const Text('사진 보관함'),
+                    subtitle: const Text('카톡 캡처 · 사진 여러 장'),
+                    onTap: () => Navigator.pop(sheet, OrderInputSource.photos),
+                  ),
+                  ListTile(
+                    title: const Text('엑셀 파일'),
+                    subtitle: const Text('파일에서 XLSX 선택'),
+                    onTap: () =>
+                        Navigator.pop(sheet, OrderInputSource.workbook),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(sheet),
+                    child: const Text('취소'),
+                  ),
+                ],
               ),
-              ListTile(
-                title: const Text('엑셀 파일'),
-                subtitle: const Text('파일에서 XLSX 선택'),
-                onTap: () => Navigator.pop(sheet, OrderInputSource.workbook),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(sheet),
-                child: const Text('취소'),
-              ),
-            ],
-          ),
-        ),
-      );
+            ),
+          );
       if (!mounted || source == null) return;
       final selected = await widget.pick(
         source,
@@ -102,6 +138,13 @@ class _ImportDialogState extends State<ImportDialog> {
       if (mounted) setState(() => picking = false);
     }
   }
+
+  bool get _groupedAnalysis =>
+      widget.service is ProjectSummaryTransport && files.length > 3;
+
+  Duration get _submitTimeout => widget.service is ProjectSummaryTransport
+      ? projectSummaryTimeout(files.length)
+      : summaryRequestTimeout;
 
   Future<void> submit() async {
     if (loading || picking || confirming || files.isEmpty) {
@@ -146,7 +189,7 @@ class _ImportDialogState extends State<ImportDialog> {
     try {
       final result = await widget.service
           .extract(List.unmodifiable(files))
-          .timeout(summaryRequestTimeout);
+          .timeout(_submitTimeout);
       final summary = await OrderSummary.parse(result, [
         for (final file in files) file.id,
       ]);
@@ -157,7 +200,9 @@ class _ImportDialogState extends State<ImportDialog> {
         widget.service.cancel();
         setState(() {
           loading = false;
-          notice = '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
+          notice = _groupedAnalysis
+              ? '여러 장을 분석하는 시간이 초과됐어요. 첨부는 그대로예요. 다시 시도해 주세요.'
+              : '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
         });
       }
     } catch (e) {
@@ -183,12 +228,12 @@ class _ImportDialogState extends State<ImportDialog> {
     surfaceTintColor: Colors.transparent,
     elevation: 0,
     insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
     child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 296, maxHeight: 440),
+      constraints: const BoxConstraints(maxWidth: 360, maxHeight: 470),
       child: SizedBox(
-        width: 296,
-        height: 440,
+        width: 360,
+        height: 470,
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: loading ? _waiting() : _form(),
@@ -212,11 +257,18 @@ class _ImportDialogState extends State<ImportDialog> {
                   fit: BoxFit.cover,
                   filterQuality: FilterQuality.medium,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
+                Text(
+                  'AI 주문서 · 분석 중',
+                  style: type(13, bold: true, color: green),
+                ),
+                const SizedBox(height: 6),
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
                 const SizedBox(height: 2),
                 Text(
-                  '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 10초 소요)',
+                  _groupedAnalysis
+                      ? '${files.length}개 첨부를 나눠 분석하고 있어요.\n모든 결과를 받은 뒤 한 번에 보여드려요.'
+                      : '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 10초 소요)',
                   style: type(14, color: muted),
                   textAlign: TextAlign.center,
                 ),
@@ -232,30 +284,40 @@ class _ImportDialogState extends State<ImportDialog> {
 
   Widget _form() => Column(
     children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              'AI 주문서  /  원본 첨부',
+              style: type(13, bold: true, color: green),
+            ),
+          ),
+          Semantics(
+            button: true,
+            label: '닫기',
+            child: InkWell(onTap: close, child: artwork('import_close')),
+          ),
+        ],
+      ),
+      const SizedBox(height: 16),
       Align(
-        alignment: Alignment.centerRight,
-        child: Semantics(
-          button: true,
-          label: '닫기',
-          child: InkWell(onTap: close, child: artwork('import_close')),
+        alignment: Alignment.centerLeft,
+        child: Text('사입 주문서 가져오기', style: type(23, bold: true, height: 1.2)),
+      ),
+      const SizedBox(height: 6),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          files.isEmpty
+              ? '카톡 캡처나 엑셀을 넣으면 품목을 정리해 드려요.'
+              : '첨부 ${files.length}개 · 분석 전에 원본을 확인해 주세요.',
+          style: type(14, color: muted),
         ),
       ),
-      const SizedBox(height: 12),
-      Text(
-        '사입 주문서 가져오기',
-        textAlign: TextAlign.center,
-        style: type(20, bold: true, height: 1.2),
-      ),
-      const SizedBox(height: 2),
-      Text(
-        '카톡 캡처·엑셀 올리면 도매처별로 자동 정리',
-        textAlign: TextAlign.center,
-        style: type(14, color: muted),
-      ),
-      const SizedBox(height: 20),
+      const SizedBox(height: 18),
       Expanded(
         child: SizedBox(
-          width: 242,
+          width: double.infinity,
           child: ListView(
             padding: EdgeInsets.zero,
             children: [

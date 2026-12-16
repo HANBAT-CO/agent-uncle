@@ -1,9 +1,10 @@
 import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
-import '../../local/presentation/common.dart' show ActionButton;
+
+import '../../local/presentation/common.dart' show FigmaSurface;
 import 'summary_statement.dart';
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';
@@ -20,16 +21,16 @@ class OrderSummaryApp extends StatelessWidget {
     this.account,
     this.history,
     this.onClose,
-    this.onProfile,
-    this.profileLabel,
+    this.initialSource,
+    this.autoOpen = true,
     this.retailerLabel,
     this.onReview,
     super.key,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
-  final VoidCallback? onProfile;
-  final String? profileLabel;
+  final OrderInputSource? initialSource;
+  final bool autoOpen;
   final String? retailerLabel;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
@@ -45,8 +46,8 @@ class OrderSummaryApp extends StatelessWidget {
       account: account,
       history: history,
       onClose: onClose,
-      onProfile: onProfile,
-      profileLabel: profileLabel,
+      initialSource: initialSource,
+      autoOpen: autoOpen,
       retailerLabel: retailerLabel,
       onReview: onReview,
     ),
@@ -84,15 +85,15 @@ class _SummaryHome extends StatefulWidget {
     this.account,
     this.history,
     this.onClose,
-    this.onProfile,
-    this.profileLabel,
+    this.initialSource,
+    required this.autoOpen,
     this.retailerLabel,
     this.onReview,
   });
   final SummaryHistory? history;
   final VoidCallback? onClose;
-  final VoidCallback? onProfile;
-  final String? profileLabel;
+  final OrderInputSource? initialSource;
+  final bool autoOpen;
   final String? retailerLabel;
   final ValueChanged<List<OrderSummary>>? onReview;
   final SummaryAccount? account;
@@ -128,11 +129,11 @@ class _SummaryHomeState extends State<_SummaryHome> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) open();
+      if (mounted && widget.autoOpen) open(widget.initialSource);
     });
   }
 
-  Future<void> open() async {
+  Future<void> open([OrderInputSource? source]) async {
     if (showing) return;
     showing = true;
     final submittedDay = day;
@@ -146,7 +147,12 @@ class _SummaryHomeState extends State<_SummaryHome> {
         filter: ImageFilter.blur(sigmaX: 2, sigmaY: 2),
         child: ColoredBox(
           color: const Color(0x73000000),
-          child: ImportDialog(service: service, pick: widget.picker, batch: id),
+          child: ImportDialog(
+            service: service,
+            pick: widget.picker,
+            batch: id,
+            initialSource: source,
+          ),
         ),
       ),
     );
@@ -189,7 +195,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
             '${s.sourceLabel(source['id'])} · $note',
     ];
     final now = DateTime.now();
-    final time = history.updatedAt[day] ?? now;
+    final time = history.updatedAt[day];
     String two(int value) => value.toString().padLeft(2, '0');
     return Scaffold(
       body: SafeArea(
@@ -197,57 +203,29 @@ class _SummaryHomeState extends State<_SummaryHome> {
         child: Column(
           children: [
             Container(
-              height: 50,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: const BoxDecoration(
                 border: Border(bottom: BorderSide(color: Color(0xFFC2BABA))),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Semantics(
-                    button: widget.onClose != null,
-                    label: '돌아가기',
-                    child: InkWell(
-                      onTap: widget.onClose,
-                      child: Image.asset(
-                        'assets/images/summary_brand.png',
-                        width: 40,
-                        height: 25,
-                        fit: BoxFit.cover,
-                        filterQuality: FilterQuality.medium,
-                      ),
-                    ),
-                  ),
-                  if (widget.onProfile != null)
-                    Flexible(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: TdsTextButton(
-                          size: TdsTextButtonSize.small,
-                          key: const ValueKey('summary-profile'),
-                          semanticLabel: '내 정보',
-                          onPressed: widget.onProfile,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  widget.profileLabel ?? '내 정보',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: type(16, bold: true),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              artwork('figma_chevron', 20),
-                            ],
-                          ),
-                        ),
+                  if (widget.onClose != null)
+                    IconButton(
+                      onPressed: widget.onClose,
+                      tooltip: '돌아가기',
+                      icon: artwork('figma_back', 24),
+                    )
+                  else
+                    const SizedBox(width: 48, height: 48),
+                  if (widget.signOut == null)
+                    Expanded(
+                      child: Text(
+                        'AI 주문서 요약',
+                        textAlign: TextAlign.center,
+                        style: type(17, bold: true),
                       ),
                     )
-                  else if (widget.signOut == null)
-                    Text('AI 주문서 요약', style: type(16, bold: true))
                   else
                     PopupMenuButton<String>(
                       tooltip: '계정',
@@ -279,6 +257,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       ],
                       child: Text('AI 주문서 요약', style: type(16, bold: true)),
                     ),
+                  const SizedBox(width: 48, height: 48),
                 ],
               ),
             ),
@@ -286,13 +265,42 @@ class _SummaryHomeState extends State<_SummaryHome> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 24, 19, 30),
                 children: [
-                  Center(
-                    child: Text(
-                      '${two(time.hour)}시 ${two(time.minute)}분 ${two(time.second)}초',
-                      style: type(16, color: muted),
+                  Text('사진 주문서 작업실', style: type(27, bold: true, height: 1.15)),
+                  const SizedBox(height: 8),
+                  Text(
+                    '원본을 추가하면 도매처별로 품목을 정리해 드려요.',
+                    style: type(15, color: muted),
+                  ),
+                  const SizedBox(height: 16),
+                  Visibility(
+                    visible: _addAmount == null,
+                    child: FigmaSurface(
+                      margin: 0,
+                      radius: 16,
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        SummaryButton(
+                          daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
+                          icon: artwork('result_add'),
+                          fill: true,
+                          onTap: () => open(OrderInputSource.photos),
+                        ),
+                        const SizedBox(height: 6),
+                        SummaryButton(
+                          '엑셀 파일 추가',
+                          onTap: () => open(OrderInputSource.workbook),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 10),
+                  Text('분석 기록', style: type(20, bold: true)),
+                  if (time != null)
+                    Text(
+                      '마지막 분석 ${two(time.hour)}:${two(time.minute)}',
+                      style: type(13, color: muted),
+                    ),
+                  const SizedBox(height: 12),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -326,7 +334,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
                               Flexible(
                                 child: Text(
                                   '${day.year}년 ${day.month}월 ${day.day}일',
-                                  style: type(24, bold: true, height: 1.2),
+                                  style: type(18, bold: true, height: 1.2),
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -344,209 +352,208 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 28),
-                  SizedBox(
-                    height:
-                        (MediaQuery.sizeOf(context).height -
-                                (MediaQuery.viewInsetsOf(context).bottom > 0
-                                    ? MediaQuery.viewInsetsOf(context).bottom +
-                                          205
-                                    : 381))
-                            .clamp(110.0, 399.0),
-                    child: ListView(
-                      padding: EdgeInsets.zero,
+                  const SizedBox(height: 10),
+                  if (daily.isEmpty)
+                    FigmaSurface(
+                      margin: 0,
+                      radius: 16,
+                      padding: const EdgeInsets.all(20),
                       children: [
-                        for (final entry in groups.entries) ...[
-                          InkWell(
-                            onTap: () => setState(() {
-                              if (!closedMarkets.remove(entry.key)) {
-                                closedMarkets.add(entry.key);
-                              }
-                            }),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 0,
-                              ),
-                              child: Row(
-                                children: [
-                                  Flexible(
-                                    child: Text(entry.key, style: type(16)),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  artwork(
-                                    closedMarkets.contains(entry.key)
-                                        ? 'group_closed'
-                                        : 'group_open',
-                                    20,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (!closedMarkets.contains(entry.key))
-                            for (final v in entry.value.entries) ...[
-                              const SizedBox(height: 6),
-                              Material(
-                                color: expandedVendors.contains(v.key)
-                                    ? const Color(0xFFE2E1D8)
-                                    : v.value.every(history.hasSettlementAmount)
-                                    ? paper
-                                    : Colors.white,
-                                borderRadius: BorderRadius.circular(12),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    InkWell(
-                                      onTap: () => setState(() {
-                                        if (!expandedVendors.remove(v.key)) {
-                                          expandedVendors.add(v.key);
-                                        }
-                                      }),
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color:
-                                              v.value.every(
-                                                    history.hasSettlementAmount,
-                                                  ) &&
-                                                  !expandedVendors.contains(
-                                                    v.key,
-                                                  )
-                                              ? paper
-                                              : Colors.white,
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 20,
-                                          vertical: 12,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Text(
-                                                '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
-                                                style: type(
-                                                  16,
-                                                  bold: true,
-                                                  color:
-                                                      v.value.every(
-                                                            history
-                                                                .hasSettlementAmount,
-                                                          ) &&
-                                                          !expandedVendors
-                                                              .contains(v.key)
-                                                      ? muted
-                                                      : ink,
-                                                ),
-                                              ),
-                                            ),
-                                            artwork(
-                                              expandedVendors.contains(v.key)
-                                                  ? 'group_open'
-                                                  : 'group_closed',
-                                              20,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                    if (expandedVendors.contains(v.key)) ...[
-                                      const SizedBox(height: 6),
-                                      for (final (index, row)
-                                          in v.value.indexed)
-                                        _AmountRow(
-                                          key: ObjectKey(row),
-                                          index: index + 1,
-                                          onEvidence: () =>
-                                              showModalBottomSheet<void>(
-                                                context: context,
-                                                useRootNavigator: false,
-                                                showDragHandle: true,
-                                                builder: (_) => SafeArea(
-                                                  child: SingleChildScrollView(
-                                                    child: _ResultLine(
-                                                      row: row,
-                                                      source: daily
-                                                          .firstWhere(
-                                                            (s) => s.rows
-                                                                .contains(row),
-                                                          )
-                                                          .sourceLabel(
-                                                            row['source_id'],
-                                                          ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                          onFocus: (add) =>
-                                              _amountFocus(row, add),
-                                          label: widget.retailerLabel,
-                                          amount: history.settlementAmount(row),
-                                          onAmount: (value) => setState(
-                                            () => history.setSettlementAmount(
-                                              row,
-                                              value,
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                            ],
-                          const SizedBox(height: 10),
-                        ],
-                        if (daily.isNotEmpty && groups.isEmpty)
-                          Text('확인된 주문 항목이 없어요.', style: type(16)),
-                        for (final note in notes)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: Text(
-                              note,
-                              style: type(14, color: failureRed),
-                            ),
-                          ),
+                        Text(
+                          '이 날짜에 분석한 주문서가 없어요.',
+                          style: type(16, bold: true),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '사진이나 엑셀을 추가하면 품목별로 볼 수 있어요.',
+                          style: type(14, color: muted),
+                        ),
+                      ],
+                    ),
+                  Visibility(
+                    visible:
+                        _addAmount == null &&
+                        widget.onReview != null &&
+                        groups.isNotEmpty,
+                    child: FigmaSurface(
+                      margin: 0,
+                      padding: const EdgeInsets.all(12),
+                      children: [
+                        SummaryButton(
+                          '사입 요청 검토',
+                          fill: true,
+                          onTap: () => widget.onReview?.call(daily),
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  if (_addAmount == null)
-                    SummaryButton(
-                      daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
-                      icon: artwork('result_add'),
-                      fill: true,
-                      onTap: open,
-                    ),
-                  if (_addAmount == null && daily.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    SummaryButton(
-                      '정산 내역서 발급',
-                      outline: true,
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => SummaryStatement(
-                            history: history,
-                            initialDay: day,
-                            retailer: widget.retailerLabel,
+                  Visibility(
+                    visible: _addAmount == null && daily.isNotEmpty,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(height: 8),
+                        SummaryButton(
+                          '정산 내역서 발급',
+                          outline: true,
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => SummaryStatement(
+                                history: history,
+                                initialDay: day,
+                                retailer: widget.retailerLabel,
+                              ),
+                            ),
                           ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (groups.isNotEmpty) const SizedBox(height: 12),
+                  for (final entry in groups.entries) ...[
+                    InkWell(
+                      onTap: () => setState(() {
+                        if (!closedMarkets.remove(entry.key)) {
+                          closedMarkets.add(entry.key);
+                        }
+                      }),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 0,
+                        ),
+                        child: Row(
+                          children: [
+                            Flexible(child: Text(entry.key, style: type(16))),
+                            const SizedBox(width: 4),
+                            artwork(
+                              closedMarkets.contains(entry.key)
+                                  ? 'group_closed'
+                                  : 'group_open',
+                              20,
+                            ),
+                          ],
                         ),
                       ),
                     ),
+                    if (!closedMarkets.contains(entry.key))
+                      for (final v in entry.value.entries) ...[
+                        const SizedBox(height: 6),
+                        Material(
+                          color: expandedVendors.contains(v.key)
+                              ? const Color(0xFFE2E1D8)
+                              : v.value.every(history.hasSettlementAmount)
+                              ? paper
+                              : Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              InkWell(
+                                onTap: () => setState(() {
+                                  if (!expandedVendors.remove(v.key)) {
+                                    expandedVendors.add(v.key);
+                                  }
+                                }),
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    color:
+                                        v.value.every(
+                                              history.hasSettlementAmount,
+                                            ) &&
+                                            !expandedVendors.contains(v.key)
+                                        ? paper
+                                        : Colors.white,
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 20,
+                                    vertical: 12,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
+                                          style: type(
+                                            16,
+                                            bold: true,
+                                            color:
+                                                v.value.every(
+                                                      history
+                                                          .hasSettlementAmount,
+                                                    ) &&
+                                                    !expandedVendors.contains(
+                                                      v.key,
+                                                    )
+                                                ? muted
+                                                : ink,
+                                          ),
+                                        ),
+                                      ),
+                                      artwork(
+                                        expandedVendors.contains(v.key)
+                                            ? 'group_open'
+                                            : 'group_closed',
+                                        20,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              if (expandedVendors.contains(v.key)) ...[
+                                const SizedBox(height: 6),
+                                for (final (index, row) in v.value.indexed)
+                                  _AmountRow(
+                                    key: ObjectKey(row),
+                                    index: index + 1,
+                                    onEvidence: () =>
+                                        showModalBottomSheet<void>(
+                                          context: context,
+                                          useRootNavigator: false,
+                                          showDragHandle: true,
+                                          builder: (_) => SafeArea(
+                                            child: SingleChildScrollView(
+                                              child: _ResultLine(
+                                                row: row,
+                                                source: daily
+                                                    .firstWhere(
+                                                      (s) =>
+                                                          s.rows.contains(row),
+                                                    )
+                                                    .sourceLabel(
+                                                      row['source_id'],
+                                                    ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    onFocus: (add) => _amountFocus(row, add),
+                                    label: widget.retailerLabel,
+                                    amount: history.settlementAmount(row),
+                                    onAmount: (value) => setState(
+                                      () => history.setSettlementAmount(
+                                        row,
+                                        value,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                    const SizedBox(height: 10),
                   ],
-                  if (_addAmount == null &&
-                      widget.onReview != null &&
-                      groups.isNotEmpty)
+                  if (daily.isNotEmpty && groups.isEmpty)
+                    Text('확인된 주문 항목이 없어요.', style: type(16)),
+                  for (final note in notes)
                     Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: ActionButton(
-                        '사입 요청 검토',
-                        onPressed: () => widget.onReview!(daily),
-                      ),
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(note, style: type(14, color: failureRed)),
                     ),
+                  const SizedBox(height: 4),
                 ],
               ),
             ),
@@ -614,6 +621,7 @@ class _AmountRowState extends State<_AmountRow> {
   }
 
   void add(int value) {
+    if (!mounted) return;
     final next = ((int.tryParse(input.text) ?? 0) + value).clamp(
       0,
       999999999999,

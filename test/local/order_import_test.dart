@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/rendering.dart';
 import 'package:agent_uncle/features/order_summary/order_candidate.dart';
 import 'package:agent_uncle/features/order_summary/summary_service.dart';
 import 'package:agent_uncle/local/app_services.dart';
@@ -9,7 +11,7 @@ import 'package:agent_uncle/local/presentation/entry.dart';
 import 'package:agent_uncle/local/presentation/requests.dart';
 import 'package:agent_uncle/main.dart' as app;
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -22,6 +24,7 @@ import 'workspace_test.dart' show Fixture;
 
 class Launch {
   final data = Fixture();
+  final _capture = GlobalKey();
   late final AppServices services;
   int calls = 0;
   int picks = 0;
@@ -93,20 +96,38 @@ class Launch {
         }),
       ),
     );
-    await t.pumpWidget(app.LocalBootstrap(initialize: () async => services));
+    await t.pumpWidget(
+      RepaintBoundary(
+        key: _capture,
+        child: app.LocalBootstrap(initialize: () async => services),
+      ),
+    );
     await t.pump(const Duration(seconds: 1));
     await settle(t);
     expect(find.text('AI 주문서'), newAccount ? findsNothing : findsOneWidget);
   }
 
+  Future<void> captureScreen(WidgetTester tester, String name) async {
+    const output = String.fromEnvironment('SUMMARY_CAPTURE_DIR');
+    if (output.isEmpty) return;
+    await tester.runAsync(() async {
+      final boundary =
+          _capture.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final sheet = await boundary.toImage(pixelRatio: 1);
+      final bytes = await sheet.toByteData(format: ui.ImageByteFormat.png);
+      await File('$output/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
+      sheet.dispose();
+    });
+  }
+
   Future<void> capture(WidgetTester t) async {
-    await t.tap(find.text('AI 주문서'));
+    await t.tap(find.byKey(const ValueKey('order-ai-workspace')));
     await settle(t);
-    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
-    await settle(t);
-    await t.tap(find.text('사진 보관함'));
+    expect(picks, 0);
+    await t.tap(find.text('사입 주문서 가져오기'));
     await settle(t);
     expect(picks, 1);
+    expect(find.text('sample.png'), findsOneWidget);
     await t.tap(find.text('추가 완료'));
     await settle(t);
     expect(calls, 0);
@@ -158,6 +179,15 @@ Future<void> confirmRequest(WidgetTester t) async {
 }
 
 void main() {
+  setUpAll(() async {
+    const output = String.fromEnvironment('SUMMARY_CAPTURE_DIR');
+    if (output.isEmpty) return;
+    final font = FontLoader('Paperlogy');
+    for (final weight in ['4Regular', '5Medium', '6SemiBold', '7Bold']) {
+      font.addFont(rootBundle.load('assets/fonts/Paperlogy-$weight.ttf'));
+    }
+    await font.load();
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     // 각 위젯 테스트의 가상 시계 밖에서 공유 스키마를 미리 읽는다.
@@ -270,7 +300,7 @@ void main() {
     await launch.start(t);
     await t.tap(find.widgetWithText(TdsTextButton, '업무'));
     await settle(t);
-    await t.tap(find.widgetWithText(TdsButton, '사입하기'));
+    await t.tap(find.text('직접 사입 입력'));
     await settle(t);
     expect(find.byType(RequestEditor), findsOneWidget);
     await enter(t, '도매처 이름', '합성 수기 도매처');
@@ -290,13 +320,55 @@ void main() {
     await launch.start(t, uncle: true);
     expect(find.text('직접 입력'), findsNothing);
     await launch.capture(t);
-    expect(find.bySemanticsLabel('돌아가기'), findsOneWidget);
+    expect(find.byTooltip('돌아가기'), findsOneWidget);
     expect(find.text('사입 요청 검토'), findsNothing);
     expect(find.byType(RequestEditor), findsNothing);
     await launch.close(t);
   });
 
-  testWidgets('가입 전에는 역할 선택을 유지하고 AI 화면에서 원래 내 정보 탭으로 돌아간다', (t) async {
+  testWidgets('홈에 주문서 영역이 바로 보이고 작업실은 사진 선택 없이 열린다', (t) async {
+    final launch = Launch();
+    await launch.start(t);
+    expect(find.text('사진으로 사입 시작'), findsOneWidget);
+    expect(find.text('주문서 사진 선택'), findsNothing);
+    expect(find.text('주문서 요약 열기'), findsOneWidget);
+    expect(
+      t.getTopLeft(find.text('내 사입 현황')).dy,
+      lessThan(t.getTopLeft(find.text('AI 주문서')).dy),
+    );
+    await launch.captureScreen(t, '11-home');
+    await t.tap(find.byKey(const ValueKey('order-ai-workspace')));
+    await settle(t);
+    expect(find.text('사진 주문서 작업실'), findsOneWidget);
+    expect(find.text('분석 기록'), findsOneWidget);
+    await launch.captureScreen(t, '12-workspace');
+    expect(find.byKey(const ValueKey('summary-profile')), findsNothing);
+    expect(launch.picks, 0);
+    expect(launch.calls, 0);
+    await launch.close(t);
+  });
+
+  testWidgets('업무 검색 아래 AI 주문서에서 요약을 거쳐 사진을 골라 검토한다', (t) async {
+    final launch = Launch();
+    await launch.start(t);
+    await t.tap(find.widgetWithText(TdsTextButton, '업무'));
+    await settle(t);
+    expect(find.text('AI 주문서'), findsOneWidget);
+    expect(
+      t.getTopLeft(find.text('도매처·사입삼촌 검색')).dy,
+      lessThan(t.getTopLeft(find.text('AI 주문서')).dy),
+    );
+    expect(
+      t.getTopLeft(find.text('AI 주문서')).dy,
+      lessThan(t.getTopLeft(find.text('직접 사입 입력')).dy),
+    );
+    await launch.captureScreen(t, '13-work');
+    await launch.capture(t);
+    expect(find.text('주문서 검토'), findsOneWidget);
+    await launch.close(t);
+  });
+
+  testWidgets('가입 전 역할 선택을 유지하고 내 정보는 기존 앱 탭만 사용한다', (t) async {
     final launch = Launch();
     await launch.start(t, newAccount: true);
     expect(find.text('역할 선택'), findsOneWidget);
@@ -307,10 +379,10 @@ void main() {
     await t.tap(find.byType(TdsTopNavigationBackButton).first);
     await settle(t);
     expect(launch.services.summaryHistory.results, isNotEmpty);
-    await t.tap(find.byKey(const ValueKey('summary-profile')));
+    expect(find.byKey(const ValueKey('summary-profile')), findsNothing);
+    await t.tap(find.byTooltip('돌아가기'));
     await settle(t);
-    expect(find.text('프로필 수정'), findsOneWidget);
-    await t.tap(find.text('계정 및 사업자 정보'));
+    await t.tap(find.widgetWithText(TdsTextButton, '내 정보').last);
     await settle(t);
     expect(find.byType(MyPage), findsOneWidget);
     expect(find.text('알림 설정'), findsOneWidget);

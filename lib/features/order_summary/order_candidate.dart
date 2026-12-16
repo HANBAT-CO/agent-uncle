@@ -94,6 +94,8 @@ class OrderCandidate {
     '픽업 및 반품',
     '입고 일정 변경',
     '추가 요청',
+    '기존 요청 변경',
+    '후속 요청 확인 필요',
     '추가 요청 (업무 미확인)',
     '재주문 확인 필요',
     '주소별 업무 확인 필요',
@@ -164,6 +166,9 @@ class OrderCandidate {
       for (final issue in row['review'] as List)
         if (issue['field'] == 'overlap')
           '겹치는 캡처 확인'
+        else if (issue['field'] == 'source' &&
+            issue['reason'] == '변경 대상 원본 확인 필요')
+          '변경 대상 원본 확인 필요'
         else if (actionable.contains(issue['field']) &&
             !(operational &&
                 {'vendor', 'product', 'quantity'}.contains(issue['field'])))

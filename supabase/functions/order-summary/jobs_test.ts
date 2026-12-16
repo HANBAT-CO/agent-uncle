@@ -481,3 +481,42 @@ Deno.test("worker reconstructs only the exact staged group through the same leas
   assert.deepEqual(reads, [1, 2]);
   assert.equal(runs, 1);
 });
+
+Deno.test("worker auth records bounded rejection reasons without widening the proof window", async () => {
+  const seen: unknown[] = [];
+  const wrong = () => {
+    throw Error("unauthorized request touched dependency");
+  };
+  const h = orderJobsRouter(
+    config,
+    wrong,
+    wrong,
+    wrong,
+    () => {},
+    (entry) => seen.push(entry),
+  );
+  for (let i = 0; i < 3; i++) {
+    const missing = new Request(
+      "https://test.invalid/functions/v1/order-summary?worker=1",
+      { method: "POST" },
+    );
+    assert.equal((await h(missing)).status, 401);
+  }
+  assert.equal((await h(await worker("wrong-secret-key"))).status, 401);
+  assert.equal((await h(await worker(workerKey, 55))).status, 401);
+  assert.deepEqual(seen, [
+    {
+      event: "order_summary_worker_auth_rejected",
+      reason: "missing_or_malformed",
+    },
+    {
+      event: "order_summary_worker_auth_rejected",
+      reason: "signature_mismatch",
+    },
+    {
+      event: "order_summary_worker_auth_rejected",
+      reason: "expired",
+      age_bucket: "46_to_180",
+    },
+  ]);
+});

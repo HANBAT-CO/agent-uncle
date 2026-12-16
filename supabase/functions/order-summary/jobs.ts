@@ -23,6 +23,15 @@ type Send = (
   init: RequestInit,
 ) => Response | Promise<Response>;
 type Runner = (request: Request) => Response | Promise<Response>;
+type WorkerDenial = {
+  event: "order_summary_worker_auth_rejected";
+  reason:
+    | "expired"
+    | "signature_mismatch"
+    | "missing_or_malformed"
+    | "not_configured";
+  age_bucket?: "46_to_180" | "outside_diagnostic_window";
+};
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const headers = {
   "access-control-allow-origin": "*",
@@ -157,7 +166,21 @@ export function orderJobsRouter(
   claimed: Runner,
   send: Send = fetch,
   report503: AvailabilityReporter = reportAvailability,
+  reportWorker: (entry: WorkerDenial) => void = (entry) =>
+    console.warn(JSON.stringify(entry)),
 ) {
+  // A public URL can receive unauthorized probes. Each reason logs at most
+  // once per minute per isolate; no request detail or signed values are kept.
+  const lastDenial = new Map<string, number>();
+  const deny = (entry: Omit<WorkerDenial, "event">) => {
+    const now = performance.now();
+    const bucket = entry.reason + ":" + (entry.age_bucket ?? "");
+    if (now - (lastDenial.get(bucket) ?? -Infinity) < 60_000) return;
+    lastDenial.set(bucket, now);
+    try {
+      reportWorker({ event: "order_summary_worker_auth_rejected", ...entry });
+    } catch { /* no effect on auth */ }
+  };
   const workerConfigured = !!config.serviceKey && config.workerKey.length >= 32;
   const enabled = config.enabled && workerConfigured;
   return async (request: Request): Promise<Response> => {
@@ -232,6 +255,7 @@ export function orderJobsRouter(
     };
     if (request.method !== "POST") return reply(405, { error: "method" });
     if (!enabled && (!worker || !workerConfigured)) {
+      if (worker && !workerConfigured) deny({ reason: "not_configured" });
       const response = reply(503, { error: "unavailable" });
       // Disabled-job probes without a caller must not amplify log volume.
       return !worker &&
@@ -243,13 +267,15 @@ export function orderJobsRouter(
     }
     try {
       if (worker) {
-        if (
-          !(await freshWorkerProof(
-            request.headers.get("x-order-summary-tick") ?? "",
-            request.headers.get("x-order-summary-worker") ?? "",
-            config.workerKey,
-          ))
-        ) return reply(401, { error: "auth" });
+        const rejection = await workerProofDenial(
+          request.headers.get("x-order-summary-tick") ?? "",
+          request.headers.get("x-order-summary-worker") ?? "",
+          config.workerKey,
+        );
+        if (rejection) {
+          deny(rejection);
+          return reply(401, { error: "auth" });
+        }
         if (!enabled) return reply(200, { state: "ready_no_intake" });
         // No client request owns this clock tick. A failed/unknown
         // acknowledgment never silently runs the same model call again.
@@ -446,10 +472,20 @@ export function orderJobsRouter(
 
 // pg_net briefly stores request headers in a DB queue. Only a short-lived
 // proof is sent through pg_net; neither the worker key nor service key is.
-async function freshWorkerProof(tick: string, proof: string, key: string) {
-  if (!/^\d{10}$/.test(tick) || !/^[0-9a-f]{64}$/.test(proof)) return false;
+async function workerProofDenial(
+  tick: string,
+  proof: string,
+  key: string,
+): Promise<Omit<WorkerDenial, "event"> | null> {
+  if (!/^\d{10}$/.test(tick) || !/^[0-9a-f]{64}$/.test(proof)) {
+    return { reason: "missing_or_malformed" };
+  }
   const age = Math.floor(Date.now() / 1000) - Number(tick);
-  if (age > 45 || age < -5) return false;
+  // Preserve the exact acceptance window. Verify bounded near-expiry
+  // signatures only to distinguish a real delayed tick from a random probe.
+  if (age > 180 || age < -5) {
+    return { reason: "expired", age_bucket: "outside_diagnostic_window" };
+  }
   const encoder = new TextEncoder();
   const verifier = await crypto.subtle.importKey(
     "raw",
@@ -458,10 +494,12 @@ async function freshWorkerProof(tick: string, proof: string, key: string) {
     false,
     ["verify"],
   );
-  return await crypto.subtle.verify(
+  const authorized = await crypto.subtle.verify(
     "HMAC",
     verifier,
     Uint8Array.from(proof.match(/../g)!, (pair) => parseInt(pair, 16)),
     encoder.encode("order-summary-worker/v1:" + tick),
   );
+  if (!authorized) return { reason: "signature_mismatch" };
+  return age > 45 ? { reason: "expired", age_bucket: "46_to_180" } : null;
 }

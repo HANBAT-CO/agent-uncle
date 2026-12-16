@@ -723,3 +723,261 @@ Deno.test("여러 사진에서도 거절·429·공급자 포맷 오류는 자동
     assert.equal(s.count(), 3);
   }
 });
+
+Deno.test("사진 경로에서 상가 약칭을 표준화하고 모호한 상가는 보류한다", async () => {
+  const src = structuredClone(result);
+  const cases = [
+    { market: "뉴", address: "1층 024", expected: "누죤", at: "1층 024호" },
+    {
+      market: "누존",
+      address: "지1 209",
+      expected: "누죤",
+      at: "지하1층 209호",
+    },
+    {
+      market: "스튜디오",
+      address: "2-7",
+      expected: "스튜디오W",
+      at: "2층 7호",
+    },
+    { market: "디", address: "2층 31", expected: null, at: "2층 31" },
+    {
+      market: "디 오 뜨",
+      address: "B1 J02",
+      expected: "디오트",
+      at: "지하1층 J02호",
+    },
+    {
+      market: "APM 럭스",
+      address: "4-10",
+      expected: "APM LUXE",
+      at: "4층 10호",
+    },
+    { market: "aPm", address: "6층 41", expected: "APM", at: "6층 41호" },
+    {
+      market: "APM PLACE",
+      address: "신관 B1 가09",
+      expected: "APM PLACE",
+      at: "신관 지하1층 가09호",
+    },
+    {
+      market: "청",
+      address: "지하 라6",
+      expected: "청평화",
+      at: "지하 라6호",
+    },
+    {
+      market: "청",
+      address: "서울 중구 예시로",
+      expected: null,
+      at: "서울 중구 예시로",
+    },
+  ];
+  src.rows = cases.map(({ market, address }, i) => ({
+    ...structuredClone(result.rows[0]),
+    location: "합성 말풍선 행 " + String(i + 1),
+    market,
+    address,
+  }));
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(
+    body.rows.map((r: Record<string, unknown>) => r.market),
+    cases.map((c) => c.expected),
+  );
+  assert.deepEqual(
+    body.rows.map((r: Record<string, unknown>) => r.address),
+    cases.map((c) => c.at),
+  );
+  assert(
+    body.rows[3].review.some((r: Record<string, unknown>) =>
+      r.field === "market"
+    ),
+  );
+  assert.deepEqual(
+    body.rows.map((r: Record<string, unknown>) => r.quantity),
+    cases.map(() => 2),
+  );
+});
+
+Deno.test("정상 사진 2건의 같은 주소도 요청별로 보존하고 엑셀은 별칭을 바꾸지 않는다", async () => {
+  const src = structuredClone(result);
+  src.sources = [{ id: "b1-1", notes: [] }, { id: "b1-2", notes: [] }];
+  const sample = {
+    ...src.rows[0],
+    market: "디오뜨",
+    address: "B1 J02",
+    product: null,
+    quantity: null,
+    kind: null,
+  };
+  src.rows = [
+    {
+      ...sample,
+      source_id: "b1-1",
+      review: [{ field: "product", reason: "명시 안 됨" }, {
+        field: "quantity",
+        reason: "명시 안 됨",
+      }, { field: "kind", reason: "대납 및 픽업" }],
+    },
+    {
+      ...sample,
+      source_id: "b1-2",
+      kind: "cancel",
+      review: [{ field: "product", reason: "명시 안 됨" }, {
+        field: "quantity",
+        reason: "명시 안 됨",
+      }],
+    },
+  ];
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(
+    request({ version, files: [file(), file(book, mime, "b1-2")] }),
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(
+    body.rows.map((
+      r: Record<string, unknown>,
+    ) => [r.source_id, r.market, r.address, r.kind, r.quantity]),
+    [
+      ["b1-1", "디오트", "지하1층 J02호", null, null],
+      ["b1-2", "디오뜨", "B1 J02", "cancel", null],
+    ],
+  );
+  assert(
+    body.rows[0].review.some((r: Record<string, unknown>) =>
+      r.reason === "대납 및 픽업"
+    ),
+  );
+});
+
+Deno.test("비정형 채팅: 여러 주소, 이어지는 날짜, 미확정 층과 복합 업무 보존", async () => {
+  const src = structuredClone(result);
+  const sample = {
+    ...result.rows[0],
+    product: null,
+    quantity: null,
+    unit_price: null,
+    amount: null,
+    color: null,
+    size: null,
+  };
+  const cases = [
+    {
+      market: null,
+      address: "제1—042호",
+      kind: null,
+      why: "대납",
+      floor: "1층 042호",
+      marketOut: "제일평화",
+      date: "10월 08일 18:11",
+    },
+    {
+      market: null,
+      address: "제B—079호",
+      kind: null,
+      why: "픽업",
+      floor: "지하 079호",
+      marketOut: "제일평화",
+      date: "10월 09일 18:22",
+    },
+    {
+      market: "제일평화",
+      address: "312호",
+      kind: null,
+      why: "픽업",
+      floor: "312호",
+      marketOut: "제일평화",
+      date: "10월 09일 18:22",
+    },
+    {
+      market: "청",
+      address: "청5가—23호",
+      kind: null,
+      why: "대납 및 픽업",
+      floor: "5층 가-23호",
+      marketOut: "청평화",
+      date: "10월 10일 18:33",
+    },
+    {
+      market: "남평",
+      address: "남평3—018호",
+      kind: null,
+      why: "대납 및 픽업",
+      floor: "3층 018호",
+      marketOut: "남평화",
+      date: "10월 10일 18:33",
+    },
+    {
+      market: "청평화",
+      address: "5층 가-23호",
+      kind: "change",
+      why: "입고 일정 변경",
+      floor: "5층 가-23호",
+      marketOut: "청평화",
+      date: "10월 10일 18:52",
+    },
+    {
+      market: "제일평화",
+      address: "제1—042호",
+      kind: "change",
+      why: "추가 요청",
+      floor: "1층 042호",
+      marketOut: "제일평화",
+      date: "10월 11일 18:33",
+    },
+    {
+      market: "남평",
+      address: "청5가—23호",
+      kind: null,
+      why: "재주문 확인 필요",
+      floor: "청5가—23호",
+      marketOut: null,
+      date: "10월 11일 18:55",
+    },
+    {
+      market: "청평화",
+      address: "5223호",
+      kind: null,
+      why: "픽업 및 반품",
+      floor: "5223호",
+      marketOut: "청평화",
+      date: "10월 11일 19:03",
+    },
+  ];
+  src.rows = cases.map(({ market, address, kind, why, date }, i) => ({
+    ...sample,
+    market,
+    address,
+    kind,
+    location: date + " 가상 행 " + (i + 1),
+    review: [{ field: "kind", reason: why }, {
+      field: "product",
+      reason: "표기 없음",
+    }, { field: "quantity", reason: "표기 없음" }],
+  }));
+  const { handler } = scenario([ok(user), ok(true), ok(message(src))]);
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(
+    body.rows.map((
+      r: Record<string, unknown>,
+    ) => [r.market, r.address, r.quantity, r.kind]),
+    cases.map((c) => [c.marketOut, c.floor, null, c.kind]),
+  );
+  assert.deepEqual(
+    body.rows.map((r: Record<string, unknown>) =>
+      (r.location as string).split(" 가상")[0]
+    ),
+    cases.map((c) => c.date),
+  );
+  assert(
+    body.rows[7].review.some((r: Record<string, unknown>) =>
+      r.field === "market"
+    ),
+  );
+});

@@ -1,3 +1,10 @@
+import {
+  marketVocabulary,
+  normalizePhotoShopAddress,
+  resolvePhotoMarket,
+  splitCompactPhotoAddress,
+} from "./dongdaemun.ts";
+
 export const version = "order-summary.v1";
 export class SummaryError extends Error {
   constructor(
@@ -14,9 +21,9 @@ export function record(value: unknown): value is Record<string, unknown> {
 }
 
 const base = new URL("./contract/v1/", import.meta.url);
-export const instructions = await Deno.readTextFile(
+export const instructions = (await Deno.readTextFile(
   new URL("extraction.md", base),
-);
+)) + "\n\n## 동대문 상가 기준 표기 (왼쪽만 반환)\n" + marketVocabulary;
 export const schema = JSON.parse(
   await Deno.readTextFile(new URL("result.schema.json", base)),
 );
@@ -107,7 +114,11 @@ const optionalFields = new Set([
   "amount",
   "kind",
 ]);
-export function validated(value: unknown, ids: string[]) {
+export function validated(
+  value: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string> = new Set(),
+) {
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
   validateShape(schema, value, "$");
   const sources = value.sources as { id: string; notes: string[] }[];
@@ -121,6 +132,49 @@ export function validated(value: unknown, ids: string[]) {
   for (const row of rows) {
     if (!ids.includes(row.source_id)) {
       throw new InvalidResult("domain", "unknown_source", "$.rows[].source_id");
+    }
+    if (photoIds.has(row.source_id)) {
+      const hadMarket = typeof row.market === "string";
+      if (typeof row.address === "string") {
+        const compact = splitCompactPhotoAddress(row.address);
+        if (compact) {
+          const fromAddress = resolvePhotoMarket(
+            compact.token,
+            compact.address,
+          );
+          const fromMarket = typeof row.market === "string"
+            ? resolvePhotoMarket(row.market, compact.address)
+            : null;
+          if (!row.market || fromMarket === fromAddress) {
+            row.market = fromAddress;
+            row.address = compact.address;
+            if (fromAddress) {
+              row.review = row.review.filter((r) => r.field !== "market");
+            }
+          } else {
+            row.market = null;
+            row.review.push({
+              field: "market",
+              reason: "상가 칸과 주소의 상가가 일치하지 않음",
+            });
+          }
+        }
+      }
+      if (typeof row.market === "string") {
+        row.market = resolvePhotoMarket(row.market, row.address);
+      }
+      if (row.market !== null && typeof row.address === "string") {
+        row.address = normalizePhotoShopAddress(row.address);
+      }
+      if (
+        hadMarket && row.market === null &&
+        !row.review.some((r) => r.field === "market")
+      ) {
+        row.review.push({
+          field: "market",
+          reason: "상가 약칭만으로 기존 구역을 특정할 수 없음",
+        });
+      }
     }
     // validateShape above rejects unknown keys before any key can enter a diagnostic.
     for (const [key, v] of Object.entries(row)) {

@@ -235,6 +235,9 @@ export function summaryHandler(
         throw new SummaryError(400, "input");
       }
       const { ids, content: modelContent } = await modelInput(packet.files);
+      const photoIds = new Set(
+        ids.filter((_, i) => modelContent[i * 2 + 1].type === "input_image"),
+      );
       async function extract(ids: string[], content: typeof modelContent) {
         signal.throwIfAborted();
         const upstream = await send("https://api.openai.com/v1/responses", {
@@ -309,7 +312,7 @@ export function summaryHandler(
         if (record(result) && result.version !== version) {
           throw new SummaryError(502, "version_mismatch");
         }
-        return validated(result, ids);
+        return validated(result, ids, photoIds);
       }
 
       let result;

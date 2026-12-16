@@ -88,12 +88,18 @@ void main() {
               if (label == '업무') {
                 businessHeader = currentHeader;
                 if (role == AppRole.retailer) {
-                  final action = tester.getRect(
-                    find.widgetWithText(TdsButton, '사입하기'),
+                  expect(find.widgetWithText(TdsButton, '사입하기'), findsNothing);
+                  final manualEntry = find.ancestor(
+                    of: find.text('직접 사입 입력'),
+                    matching: find.byType(TdsButton),
                   );
+                  expect(manualEntry, findsOneWidget);
+                  final action = tester.getRect(manualEntry);
                   expect(action.height, greaterThanOrEqualTo(44));
-                  expect(titleRect.right, lessThanOrEqualTo(action.left));
-                  expect(action.right, lessThanOrEqualTo(currentHeader.right));
+                  expect(
+                    action.top,
+                    greaterThanOrEqualTo(currentHeader.bottom),
+                  );
                 }
               } else {
                 compactHeader ??= currentHeader;

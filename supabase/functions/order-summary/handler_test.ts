@@ -1852,3 +1852,21 @@ Deno.test("응답 검증에 실패해도 한도 여유가 없으면 모델 분�
   assert.equal(providerCalls, 1);
   assert.equal((await response.json()).split_exhausted, true);
 });
+
+Deno.test("런타임 번들 계약과 Flutter가 쓰는 원본 계약이 일치한다", async () => {
+  const { extraction, resultSchema } = await import("./contract_assets.ts");
+  assert.equal(
+    extraction,
+    await Deno.readTextFile(
+      new URL("./contract/v1/extraction.md", import.meta.url),
+    ),
+  );
+  assert.deepEqual(
+    resultSchema,
+    JSON.parse(
+      await Deno.readTextFile(
+        new URL("./contract/v1/result.schema.json", import.meta.url),
+      ),
+    ),
+  );
+});

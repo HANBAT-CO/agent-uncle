@@ -1,3 +1,4 @@
+import { extraction, resultSchema } from "./contract_assets.ts";
 import { photoMessagesShape, resolveMessages } from "./context.ts";
 import {
   hasListingSeparator,
@@ -25,13 +26,9 @@ export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const base = new URL("./contract/v1/", import.meta.url);
-export const instructions = (await Deno.readTextFile(
-  new URL("extraction.md", base),
-)) + "\n\n## 동대문 상가 기준 표기 (왼쪽만 반환)\n" + marketVocabulary;
-export const schema = JSON.parse(
-  await Deno.readTextFile(new URL("result.schema.json", base)),
-);
+export const instructions = extraction +
+  "\n\n## 동대문 상가 기준 표기 (왼쪽만 반환)\n" + marketVocabulary;
+export const schema = resultSchema;
 
 const legacySource = schema.properties.sources.items;
 export const photoContextSchema = {
@@ -66,7 +63,7 @@ export function validatedPhotoContext(
   ids: string[],
   photoIds: ReadonlySet<string>,
 ) {
-  validateShape(photoContextSchema, value, "$");
+  validateShape(photoContextSchema as Shape, value, "$");
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
   const originalSources = value.sources as {
     id: string;

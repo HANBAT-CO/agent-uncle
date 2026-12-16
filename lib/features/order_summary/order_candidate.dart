@@ -8,10 +8,15 @@ class SummaryHistory {
   int batch = 0;
   final _candidates = Map<Json, OrderCandidate>.identity();
   final _receivedAt = Map<Json, DateTime>.identity();
+  final _appliedJobs = <String>{};
+
+  bool containsJob(OrderSummary summary) =>
+      _appliedJobs.contains(summary.jobId);
 
   DateTime? receivedAt(Json row) => _receivedAt[row];
 
   void record(DateTime day, OrderSummary summary, DateTime received) {
+    if (summary.jobId case final id? when !_appliedJobs.add(id)) return;
     (results[day] ??= []).add(summary);
     updatedAt[day] = received;
     for (final row in summary.rows) {

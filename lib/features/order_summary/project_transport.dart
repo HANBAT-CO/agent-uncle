@@ -8,6 +8,7 @@ ProjectSummaryTransport projectSummaryTransport(
   String owner,
   Future<void> Function() signOut,
 ) => ProjectSummaryTransport(
+  enableJobs: true,
   project: Uri.parse(SupabaseConfig.url),
   publishableKey: SupabaseConfig.publishableKey,
   onSessionExpired: () async {

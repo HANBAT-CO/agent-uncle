@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
@@ -78,6 +79,8 @@ class SummaryFailure implements Exception {
     this.canSplit = false,
     this.completedFiles = 0,
     this.deadlineSpent = false,
+    this.jobRetryable = false,
+    this.jobId,
     this.authenticationFailed = false,
     this.sessionExpired = false,
   });
@@ -85,6 +88,8 @@ class SummaryFailure implements Exception {
   final String? source;
   final bool canSplit, authenticationFailed, sessionExpired, deadlineSpent;
   final int completedFiles;
+  final bool jobRetryable;
+  final String? jobId;
 }
 
 class OrderFile {
@@ -217,6 +222,8 @@ class ProjectSummaryTransport implements SummaryTransport {
     this.requestTimeout = summaryRequestTimeout,
     this.photoScanner = _nativePhotoScan,
     this.onTimings,
+    this.enableJobs = false,
+    this.jobPollInterval = const Duration(seconds: 3),
   });
   final Uri project;
   final String publishableKey;
@@ -227,6 +234,170 @@ class ProjectSummaryTransport implements SummaryTransport {
   final PhotoScanner photoScanner;
   // Optional instrumentation; only numeric duration/count fields are exposed.
   final void Function(Map<String, int>)? onTimings;
+  final bool enableJobs;
+  final Duration jobPollInterval;
+  List<OrderFile> _jobUploads = [];
+  String? _jobKey;
+  Uri get _jobUri => project.resolve('/functions/v1/order-summary');
+
+  Future<bool> supportsJobs() async {
+    if (!enableJobs || project.scheme != 'https' || project.userInfo.isNotEmpty)
+      return false;
+    final client = clientFactory();
+    try {
+      final req = http.Request('OPTIONS', _jobUri)..followRedirects = false;
+      req.headers['apikey'] = publishableKey;
+      final r = await client.send(req).timeout(const Duration(seconds: 2));
+      unawaited(r.stream.listen((_) {}).cancel());
+      return r.statusCode == 204 && r.headers['x-order-summary-jobs'] == '1';
+    } catch (_) {
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<OrderSummary> durableSummary(
+    List<OrderFile> files, {
+    void Function(int completed, int total)? onProgress,
+    bool retry = false,
+    String? retryJobId,
+  }) async {
+    _stopRequest();
+    final attempt = _generation;
+    final client = clientFactory();
+    _client = client;
+    Future<Json?> call(Json packet) async {
+      _checkActive(attempt);
+      final token = await accessToken();
+      _checkActive(attempt);
+      if (token == null || token.isEmpty) {
+        throw const SummaryFailure('로그인한 계정으로 다시 열어 주세요.');
+      }
+      final req = http.Request('POST', _jobUri)..followRedirects = false;
+      req.headers.addAll({
+        'authorization': 'Bearer $token',
+        'apikey': publishableKey,
+        'content-type': 'application/json',
+        'x-order-summary-job': '1',
+      });
+      req.body = jsonEncode(packet);
+      final r = await client.send(req).timeout(const Duration(seconds: 40));
+      final bytes = BytesBuilder();
+      await for (final chunk in r.stream.timeout(const Duration(seconds: 30))) {
+        _checkActive(attempt);
+        if (bytes.length + chunk.length > 2000000)
+          throw const SummaryFailure('저장된 분석 결과가 너무 커요.');
+        bytes.add(chunk);
+      }
+      _checkActive(attempt);
+      if ((await accessToken())?.isNotEmpty != true) {
+        throw const SummaryFailure('분석을 시작한 계정으로 다시 열어 주세요.');
+      }
+      _checkActive(attempt);
+      if (r.statusCode == 404 && packet['job_op'] == 'latest') return null;
+      if (r.statusCode != 200 && r.statusCode != 202)
+        throw const SummaryFailure('저장된 분석 상태에 연결할 수 없어요. 다시 열어 확인해 주세요.');
+      final result = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (result is! Json) throw const SummaryFailure('저장된 분석 상태를 확인할 수 없어요.');
+      return result;
+    }
+
+    try {
+      Json? state;
+      if (files.isEmpty) {
+        state = await call(
+          retryJobId == null
+              ? {'job_op': 'latest'}
+              : {'job_op': 'status', 'id': retryJobId},
+        );
+        if (state == null) throw const SummaryFailure('이어 볼 분석 작업이 없어요.');
+        if (retry &&
+            state['state'] == 'needs_review' &&
+            state['retryable'] == true) {
+          state = await call({'job_op': 'retry', 'id': state['id']});
+        }
+      } else {
+        if (files.length > maxFiles ||
+            files.any((f) => f.bytes == null || f.error != null)) {
+          throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
+        }
+        if (_jobKey == null ||
+            files.length != _jobUploads.length ||
+            files.indexed.any((e) => !identical(e.$2, _jobUploads[e.$1]))) {
+          final rng = Random.secure();
+          final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+          bytes[6] = (bytes[6] & 0x0f) | 0x40;
+          bytes[8] = (bytes[8] & 0x3f) | 0x80;
+          final h = bytes
+              .map((b) => b.toRadixString(16).padLeft(2, '0'))
+              .join();
+          _jobKey =
+              '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+          _jobUploads = List.of(files);
+        }
+        state = await call({
+          'job_op': 'start',
+          'key': _jobKey,
+          'groups': [
+            for (final group in _planGroups(files))
+              [
+                for (final f in group)
+                  {'id': f.id, 'mime': f.mime, 'data': base64Encode(f.bytes!)},
+              ],
+          ],
+        });
+      }
+      while (state != null) {
+        final ids = state['source_ids'];
+        final id = state['id'];
+        final completed = state['completed'];
+        final total = state['total'];
+        if (id is! String ||
+            ids is! List ||
+            ids.any((i) => i is! String) ||
+            total is! int ||
+            completed is! int ||
+            completed < 0 ||
+            completed > total ||
+            ids.length != total)
+          break;
+        onProgress?.call(completed, total);
+        if (state['state'] == 'complete' && completed == total) {
+          final result = await OrderSummary.parse(
+            state['result'],
+            ids.cast<String>(),
+          );
+          if ((await accessToken())?.isNotEmpty != true) {
+            throw const SummaryFailure('분석을 시작한 계정으로 다시 열어 주세요.');
+          }
+          _checkActive(attempt);
+          _jobUploads = [];
+          _jobKey = null;
+          result.jobId = id;
+          return result;
+        }
+        if (state['state'] == 'needs_review')
+          throw SummaryFailure(
+            '검증한 $completed/$total장이 보관돼 있어요. 아직 최종 결과는 없어요.',
+            jobRetryable: state['retryable'] == true,
+            jobId: id,
+          );
+        if (state['state'] != 'queued' && state['state'] != 'running') break;
+        await Future<void>.delayed(jobPollInterval);
+        state = await call({'job_op': 'status', 'id': id});
+      }
+      throw const SummaryFailure('저장된 분석 상태를 확인할 수 없어요.');
+    } on TimeoutException {
+      throw const SummaryFailure('응답이 늦어요. 새로 보내지 말고 이전 분석 이어보기에서 확인해 주세요.');
+    } finally {
+      if (identical(_client, client)) {
+        _client = null;
+        client.close();
+      }
+    }
+  }
+
   http.Client? _client;
   _AnalysisResume? _resume;
   int _generation = 0;
@@ -610,6 +781,7 @@ class ProjectSummaryTransport implements SummaryTransport {
 class OrderSummary {
   OrderSummary._(this.rows, this.sources);
   final List<Json> rows, sources;
+  String? jobId;
   final filenames = <String, String>{};
   String sourceLabel(String id) => filenames[id] ?? id;
 

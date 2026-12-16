@@ -158,7 +158,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
     );
     if (!mounted) return;
     showing = false;
-    if (summary != null) {
+    if (summary != null && !history.containsJob(summary)) {
       setState(() => history.record(submittedDay, summary, DateTime.now()));
       if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
     }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:agent_uncle/features/order_summary/summary_service.dart';
+import 'package:agent_uncle/features/order_summary/order_candidate.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -57,6 +58,113 @@ void main() {
     requestTimeout: timeout,
     photoScanner: scanner ?? (_) async => [],
   );
+
+  test('서버 분석은 앱을 닫은 후 새 클라이언트에서 같은 작업을 이어 본다', () async {
+    final input = files(12);
+    final sourceIds = input.map((f) => f.id).toList();
+    final calls = <String>[];
+    const id = '10000000-0000-4000-8000-000000000001';
+    var state = 'running';
+    var completed = 9;
+    var token = 'owner';
+    final seen = Completer<void>();
+    ProjectSummaryTransport make() => ProjectSummaryTransport(
+      project: Uri.https('project.invalid'),
+      publishableKey: 'fixture',
+      enableJobs: true,
+      jobPollInterval: const Duration(milliseconds: 10),
+      accessToken: () async => token,
+      clientFactory: () => MockClient((req) async {
+        if (req.method == 'OPTIONS') {
+          return http.Response('', 204, headers: {'x-order-summary-jobs': '1'});
+        }
+        expect(req.headers['x-order-summary-job'], '1');
+        final p = jsonDecode(req.body) as Json;
+        final action = p['job_op'] as String;
+        calls.add(action);
+        if (req.headers['authorization'] != 'Bearer owner') {
+          return http.Response('', 404);
+        }
+        if (action == 'start') {
+          expect(p['key'], matches(r'^[a-f0-9-]{36}$'));
+          expect((p['groups'] as List).map((g) => (g as List).length), [
+            3,
+            3,
+            3,
+            3,
+          ]);
+        } else {
+          expect(p.containsKey('groups'), false);
+        }
+        if (action == 'retry') {
+          expect(p['id'], id);
+          state = 'complete';
+          completed = 12;
+        }
+        return http.Response(
+          jsonEncode({
+            'id': id,
+            'state': state,
+            'completed': completed,
+            'total': 12,
+            'source_ids': sourceIds,
+            'retryable': state == 'needs_review',
+            if (state == 'complete')
+              'result': jsonDecode(utf8.decode(response(sourceIds).bodyBytes)),
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    final first = make();
+    expect(await first.supportsJobs(), true);
+    final running = first.durableSummary(
+      input,
+      onProgress: (done, total) {
+        expect((done, total), (9, 12));
+        if (!seen.isCompleted) seen.complete();
+      },
+    );
+    final closed = expectLater(running, throwsA(isA<SummaryFailure>()));
+    await seen.future;
+    first.cancel();
+    await closed;
+    state = 'needs_review';
+    final second = make();
+    await expectLater(
+      second.durableSummary([]),
+      throwsA(
+        isA<SummaryFailure>().having((e) => e.jobRetryable, 'retry', true),
+      ),
+    );
+    token = 'other';
+    await expectLater(
+      second.durableSummary([]),
+      throwsA(isA<SummaryFailure>()),
+    );
+    token = 'owner';
+    final retry = make();
+    final full = await retry.durableSummary([], retry: true, retryJobId: id);
+    expect(full.rows, hasLength(300));
+    expect(calls, ['start', 'latest', 'latest', 'status', 'retry']);
+  });
+
+  test('서버 완료 작업 다시 열기는 같은 세션 기록과 발주 후보에 중복 추가하지 않는다', () async {
+    final verified = await OrderSummary.parse(example, ['b1-1']);
+    final reopened = await OrderSummary.parse(example, ['b1-1']);
+    verified.jobId = reopened.jobId = 'fixture-job-id';
+    final history = SummaryHistory();
+    final first = DateTime(2026, 12, 16);
+    history.record(first, verified, first);
+    history.record(first.add(const Duration(days: 1)), reopened, first);
+    expect(history.containsJob(reopened), true);
+    expect(history.results.values.expand((list) => list), hasLength(1));
+    expect(
+      history.results.values.expand((list) => list.single.rows),
+      hasLength(3),
+    );
+  });
 
   test('7장 × 25품목을 3+2+2장으로 나눠 원본 순서와 동일 품목을 모두 보존한다', () async {
     final used = <List<String>>[];

@@ -38,12 +38,25 @@ class _ImportDialogState extends State<ImportDialog> {
   int nextFile = 0, generation = 0;
   bool picking = false, loading = false, confirming = false;
   String? notice, failedSource;
+  bool _jobs = false, _durable = false, _retryable = false;
+  int _durableTotal = 0;
+  String? _retryJobId;
+  Future<bool>? _jobCapability;
   Animation<double>? _entry;
   VoidCallback? _autoPick;
 
   @override
   void initState() {
     super.initState();
+    final service = widget.service;
+    if (service is ProjectSummaryTransport && service.enableJobs) {
+      _jobCapability = service.supportsJobs();
+      unawaited(
+        _jobCapability!.then((enabled) {
+          if (mounted) setState(() => _jobs = enabled);
+        }),
+      );
+    }
     final source = widget.initialSource;
     if (source == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -200,7 +213,9 @@ class _ImportDialogState extends State<ImportDialog> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
+                    _jobs
+                        ? '선택한 자료를 분석하는 동안 서버에 임시 보관하고 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.'
+                        : '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
                     style: type(14, color: muted, height: 1.55),
                   ),
                   const SizedBox(height: 24),
@@ -242,6 +257,13 @@ class _ImportDialogState extends State<ImportDialog> {
     try {
       final service = widget.service;
       final attachments = List<OrderFile>.unmodifiable(files);
+      if (service is ProjectSummaryTransport &&
+          await (_jobCapability ?? Future<bool>.value(false))) {
+        if (mounted && generation == attempt)
+          await _runDurable(service, attachments, attempt);
+        return;
+      }
+      if (!mounted || generation != attempt) return;
       final extraction = service is ProjectSummaryTransport
           ? service.extractWithProgress(
               attachments,
@@ -287,6 +309,57 @@ class _ImportDialogState extends State<ImportDialog> {
           failedSource = e is SummaryFailure ? e.source : null;
         });
       }
+    }
+  }
+
+  Future<void> _runDurable(
+    ProjectSummaryTransport service,
+    List<OrderFile> inputs,
+    int attempt, {
+    bool retry = false,
+  }) async {
+    if (!mounted || attempt != generation) return;
+    setState(() {
+      loading = _durable = true;
+      _retryable = false;
+      _durableTotal = inputs.length;
+      _analyzedFiles = 0;
+      notice = null;
+    });
+    try {
+      final summary = await service.durableSummary(
+        inputs,
+        retry: retry,
+        retryJobId: retry ? _retryJobId : null,
+        onProgress: (done, total) {
+          if (mounted && attempt == generation) {
+            setState(() {
+              _analyzedFiles = done;
+              _durableTotal = total;
+            });
+          }
+        },
+      );
+      if (!mounted || attempt != generation) return;
+      summary.filenames.addEntries(inputs.map((f) => MapEntry(f.id, f.name)));
+      Navigator.pop(context, summary);
+    } catch (e) {
+      if (mounted && attempt == generation)
+        setState(() {
+          loading = _durable = false;
+          _retryable = e is SummaryFailure && e.jobRetryable;
+          _retryJobId = e is SummaryFailure ? e.jobId : null;
+          notice = e is SummaryFailure
+              ? e.message
+              : '분석 상태를 확인할 수 없어요. 이전 분석 이어보기에서 확인해 주세요.';
+        });
+    }
+  }
+
+  void _resumeDurable({bool retry = false}) {
+    final service = widget.service;
+    if (service is ProjectSummaryTransport && !loading) {
+      unawaited(_runDurable(service, const [], ++generation, retry: retry));
     }
   }
 
@@ -356,7 +429,9 @@ class _ImportDialogState extends State<ImportDialog> {
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
                 const SizedBox(height: 14),
                 Text(
-                  _groupedAnalysis
+                  _durable
+                      ? '검증 완료 $_analyzedFiles/$_durableTotal장. 화면을 닫아도 서버에서 계속 진행해요.'
+                      : _groupedAnalysis
                       ? '${files.length}개 첨부를 나눠 분석하고 있어요.\n검증 완료 $_analyzedFiles/${files.length}장. 모든 결과를 받은 뒤 보여드려요.'
                       : '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 10초 소요)',
                   style: type(14, color: muted),
@@ -370,7 +445,11 @@ class _ImportDialogState extends State<ImportDialog> {
       const SizedBox(height: 10),
       SizedBox(
         width: double.infinity,
-        child: SummaryButton('취소', outline: true, onTap: close),
+        child: SummaryButton(
+          _durable ? '닫고 나중에 보기' : '취소',
+          outline: true,
+          onTap: close,
+        ),
       ),
     ],
   );
@@ -414,6 +493,12 @@ class _ImportDialogState extends State<ImportDialog> {
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
+              if (_jobs)
+                SummaryButton(
+                  _retryable ? '미완료 묶음 다시 분석' : '이전 분석 이어보기',
+                  outline: true,
+                  onTap: () => _resumeDurable(retry: _retryable),
+                ),
               if (files.isEmpty) ...[
                 Center(
                   child: Semantics(

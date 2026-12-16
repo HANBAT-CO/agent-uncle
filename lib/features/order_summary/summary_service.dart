@@ -23,7 +23,7 @@ typedef FilePicker =
     );
 const maxFileBytes = 10 * 1024 * 1024;
 const maxBatchBytes = 20 * 1024 * 1024;
-const maxFiles = 20;
+const maxFiles = orderAttachmentLimit;
 const _formatTypes = {
   'jpg': 'image/jpeg',
   'jpeg': 'image/jpeg',
@@ -36,6 +36,9 @@ Future<List<XFile>> pickOrderFiles(
   int limit,
   int remainingBytes,
 ) async {
+  if (limit < 1 || limit > maxFiles) {
+    throw const SummaryFailure('파일은 한 번에 $maxFiles개까지 첨부할 수 있어요.');
+  }
   if (source == OrderInputSource.photos &&
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.iOS) {
@@ -265,6 +268,11 @@ class ProjectSummaryTransport implements SummaryTransport {
     bool retry = false,
     String? retryJobId,
   }) async {
+    // Existing receipts are resumed by ID, without resubmitting attachments.
+    if (files.length > maxFiles ||
+        files.any((f) => f.bytes == null || f.error != null)) {
+      throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
+    }
     _stopRequest();
     final attempt = _generation;
     final client = clientFactory();
@@ -359,10 +367,6 @@ class ProjectSummaryTransport implements SummaryTransport {
           state = await call({'job_op': 'retry', 'id': state['id']});
         }
       } else {
-        if (files.length > maxFiles ||
-            files.any((f) => f.bytes == null || f.error != null)) {
-          throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
-        }
         if (_jobKey == null ||
             files.length != _jobUploads.length ||
             files.indexed.any((e) => !identical(e.$2, _jobUploads[e.$1]))) {

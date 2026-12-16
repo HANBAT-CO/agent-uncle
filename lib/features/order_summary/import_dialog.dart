@@ -111,7 +111,7 @@ class _ImportDialogState extends State<ImportDialog> {
                 children: [
                   ListTile(
                     title: const Text('사진 보관함'),
-                    subtitle: const Text('카톡 캡처 · 사진 여러 장'),
+                    subtitle: const Text('사진과 엑셀 합계 최대 $maxFiles개'),
                     onTap: () => Navigator.pop(sheet, OrderInputSource.photos),
                   ),
                   ListTile(
@@ -136,7 +136,7 @@ class _ImportDialogState extends State<ImportDialog> {
       );
       if (!mounted) return;
       if (files.length + selected.length > maxFiles) {
-        setState(() => notice = '파일은 한 번에 20개까지 첨부할 수 있어요.');
+        setState(() => notice = '파일은 한 번에 $maxFiles개까지 첨부할 수 있어요.');
         return;
       }
       var used = files.fold(0, (n, f) => n + (f.bytes?.length ?? 0));
@@ -486,7 +486,7 @@ class _ImportDialogState extends State<ImportDialog> {
         alignment: Alignment.centerLeft,
         child: Text(
           files.isEmpty
-              ? '카톡 캡처나 엑셀을 넣으면 품목을 정리해 드려요.'
+              ? '사진과 엑셀을 합쳐 최대 $maxFiles개까지 첨부해 주세요.'
               : '첨부 ${files.length}개 · 분석 전에 원본을 확인해 주세요.',
           style: type(14, color: muted),
         ),

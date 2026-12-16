@@ -59,13 +59,77 @@ void main() {
     photoScanner: scanner ?? (_) async => [],
   );
 
+  test('11개 신규 첨부는 분할 및 작업 접수 전 거절한다', () async {
+    var calls = 0;
+    final client = service((_) async {
+      calls++;
+      return http.Response('', 500);
+    });
+    await expectLater(
+      client.extract(files(11)),
+      throwsA(isA<SummaryFailure>()),
+    );
+    await expectLater(
+      client.durableSummary(files(11)),
+      throwsA(isA<SummaryFailure>()),
+    );
+    expect(calls, 0);
+  });
+
+  for (var size = 11; size <= 20; size++) {
+    final count = size;
+    test('기접수 $count개는 재첨부 없이 최신 조회·재시도·결과 복원을 지원한다', () async {
+      const id = '10000000-0000-4000-8000-000000000001';
+      final sourceIds = files(count).map((f) => f.id).toList();
+      final calls = <String>[];
+      final client = service((request) async {
+        final body = jsonDecode(request.body) as Json;
+        final op = body['job_op'] as String;
+        calls.add(op);
+        expect(body, {'job_op': op, if (op != 'latest') 'id': id});
+        final ready = op == 'retry';
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'id': id,
+              'source_ids': sourceIds,
+              'total': count,
+              'completed': ready ? count : count - 1,
+              'state': ready ? 'complete' : 'needs_review',
+              'retryable': !ready,
+              if (ready)
+                'result': jsonDecode(
+                  utf8.decode(response(sourceIds, rowsPerId: 30).bodyBytes),
+                ),
+            }),
+          ),
+          200,
+        );
+      });
+      await expectLater(
+        client.durableSummary([]),
+        throwsA(
+          isA<SummaryFailure>().having((e) => e.jobRetryable, 'retry', true),
+        ),
+      );
+      final result = await client.durableSummary(
+        [],
+        retry: true,
+        retryJobId: id,
+      );
+      expect(calls, ['latest', 'status', 'retry']);
+      expect(result.rows, hasLength(count * 30));
+      expect(result.rows.map((r) => r['source_id']).toSet(), sourceIds.toSet());
+    });
+  }
+
   test('서버 분석은 앱을 닫은 후 새 클라이언트에서 같은 작업을 이어 본다', () async {
-    final input = files(12);
+    final input = files(10);
     final sourceIds = input.map((f) => f.id).toList();
     final calls = <String>[];
     const id = '10000000-0000-4000-8000-000000000001';
     var state = 'running';
-    var completed = 9;
+    var completed = 8;
     var token = 'owner';
     final seen = Completer<void>();
     ProjectSummaryTransport make() => ProjectSummaryTransport(
@@ -90,8 +154,8 @@ void main() {
           expect((p['groups'] as List).map((g) => (g as List).length), [
             3,
             3,
-            3,
-            3,
+            2,
+            2,
           ]);
         } else {
           expect(p.containsKey('groups'), false);
@@ -99,14 +163,14 @@ void main() {
         if (action == 'retry') {
           expect(p['id'], id);
           state = 'complete';
-          completed = 12;
+          completed = 10;
         }
         return http.Response(
           jsonEncode({
             'id': id,
             'state': state,
             'completed': completed,
-            'total': 12,
+            'total': 10,
             'source_ids': sourceIds,
             'retryable': state == 'needs_review',
             if (state == 'complete')
@@ -122,7 +186,7 @@ void main() {
     final running = first.durableSummary(
       input,
       onProgress: (done, total) {
-        expect((done, total), (9, 12));
+        expect((done, total), (8, 10));
         if (!seen.isCompleted) seen.complete();
       },
     );
@@ -146,7 +210,7 @@ void main() {
     token = 'owner';
     final retry = make();
     final full = await retry.durableSummary([], retry: true, retryJobId: id);
-    expect(full.rows, hasLength(300));
+    expect(full.rows, hasLength(250));
     expect(calls, ['start', 'latest', 'latest', 'status', 'retry']);
   });
 
@@ -301,9 +365,9 @@ void main() {
     expect(accepted.rows[0], accepted.rows[1]);
   });
 
-  test('17장 × 30품목은 5개 한도 안에서 510행을 한 번만 반환한다', () async {
+  test('10장 × 30품목은 5개 한도 안에서 300행을 한 번만 반환한다', () async {
     final counts = <int>[];
-    final input = files(17);
+    final input = files(10);
     final expected = input.map((file) => file.id).toList();
     final transport = service(
       (req) async {
@@ -314,7 +378,7 @@ void main() {
         for (final entry
             in (jsonDecode(req.body)['files'] as List).cast<Json>()) {
           final index = base64Decode(entry['data'] as String).last;
-          if (index == 12) {
+          if (index == 7) {
             expect(entry.containsKey('ocr'), isFalse);
           } else {
             expect(entry['ocr'], [
@@ -326,7 +390,7 @@ void main() {
         return response(group, rowsPerId: 30);
       },
       scanner: (bytes) async {
-        if (bytes.last == 12) throw StateError('simulated unsupported OCR');
+        if (bytes.last == 7) throw StateError('simulated unsupported OCR');
         return [
           {'address': '4-${bytes.last}', 'x': 350, 'y': 650},
         ];
@@ -336,8 +400,8 @@ void main() {
       await transport.extract(input),
       expected,
     );
-    expect(counts, [4, 4, 3, 3, 3]);
-    expect(accepted.rows, hasLength(510));
+    expect(counts, [3, 3, 2, 2]);
+    expect(accepted.rows, hasLength(300));
     expect(accepted.rows.map((row) => row['source_id']), [
       for (final id in expected) ...List.filled(30, id),
     ]);
@@ -364,12 +428,13 @@ void main() {
     }
   });
 
-  for (final count in [12, 17]) {
+  {
+    const count = 10;
     test('$count장 느린 그룹: 가상 시간, 검증된 사진은 재전송하지 않는다', () async {
       final input = files(count);
       final expected = input.map((f) => f.id).toList();
-      final plannedCount = count == 12 ? 4 : 5;
-      final firstSize = count == 12 ? 3 : 4;
+      const plannedCount = 4;
+      const firstSize = 3;
       const slow = 120;
       const fast = 25;
       var clock = 0;
@@ -594,14 +659,14 @@ void main() {
     expect(calls, 1);
   });
 
-  test('20장 시 실패한 첫 2개 이하 묶음 이후에 자동 분할하지 않는다', () async {
+  test('10장 시 실패한 첫 2개 이하 묶음 이후에 자동 분할하지 않는다', () async {
     var calls = 0;
     final transport = service((_) async {
       calls++;
       return http.Response('{"error":"incomplete"}', 502);
     });
     await expectLater(
-      transport.extract(files(20)),
+      transport.extract(files(10)),
       throwsA(isA<SummaryFailure>()),
     );
     expect(calls, 2);
@@ -635,7 +700,7 @@ void main() {
   });
 
   test('요청 재개는 같은 인증과 첨부만 허용하고 취소 시 성공분을 폐기한다', () async {
-    final input = files(12);
+    final input = files(10);
     final used = <(String, List<String>)>[];
     var token = 'session-a';
     var failTail = true;
@@ -646,7 +711,7 @@ void main() {
       clientFactory: () => MockClient((req) async {
         final group = ids(req);
         used.add((req.headers['authorization']!, group));
-        if (group.first == 'b1-10' && failTail) {
+        if (group.first == 'b1-9' && failTail) {
           return http.Response('{"error":"rate_limited"}', 429);
         }
         return response(group);
@@ -655,7 +720,7 @@ void main() {
     final partial = isA<SummaryFailure>().having(
       (e) => e.completedFiles,
       'completedFiles',
-      9,
+      8,
     );
     String first(List<(String, List<String>)> requests) =>
         requests.first.$2.first;
@@ -669,7 +734,7 @@ void main() {
     expect(used.every((r) => r.$1 == 'Bearer session-b'), true);
 
     used.clear();
-    final changed = files(12); // Same IDs, but not the same attachment objects.
+    final changed = files(10); // Same IDs, but not the same attachment objects.
     await expectLater(transport.extract(changed), throwsA(partial));
     expect(used, hasLength(4));
     expect(first(used), 'b1-1');

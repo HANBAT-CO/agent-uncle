@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import '../../local/domain/models.dart';
 import 'native_media_picker_base.dart';
 
+const orderAttachmentLimit = 10;
 const nativeMediaChannel = MethodChannel('agent_uncle/native_media_picker');
 
 /// iOS PHPicker returns only the items explicitly selected in its system UI.
@@ -9,7 +10,10 @@ Future<List<NativeMediaSelection>> pickIosGalleryImages(
   int limit,
   int budget,
 ) async {
-  if (limit < 1 || limit > 20 || budget <= 0 || budget > 20 * 1024 * 1024) {
+  if (limit < 1 ||
+      limit > orderAttachmentLimit ||
+      budget <= 0 ||
+      budget > 20 * 1024 * 1024) {
     throw const AppFailure('첨부 가능한 개수나 용량을 초과했어요.');
   }
   try {

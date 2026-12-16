@@ -272,6 +272,44 @@ void main() {
     expect(find.text('합성 도매 9'), findsNothing);
     expect(t.takeException(), isNull);
   });
+  testWidgets('첨부 11개와 누적 9+2는 전송 없이 거절하고 9+1은 모두 유지한다', (t) async {
+    final service = ControlledService();
+    final sizes = [11, 9, 2, 1];
+    await start(t, service, () async {
+      final n = sizes.removeAt(0);
+      return [for (var i = 0; i < n; i++) sample('합성-$n-$i.png')];
+    });
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    for (final n in [11, 9, 2, 1]) {
+      if (n != 11) {
+        await t.tap(
+          n == 9
+              ? find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부')
+              : find.text('파일 더 추가하기'),
+        );
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.text('사진 보관함'));
+      await t.pumpAndSettle();
+      expect(
+        find.textContaining('한 번에 10개까지'),
+        n == 11 || n == 2 ? findsOneWidget : findsNothing,
+      );
+      expect(service.submitted, isNull);
+    }
+    await t.tap(find.text('추가 완료'));
+    await t.pump();
+    expect(service.submitted!.map((f) => f.name), [
+      for (var i = 0; i < 9; i++) '합성-9-$i.png',
+      '합성-1-0.png',
+    ]);
+    await t.tap(find.widgetWithText(TextButton, '취소'));
+    await t.pumpAndSettle();
+    service.response.complete(fixture());
+    await t.pumpAndSettle();
+  });
+
   testWidgets('혼합 첨부 오류와 삭제, 다중 첨부 스크롤을 처리한다', (t) async {
     var count = 0;
     await start(

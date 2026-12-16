@@ -274,7 +274,7 @@ void main() {
       expect(find.text('가상 위치 가 (3)'), findsOneWidget);
     });
   }
-  testWidgets('실제 AI 주문서 12장: 9장 성공 후 실패한 마지막 묶음만 재분석', (t) async {
+  testWidgets('실제 AI 주문서 10장: 8장 성공 후 실패한 마지막 묶음만 재분석', (t) async {
     final template =
         jsonDecode(
               File(
@@ -326,7 +326,7 @@ void main() {
         used.add(ids);
         if (ids.first == 'b1-1') return first.future;
         if (ids.first == 'b1-7') return third.future;
-        if (ids.first == 'b1-10' && finalGroupCalls++ == 0) {
+        if (ids.first == 'b1-9' && finalGroupCalls++ == 0) {
           return http.Response('{"error":"timeout"}', 504);
         }
         return summary(ids);
@@ -339,7 +339,7 @@ void main() {
       OrderSummaryApp(
         transport: transport,
         picker: (_, _, _) async => [
-          for (var i = 1; i <= 12; i++)
+          for (var i = 1; i <= 10; i++)
             XFile.fromData(
               Uint8List.fromList([...bytes, i]),
               name: 'synthetic-$i.png',
@@ -373,29 +373,29 @@ void main() {
     expect(used, [
       ['b1-1', 'b1-2', 'b1-3'],
       ['b1-4', 'b1-5', 'b1-6'],
-      ['b1-7', 'b1-8', 'b1-9'],
+      ['b1-7', 'b1-8'],
     ]);
-    expect(find.textContaining('검증 완료 3/12장'), findsOneWidget);
+    expect(find.textContaining('검증 완료 3/10장'), findsOneWidget);
     first.complete(summary(used.first));
     third.complete(summary(used[2]));
-    final resumedNotice = find.textContaining('검증한 9장은 임시 보관했어요');
+    final resumedNotice = find.textContaining('검증한 8장은 임시 보관했어요');
     for (var i = 0; i < 10 && resumedNotice.evaluate().isEmpty; i++) {
       await flush();
     }
     expect(resumedNotice, findsOneWidget);
-    expect(find.text('가상 위치 가 (225)'), findsNothing);
-    expect(find.text('가상 위치 가 (300)'), findsNothing);
+    expect(find.text('가상 위치 가 (200)'), findsNothing);
+    expect(find.text('가상 위치 가 (250)'), findsNothing);
     expect(used, hasLength(4));
 
     await submit();
-    final completeGroup = find.text('가상 위치 가 (300)');
+    final completeGroup = find.text('가상 위치 가 (250)');
     for (var i = 0; i < 10 && completeGroup.evaluate().isEmpty; i++) {
       await flush();
       await t.pump(const Duration(milliseconds: 200));
     }
     expect(used, hasLength(5));
-    expect(used.last, ['b1-10', 'b1-11', 'b1-12']);
-    expect(find.text('가상 위치 가 (300)'), findsOneWidget);
+    expect(used.last, ['b1-9', 'b1-10']);
+    expect(find.text('가상 위치 가 (250)'), findsOneWidget);
   });
 
   testWidgets('인증 전 화면은 기존 공급자로 로그인을 시작하며 취소를 표시한다', (t) async {

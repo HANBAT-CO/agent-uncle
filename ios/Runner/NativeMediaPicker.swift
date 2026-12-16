@@ -59,7 +59,7 @@ final class NativeMediaPicker: NSObject {
         self.presentCamera(sessionID: sessionID)
       case "pickGalleryImages":
         guard let args = call.arguments as? [String: Any],
-              let limit = args["limit"] as? Int, (1...20).contains(limit),
+              let limit = args["limit"] as? Int, (1...10).contains(limit),
               let budget = args["budget"] as? Int, (1...(20 * 1024 * 1024)).contains(budget) else {
           self.finishError(sessionID: sessionID, code: "limit", message: "첨부 가능한 개수나 용량을 초과했어요.")
           return

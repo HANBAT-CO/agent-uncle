@@ -33,13 +33,13 @@ void main() {
     addTearDown(() => FileSelectorPlatform.instance = old);
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     expect(
-      await pickOrderFiles(OrderInputSource.photos, 20, maxBatchBytes),
+      await pickOrderFiles(OrderInputSource.photos, maxFiles, maxBatchBytes),
       isEmpty,
     );
     expect(selector.types.extensions, ['png', 'jpeg', 'jpg']);
     expect(selector.types.mimeTypes, ['image/jpeg', 'image/png']);
     expect(
-      await pickOrderFiles(OrderInputSource.workbook, 20, maxBatchBytes),
+      await pickOrderFiles(OrderInputSource.workbook, maxFiles, maxBatchBytes),
       isEmpty,
     );
     expect(selector.types.extensions, ['xlsx']);
@@ -71,10 +71,10 @@ void main() {
   }, skip: kIsWeb);
   test('취소, 한도·용량·형식, 네이티브 오류는 합성 성공으로 처리하지 않는다', () async {
     returns(null);
-    expect(await pickIosGalleryImages(2, 12), isEmpty);
+    expect(await pickIosGalleryImages(10, 12), isEmpty);
     final failure = throwsA(isA<AppFailure>());
     await expectLater(pickIosGalleryImages(0, 12), failure);
-    await expectLater(pickIosGalleryImages(21, 12), failure);
+    await expectLater(pickIosGalleryImages(11, 12), failure);
     await expectLater(pickIosGalleryImages(1, maxBatchBytes + 1), failure);
     returns([good, good]);
     await expectLater(pickIosGalleryImages(1, 30), failure);

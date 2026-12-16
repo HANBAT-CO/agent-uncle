@@ -815,7 +815,7 @@ TDS를 조합해 이미 만든 앱 위젯이다. 같은 역할의 위젯을 새�
 | --- | --- | --- |
 | `FigmaSurfaceStyle` | enum |  |
 | `HomeBackdrop` | class extends StatelessWidget | One continuous page canvas, including the header and system safe area. |
-| `FigmaSurface` | class extends StatelessWidget | Layout-only surface from Figma 03 / 04 (radius 24). TDS has no card |
+| `FigmaSurface` | class extends StatelessWidget | 목록 카드와 입력·가입 카드가 너비와 내부 위젯을 공유한다. |
 | `FigmaIcon` | class extends StatelessWidget | Original Figma assets and unmodified TDS action icons, bundled for offline |
 | `PageHeading` | class extends StatelessWidget |  |
 | `QuantityRow` | class extends StatelessWidget |  |
@@ -836,6 +836,8 @@ TDS를 조합해 이미 만든 앱 위젯이다. 같은 역할의 위젯을 새�
 | `Item` | class extends StatelessWidget |  |
 | `StatusBadge` | class extends StatelessWidget |  |
 | `ActionButton` | class extends StatefulWidget |  |
+| `ConfirmOrCancel` | class extends StatelessWidget | 사진 확인과 메시지 수정에서 실행과 취소를 동일한 순서로 제공한다. |
+| `ListPlaceholder` | class extends StatelessWidget | 목록이 비었을 때 검색·필터를 유지한 채 남은 영역의 중앙에 결과를 둔다. |
 | `EmptyState` | class extends StatelessWidget |  |
 | `Field` | class extends StatelessWidget |  |
 | `Choices` | class extends StatelessWidget |  |

@@ -18,6 +18,9 @@
     "tds_mobile_flutter"
   ],
   "files": {
+    "lib/core/theme/app_theme.dart": {
+      "raw-image": 2
+    },
     "lib/features/auth/presentation/google_auth_app.dart": {
       "raw-decoration": 2
     },
@@ -37,20 +40,38 @@
       "raw-paint": 5
     },
     "lib/features/order_summary/summary_app.dart": {
+      "dart-ui-import": 1,
       "material-import": 1,
-      "raw-color": 3,
-      "raw-decoration": 9,
-      "raw-gesture": 3,
+      "raw-color": 10,
+      "raw-decoration": 16,
+      "raw-gesture": 6,
       "raw-image": 1,
-      "raw-overlay": 1
+      "raw-overlay": 2,
+      "raw-paint": 2,
+      "raw-text-style": 1
+    },
+    "lib/features/order_summary/summary_profile.dart": {
+      "material-import": 1,
+      "raw-color": 7,
+      "raw-decoration": 14,
+      "raw-gesture": 2,
+      "raw-icon": 3,
+      "raw-paint": 1
     },
     "lib/features/order_summary/summary_session.dart": {
       "material-import": 1
     },
+    "lib/features/order_summary/summary_statement.dart": {
+      "material-import": 1,
+      "raw-color": 12,
+      "raw-decoration": 21,
+      "raw-gesture": 2,
+      "raw-icon": 6
+    },
     "lib/features/order_summary/summary_style.dart": {
       "material-import": 1,
-      "raw-color": 8,
-      "raw-decoration": 2,
+      "raw-color": 9,
+      "raw-decoration": 3,
       "raw-image": 1,
       "raw-text-style": 4
     },
@@ -58,20 +79,44 @@
       "raw-decoration": 1
     },
     "lib/local/presentation/common.dart": {
+      "raw-color": 2,
       "raw-decoration": 1,
       "raw-image": 1,
-      "raw-overlay": 3
+      "raw-overlay": 3,
+      "raw-text-style": 4
+    },
+    "lib/local/presentation/dashboard_counts.dart": {
+      "raw-color": 6,
+      "raw-decoration": 5,
+      "raw-text-style": 2
+    },
+    "lib/local/presentation/entry.dart": {
+      "raw-color": 1,
+      "raw-decoration": 11,
+      "raw-paint": 1,
+      "raw-text-style": 2
     },
     "lib/local/presentation/home.dart": {
-      "raw-paint": 1
+      "raw-color": 1,
+      "raw-paint": 1,
+      "raw-text-style": 5
     },
     "lib/local/presentation/layout.dart": {
       "dart-ui-import": 1,
       "material-import": 1,
-      "raw-color": 11,
-      "raw-decoration": 22,
-      "raw-icon": 4,
-      "raw-paint": 4
+      "raw-color": 13,
+      "raw-decoration": 23,
+      "raw-icon": 3,
+      "raw-image": 1,
+      "raw-paint": 5,
+      "raw-text-style": 3
+    },
+    "lib/local/presentation/role_onboarding.dart": {
+      "raw-text-style": 2
+    },
+    "lib/local/presentation/social.dart": {
+      "raw-color": 1,
+      "raw-text-style": 1
     },
     "lib/tds_gallery.dart": {
       "raw-color": 4,

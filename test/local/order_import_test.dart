@@ -290,7 +290,7 @@ void main() {
     await launch.start(t, uncle: true);
     expect(find.text('직접 입력'), findsNothing);
     await launch.capture(t);
-    expect(find.text('돌아가기'), findsOneWidget);
+    expect(find.bySemanticsLabel('돌아가기'), findsOneWidget);
     expect(find.text('사입 요청 검토'), findsNothing);
     expect(find.byType(RequestEditor), findsNothing);
     await launch.close(t);
@@ -307,7 +307,10 @@ void main() {
     await t.tap(find.byType(TdsTopNavigationBackButton).first);
     await settle(t);
     expect(launch.services.summaryHistory.results, isNotEmpty);
-    await t.tap(find.widgetWithText(TdsTextButton, '내 정보').first);
+    await t.tap(find.byKey(const ValueKey('summary-profile')));
+    await settle(t);
+    expect(find.text('프로필 수정'), findsOneWidget);
+    await t.tap(find.text('계정 및 사업자 정보'));
     await settle(t);
     expect(find.byType(MyPage), findsOneWidget);
     expect(find.text('알림 설정'), findsOneWidget);

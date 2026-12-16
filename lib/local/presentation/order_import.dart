@@ -4,10 +4,14 @@ import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../features/order_summary/order_candidate.dart';
 import '../../features/order_summary/summary_app.dart';
 import '../../features/order_summary/summary_service.dart';
+import '../../features/order_summary/summary_profile.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
 import 'requests.dart';
+import 'profile_avatar.dart';
+import 'entry.dart'
+    show NotificationSettingsPage, ProfileForm, openLegalDocument;
 
 class OrderImport extends StatelessWidget {
   const OrderImport({super.key, required this.onProfile});
@@ -27,10 +31,61 @@ class OrderImport extends StatelessWidget {
         history: history,
         picker: app.orderPicker,
         transport: access,
+        profileLabel: user.name.trim().isEmpty ? null : user.name.trim(),
+        retailerLabel:
+            user.role == AppRole.retailer && user.name.trim().isNotEmpty
+            ? user.name.trim()
+            : null,
         onProfile: () {
           if (!context.mounted || history != app.summaryHistory) return;
-          Navigator.of(context).pop();
-          onProfile();
+          openPage(
+            context,
+            ListenableBuilder(
+              listenable: Listenable.merge([app.session, app.push]),
+              builder: (profileContext, _) {
+                final current = app.session.current;
+                if (current == null || current.id != user.id) {
+                  return const SizedBox.shrink();
+                }
+                return SummaryDesignProfile(
+                  name: current.name,
+                  email: current.s('email', current.s('label')),
+                  avatar: current.s('photoId').trim().isEmpty
+                      ? const SizedBox.square(dimension: 56)
+                      : ProfileAvatar(current, size: 56),
+                  pushEnabled: app.push?.enabled,
+                  openPush: app.push == null
+                      ? null
+                      : () => openPage(
+                          profileContext,
+                          const NotificationSettingsPage(),
+                        ),
+                  openPolicy: (doc) => openLegalDocument(profileContext, doc),
+                  onEdit: () => openPage(profileContext, const ProfileForm()),
+                  onSignOut: () async {
+                    if (await confirm(
+                          profileContext,
+                          '로그아웃할까요?',
+                          '거래 기록은 그대로 유지돼요.',
+                        ) &&
+                        profileContext.mounted &&
+                        app.session.current?.id == user.id) {
+                      Navigator.of(profileContext).pop();
+                      if (context.mounted) Navigator.of(context).pop();
+                      await app.session.signOut();
+                    }
+                  },
+                  onAccount: () {
+                    Navigator.of(profileContext).pop();
+                    if (context.mounted) {
+                      Navigator.of(context).pop();
+                      onProfile();
+                    }
+                  },
+                );
+              },
+            ),
+          );
         },
         onClose: () => Navigator.of(context).pop(),
         onReview: user.complete && user.role == AppRole.retailer

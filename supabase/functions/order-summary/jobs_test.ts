@@ -45,11 +45,38 @@ const req = (packet: unknown, extra: Record<string, string> = {}) =>
     body: JSON.stringify(packet),
   });
 const image = (id: string) => ({ id, mime: "image/png", data: photo });
-const worker = (key: string) =>
-  new Request("https://test.invalid/functions/v1/order-summary?worker=1", {
-    method: "POST",
-    headers: { "x-order-summary-worker": key },
-  });
+async function worker(key: string, elapsed = 0) {
+  const tick = String(Math.floor(Date.now() / 1000) - elapsed);
+  const encoder = new TextEncoder();
+  const secret = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(key),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = new Uint8Array(
+    await crypto.subtle.sign(
+      "HMAC",
+      secret,
+      encoder.encode("order-summary-worker/v1:" + tick),
+    ),
+  );
+  return new Request(
+    "https://test.invalid/functions/v1/order-summary?worker=1",
+    {
+      method: "POST",
+      headers: {
+        "x-order-summary-tick": tick,
+        "x-order-summary-worker": Array.from(
+          mac,
+          (b) => b.toString(16).padStart(2, "0"),
+        ).join(""),
+      },
+    },
+  );
+}
+
 Deno.test("기능 광고, 기존 동기 경로 유지, 인증 검증 및 동일 키의 순서 보존", async () => {
   let legacyCalls = 0, workerCalls = 0, rpcCalls = 0;
   const h = orderJobsRouter(config, () => {
@@ -117,7 +144,7 @@ Deno.test("기능 광고, 기존 동기 경로 유지, 인증 검증 및 동일 
       .status,
     400,
   );
-  assert.equal((await h(worker("bad-key"))).status, 401);
+  assert.equal((await h(await worker("bad-key"))).status, 401);
   assert.equal(workerCalls, 0);
   assert.equal(rpcCalls, 1);
   assert.equal(legacyCalls, 1);
@@ -182,7 +209,7 @@ Deno.test("protected tick processes the existing context extractor and persists 
       return Response.json(true);
     },
   );
-  const response = await h(worker(workerKey));
+  const response = await h(await worker(workerKey));
   assert.deepEqual(await response.json(), { state: "saved" });
   assert.equal(providerCalls, 1);
   assert.equal(finish, 1);
@@ -232,7 +259,7 @@ Deno.test("unknown or wrong cohort does not publish partial rows or rerun the wo
       }],
     });
   });
-  assert.deepEqual(await (await h(worker(workerKey))).json(), {
+  assert.deepEqual(await (await h(await worker(workerKey))).json(), {
     state: "needs_review",
   });
   assert.equal(providerCalls, 1);
@@ -244,4 +271,23 @@ Deno.test("unknown or wrong cohort does not publish partial rows or rerun the wo
   assert.equal(malformed.retryable, false);
   assert(!("result" in malformed));
   assert.equal(providerCalls, 1);
+});
+
+Deno.test("flag-off schedule proof is authenticated, expires, and cannot claim work", async () => {
+  let downstream = 0;
+  const deny = () => {
+    downstream++;
+    throw Error("must not call downstream");
+  };
+  const h = orderJobsRouter({ ...config, enabled: false }, deny, deny, deny);
+  assert.equal((await h(await worker(workerKey, 60))).status, 401);
+  assert.equal((await h(await worker("bad-key"))).status, 401);
+  assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+    state: "ready_no_intake",
+  });
+  const health = await h(
+    new Request("https://test.invalid", { method: "OPTIONS" }),
+  );
+  assert.equal(health.headers.get("x-order-summary-jobs"), null);
+  assert.equal(downstream, 0);
 });

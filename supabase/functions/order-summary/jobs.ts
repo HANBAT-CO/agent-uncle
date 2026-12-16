@@ -136,8 +136,8 @@ export function orderJobsRouter(
   claimed: Runner,
   send: Send = fetch,
 ) {
-  const enabled = config.enabled && !!config.serviceKey &&
-    config.workerKey.length >= 32;
+  const workerConfigured = !!config.serviceKey && config.workerKey.length >= 32;
+  const enabled = config.enabled && workerConfigured;
   const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
     const response = await send(
       new URL(
@@ -175,17 +175,19 @@ export function orderJobsRouter(
       return await legacy(request);
     }
     if (request.method !== "POST") return reply(405, { error: "method" });
-    if (!enabled) return reply(503, { error: "unavailable" });
+    if (!enabled && (!worker || !workerConfigured)) {
+      return reply(503, { error: "unavailable" });
+    }
     try {
       if (worker) {
         if (
-          !(await sameSecret(
+          !(await freshWorkerProof(
+            request.headers.get("x-order-summary-tick") ?? "",
             request.headers.get("x-order-summary-worker") ?? "",
             config.workerKey,
           ))
-        ) {
-          return reply(401, { error: "auth" });
-        }
+        ) return reply(401, { error: "auth" });
+        if (!enabled) return reply(200, { state: "ready_no_intake" });
         // No client request owns this clock tick. A failed/unknown
         // acknowledgment never silently runs the same model call again.
         const lease = await rpc("claim", {}, AbortSignal.timeout(8_000));
@@ -325,14 +327,24 @@ export function orderJobsRouter(
   };
 }
 
-async function sameSecret(given: string, expected: string) {
-  if (given.length > 512) return false;
-  const digest = async (s: string) =>
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)),
-    );
-  const [a, b] = await Promise.all([digest(given), digest(expected)]);
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
-  return diff === 0;
+// pg_net briefly stores request headers in a DB queue. Only a short-lived
+// proof is sent through pg_net; neither the worker key nor service key is.
+async function freshWorkerProof(tick: string, proof: string, key: string) {
+  if (!/^\d{10}$/.test(tick) || !/^[0-9a-f]{64}$/.test(proof)) return false;
+  const age = Math.floor(Date.now() / 1000) - Number(tick);
+  if (age > 45 || age < -5) return false;
+  const encoder = new TextEncoder();
+  const verifier = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(key),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  return await crypto.subtle.verify(
+    "HMAC",
+    verifier,
+    Uint8Array.from(proof.match(/../g)!, (pair) => parseInt(pair, 16)),
+    encoder.encode("order-summary-worker/v1:" + tick),
+  );
 }

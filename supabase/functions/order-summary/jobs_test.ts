@@ -996,9 +996,19 @@ Deno.test("same-job 12-photo checkpoints keep verified siblings and only ask mod
     assert.equal(partial.source_states[8].state, "review");
     assert(!("result" in partial));
     assert.equal(calls, 1);
+    const options = () =>
+      new Request("https://test.invalid", { method: "OPTIONS" });
+    assert.equal(
+      (await h(options())).headers.get("x-order-summary-source-progress"),
+      "1",
+    );
     // Quick OFF shuts off creation, but an already partially confirmed job
     // still receives only its unresolved output targets.
     flags.sourceCheckpoints = false;
+    assert.equal(
+      (await h(options())).headers.get("x-order-summary-source-progress"),
+      "0",
+    );
     await h(req({ job_op: "retry", id }));
     assert.deepEqual(due, ["p9"]);
     assert.deepEqual(await (await h(await worker(workerKey))).json(), {

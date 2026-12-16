@@ -41,7 +41,7 @@ const headers = {
     "authorization, apikey, content-type, x-client-info, x-order-summary-job",
   "access-control-allow-methods": "POST, OPTIONS",
   "access-control-expose-headers":
-    "x-order-summary-jobs, x-order-summary-ocr, server-timing, x-order-summary-request-id",
+    "x-order-summary-jobs, x-order-summary-ocr, x-order-summary-source-progress, server-timing, x-order-summary-request-id",
   "cache-control": "no-store",
   "content-type": "application/json; charset=utf-8",
 };
@@ -248,6 +248,13 @@ export function orderJobsRouter(
           ...headers,
           "x-order-summary-ocr": "1",
           ...(enabled ? { "x-order-summary-jobs": "1" } : {}),
+          ...(enabled && sourceSchema
+            ? {
+              "x-order-summary-source-progress": config.sourceCheckpoints
+                ? "1"
+                : "0",
+            }
+            : {}),
         },
       });
     }

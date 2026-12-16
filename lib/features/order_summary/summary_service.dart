@@ -7,7 +7,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import '../../core/media/native_gallery_batch.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:http/http.dart' as http;
 
 typedef Json = Map<String, dynamic>;
@@ -194,6 +194,18 @@ class _AnalysisResume {
   }
 }
 
+typedef PhotoScanner = Future<List<Json>> Function(Uint8List bytes);
+
+Future<List<Json>> _nativePhotoScan(Uint8List bytes) async {
+  if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return [];
+  const channel = MethodChannel('agent_uncle/order_photo_ocr');
+  final result = await channel.invokeListMethod<Object?>('addresses', bytes);
+  return [
+    for (final item in result ?? const [])
+      if (item is Map) Map<String, dynamic>.from(item),
+  ];
+}
+
 class ProjectSummaryTransport implements SummaryTransport {
   ProjectSummaryTransport({
     required this.project,
@@ -202,6 +214,7 @@ class ProjectSummaryTransport implements SummaryTransport {
     this.clientFactory = http.Client.new,
     this.onSessionExpired,
     this.requestTimeout = summaryRequestTimeout,
+    this.photoScanner = _nativePhotoScan,
   });
   final Uri project;
   final String publishableKey;
@@ -209,6 +222,7 @@ class ProjectSummaryTransport implements SummaryTransport {
   final http.Client Function() clientFactory;
   final Future<void> Function()? onSessionExpired;
   final Duration requestTimeout;
+  final PhotoScanner photoScanner;
   http.Client? _client;
   _AnalysisResume? _resume;
   int _generation = 0;
@@ -277,14 +291,56 @@ class ProjectSummaryTransport implements SummaryTransport {
     // avoid flooding the account's existing five-requests/minute quota.
     final parallel = files.length >= 10 ? 2 : 1;
     var requests = 0;
+    final scanned = <String, Future<List<Json>>>{};
+    var scanExpired = false;
+    Future<bool>? opticalSupport;
+    Future<List<Json>> hintsFor(OrderFile file) {
+      if (!file.mime.startsWith('image/') || scanExpired)
+        return Future.value([]);
+      return scanned.putIfAbsent(file.id, () async {
+        try {
+          final hints = await photoScanner(file.bytes!).timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {
+              scanExpired = true;
+              return <Json>[];
+            },
+          );
+          return [
+            for (final (index, item) in hints.take(32).indexed)
+              if (item['address'] case final String address)
+                if (address.length <= 32 &&
+                    item['x'] is int &&
+                    item['y'] is int)
+                  {
+                    'line': index + 1,
+                    'address': address,
+                    'x': item['x'],
+                    'y': item['y'],
+                  },
+          ];
+        } catch (_) {
+          return [];
+        }
+      });
+    }
 
     Future<SummaryFailure?> runGroup(List<OrderFile> group) async {
       try {
+        final hints = await Future.wait(group.map(hintsFor));
+        final supported =
+            !hints.any((hint) => hint.isNotEmpty) ||
+            await (opticalSupport ??= _supportsOpticalHints(client));
+        final uploadHints = supported
+            ? hints
+            : group.map((_) => <Json>[]).toList();
+        _checkActive(attempt);
         final body = await _extractGroup(
           client,
           token,
           group,
           attempt,
+          uploadHints,
         ).timeout(requestTimeout);
         _checkActive(attempt);
         final result = await OrderSummary.parse(body, [
@@ -376,11 +432,35 @@ class ProjectSummaryTransport implements SummaryTransport {
     if (attempt != _generation) throw const SummaryFailure('요청을 취소했어요.');
   }
 
+  // Only send v1's optional fields after an explicit no-body capability
+  // handshake. Old servers, redirects, gateways and timeouts keep the exact
+  // old wire format; never retry a real upload on a generic 400.
+  Future<bool> _supportsOpticalHints(http.Client client) async {
+    try {
+      final request =
+          http.Request(
+              'OPTIONS',
+              project.resolve('/functions/v1/order-summary'),
+            )
+            ..followRedirects = false
+            ..headers['apikey'] = publishableKey;
+      final response = await client
+          .send(request)
+          .timeout(const Duration(milliseconds: 900));
+      unawaited(response.stream.listen((_) {}).cancel());
+      return response.statusCode == 204 &&
+          response.headers['x-order-summary-ocr'] == '1';
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Object?> _extractGroup(
     http.Client client,
     String token,
     List<OrderFile> files,
     int attempt,
+    List<List<Json>> hints,
   ) async {
     try {
       final request =
@@ -394,8 +474,13 @@ class ProjectSummaryTransport implements SummaryTransport {
             ..body = jsonEncode({
               'version': contractVersion,
               'files': [
-                for (final f in files)
-                  {'id': f.id, 'mime': f.mime, 'data': base64Encode(f.bytes!)},
+                for (final (index, f) in files.indexed)
+                  {
+                    'id': f.id,
+                    'mime': f.mime,
+                    'data': base64Encode(f.bytes!),
+                    if (hints[index].isNotEmpty) 'ocr': hints[index],
+                  },
               ],
             });
       final response = await client.send(request);

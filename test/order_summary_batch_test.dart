@@ -20,7 +20,7 @@ void main() {
 
   List<OrderFile> files(int count) => [
     for (var i = 1; i <= count; i++)
-      OrderFile('b1-$i', '$i.png', 'image/png', Uint8List.fromList([1, 2, 3])),
+      OrderFile('b1-$i', '$i.png', 'image/png', Uint8List.fromList([1, 2, i])),
   ];
 
   List<String> ids(http.Request request) => [
@@ -48,12 +48,14 @@ void main() {
   ProjectSummaryTransport service(
     Future<http.Response> Function(http.Request) send, {
     Duration timeout = summaryRequestTimeout,
+    PhotoScanner? scanner,
   }) => ProjectSummaryTransport(
     project: Uri.https('project.invalid'),
     publishableKey: 'publishable',
     accessToken: () async => 'session',
     clientFactory: () => MockClient(send),
     requestTimeout: timeout,
+    photoScanner: scanner ?? (_) async => [],
   );
 
   test('7장 × 25품목을 3+2+2장으로 나눠 원본 순서와 동일 품목을 모두 보존한다', () async {
@@ -81,11 +83,33 @@ void main() {
     final counts = <int>[];
     final input = files(17);
     final expected = input.map((file) => file.id).toList();
-    final transport = service((req) async {
-      final group = ids(req);
-      counts.add(group.length);
-      return response(group, rowsPerId: 30);
-    });
+    final transport = service(
+      (req) async {
+        if (req.method == 'OPTIONS') {
+          return http.Response('', 204, headers: {'x-order-summary-ocr': '1'});
+        }
+        final group = ids(req);
+        for (final entry
+            in (jsonDecode(req.body)['files'] as List).cast<Json>()) {
+          final index = base64Decode(entry['data'] as String).last;
+          if (index == 12) {
+            expect(entry.containsKey('ocr'), isFalse);
+          } else {
+            expect(entry['ocr'], [
+              {'line': 1, 'address': '4-$index', 'x': 350, 'y': 650},
+            ]);
+          }
+        }
+        counts.add(group.length);
+        return response(group, rowsPerId: 30);
+      },
+      scanner: (bytes) async {
+        if (bytes.last == 12) throw StateError('simulated unsupported OCR');
+        return [
+          {'address': '4-${bytes.last}', 'x': 350, 'y': 650},
+        ];
+      },
+    );
     final accepted = await OrderSummary.parse(
       await transport.extract(input),
       expected,
@@ -95,6 +119,27 @@ void main() {
     expect(accepted.rows.map((row) => row['source_id']), [
       for (final id in expected) ...List.filled(30, id),
     ]);
+  });
+
+  test('구버전과 오류 응답은 사진 재전송 없이 기존 요청만 보낸다', () async {
+    for (final probe in [204, 400, 404]) {
+      final methods = <String>[];
+      final input = files(1);
+      final transport = service(
+        (req) async {
+          methods.add(req.method);
+          if (req.method == 'OPTIONS') return http.Response('', probe);
+          final payload = jsonDecode(req.body)['files'] as List;
+          expect((payload.single as Json).containsKey('ocr'), isFalse);
+          return response(ids(req));
+        },
+        scanner: (_) async => [
+          {'address': '1-01', 'x': 300, 'y': 600},
+        ],
+      );
+      await transport.extract(input);
+      expect(methods, ['OPTIONS', 'POST']);
+    }
   });
 
   test('서버 분할이 실패한 응답은 다시 업로드하지 않는다', () async {

@@ -24,11 +24,13 @@ void main() {
   ProjectSummaryTransport service(
     Future<http.Response> Function(http.Request) send, {
     String? token = 'session',
+    PhotoScanner? scanner,
   }) => ProjectSummaryTransport(
     project: Uri.https('project.invalid'),
     publishableKey: 'publishable',
     accessToken: () async => token,
     clientFactory: () => MockClient(send),
+    photoScanner: scanner ?? (_) async => [],
   );
   test('공개 Flutter 설정에서 HTTPS 프로젝트 주소와 publishable key를 읽는다', () {
     if (const bool.fromEnvironment('VERIFY_TASK8_DOTENV')) {
@@ -193,24 +195,43 @@ void main() {
       ),
       200,
     );
-    final transport = service((request) async {
-      final ids = (jsonDecode(request.body)['files'] as List)
-          .map((file) => file['id'] as String)
-          .toList();
-      used.add(ids);
-      if (ids.first == 'b1-1') return first.future;
-      if (ids.first == 'b1-10' && finalGroupCalls++ == 0) {
-        return http.Response('{"error":"timeout"}', 504);
-      }
-      return summary(ids);
-    });
+    final transport = service(
+      (request) async {
+        if (request.method == 'OPTIONS') {
+          expect(request.body, isEmpty);
+          expect(request.headers['authorization'], isNull);
+          return http.Response('', 204, headers: {'x-order-summary-ocr': '1'});
+        }
+        final entries = (jsonDecode(request.body)['files'] as List)
+            .cast<Json>();
+        for (final entry in entries) {
+          final source = (base64Decode(entry['data'] as String)).last;
+          expect(entry['id'], 'b1-$source');
+          expect(entry['ocr'], [
+            {'line': 1, 'address': '1-$source', 'x': 440, 'y': 220},
+          ]);
+        }
+        final ids = (jsonDecode(request.body)['files'] as List)
+            .map((file) => file['id'] as String)
+            .toList();
+        used.add(ids);
+        if (ids.first == 'b1-1') return first.future;
+        if (ids.first == 'b1-10' && finalGroupCalls++ == 0) {
+          return http.Response('{"error":"timeout"}', 504);
+        }
+        return summary(ids);
+      },
+      scanner: (image) async => [
+        {'address': '1-${image.last}', 'x': 440, 'y': 220, 'raw': '전송 금지'},
+      ],
+    );
     await t.pumpWidget(
       OrderSummaryApp(
         transport: transport,
         picker: (_, _, _) async => [
           for (var i = 1; i <= 12; i++)
             XFile.fromData(
-              bytes,
+              Uint8List.fromList([...bytes, i]),
               name: 'synthetic-$i.png',
               path: 'synthetic-$i.png',
             ),

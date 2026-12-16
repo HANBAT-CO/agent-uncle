@@ -1,10 +1,13 @@
 import Flutter
 import UIKit
 import UserNotifications
+import Vision
+import ImageIO
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var addressSearchPlugin: AddressSearchPlugin?
+  private let orderOCRQueue = DispatchQueue(label: "agent_uncle.order_ocr", qos: .userInitiated)
   private var nativeMediaPicker: NativeMediaPicker?
 
   override func application(
@@ -20,6 +23,20 @@ import UserNotifications
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "PushNotifications") {
       PushNotifications.shared.attach(registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OrderPhotoOCR") {
+      let channel = FlutterMethodChannel(name: "agent_uncle/order_photo_ocr", binaryMessenger: registrar.messenger())
+      channel.setMethodCallHandler { [weak self] call, result in
+        guard call.method == "addresses" else { result(FlutterMethodNotImplemented); return }
+        guard let self, #available(iOS 16.0, *),
+              let data = (call.arguments as? FlutterStandardTypedData)?.data,
+              data.count <= 10 * 1024 * 1024 else { result([]); return }
+        let expires = DispatchTime.now() + .milliseconds(1800)
+        self.orderOCRQueue.async {
+          let hints = DispatchTime.now() < expires ? Self.orderPhotoAddresses(data) : []
+          DispatchQueue.main.async { result(hints) }
+        }
+      }
     }
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AppRelease") {
       let channel = FlutterMethodChannel(name: "agent_uncle/app_release", binaryMessenger: registrar.messenger())
@@ -75,6 +92,55 @@ import UserNotifications
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "NativeMediaPicker") {
       nativeMediaPicker = NativeMediaPicker.register(with: registrar)
     }
+  }
+
+  // Keep raw OCR entirely on-device. Only high-confidence address tokens and
+  // quantized positions leave the native layer; no file identity is consumed.
+  @available(iOS 16.0, *)
+  private static func orderPhotoAddresses(_ data: Data) -> [[String: Any]] {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          (props[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+          let w = props[kCGImagePropertyPixelWidth] as? Int,
+          let h = props[kCGImagePropertyPixelHeight] as? Int,
+          w > 0, h > 0, w <= 40_000_000 / h,
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 3000,
+            kCGImageSourceShouldCacheImmediately: true,
+          ] as CFDictionary),
+          let pattern = try? NSRegularExpression(
+            pattern: #"(?<![A-Z0-9])(?:B[1-9]|[1-9]|지하[1-9])(?:\s*층\s*|\s*-\s*|\s+)[A-Z가-힣]?\s*-?\s*[0-9]{1,4}(?:호)?(?![0-9])"#,
+            options: .caseInsensitive
+          ) else { return [] }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["ko-KR", "en-US"]
+    request.usesLanguageCorrection = false
+    do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) }
+    catch { return [] }
+    let catalog = ["APM", "누죤", "뉴존", "청평화", "남평화", "동평화", "제평",
+                   "제일평화", "광희", "디오트", "벨포스트", "테크노", "아트프라자",
+                   "디자이너클럽", "스튜디오W"]
+    var output: [[String: Any]] = []
+    for line in (request.results ?? []).sorted(by: { $0.boundingBox.midY > $1.boundingBox.midY }) {
+      guard output.count < 32, line.boundingBox.minY > 0.04, line.boundingBox.maxY < 0.97,
+            let candidate = line.topCandidates(1).first, candidate.confidence >= 0.86 else { continue }
+      let text = candidate.string.precomposedStringWithCompatibilityMapping.uppercased()
+      guard catalog.contains(where: { text.contains($0) }),
+            ["대납", "픽업", "반품", "교환", "취소", "방문", "추가"].contains(where: { text.contains($0) }) else { continue }
+      // Multi-address lines are left to the existing image model path.
+      let hits = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
+      guard hits.count == 1, let hit = hits.first,
+            let span = Range(hit.range, in: text) else { continue }
+      let box = (try? candidate.boundingBox(for: span))?.boundingBox ?? line.boundingBox
+      guard box.width > 0, box.height > 0 else { continue }
+      let x = Int((box.midX * 1000).rounded()), y = Int(((1 - box.midY) * 1000).rounded())
+      guard (0...1000).contains(x), (0...1000).contains(y) else { continue }
+      output.append(["address": String(text[span]), "x": x, "y": y])
+    }
+    return output
   }
 
   override func applicationWillTerminate(_ application: UIApplication) {

@@ -196,6 +196,13 @@ class _SummaryHomeState extends State<_SummaryHome> {
           if (!summary.rows.any((row) => row['source_id'] == source['id']))
             summary.sourceLabel(source['id']),
     ];
+    final uncertainAddresses = daily
+        .expand((s) => s.sources)
+        .where(
+          (source) =>
+              (source['notes'] as List).contains('사진의 일부 주소는 원본 대조가 필요함'),
+        )
+        .length;
     final now = DateTime.now();
     final time = history.updatedAt[day];
     String two(int value) => value.toString().padLeft(2, '0');
@@ -552,6 +559,8 @@ class _SummaryHomeState extends State<_SummaryHome> {
                   ],
                   if (daily.isNotEmpty && groups.isEmpty)
                     Text('확인된 주문 항목이 없어요.', style: type(16)),
+                  if (uncertainAddresses > 0)
+                    Text('일부 주소는 원본에서 확인해 주세요.', style: type(14, color: muted)),
                   for (final source in emptySources)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),

@@ -12,6 +12,8 @@ import {
 
 type Config = { projectUrl: string; publicKey: string; openaiKey: string };
 export const model = "gpt-5.4-mini-2026-03-17";
+export const terraComparisonModel = "gpt-6.1-terra";
+export type OrderSummaryModel = typeof model | typeof terraComparisonModel;
 // 사진 여러 장과 긴 구조화 출력은 25초를 넘겨 504가 났다 (2026-12-04 운영).
 // Supabase Edge 요청 유휴 한도 150초 안에서 오류 응답을 보낼 여유를 남긴다.
 export const defaultDeadlineMs = 120_000;
@@ -146,7 +148,12 @@ export function summaryHandler(
   deadlineMs = defaultDeadlineMs,
   reportInvalid: (entry: ResultDiagnostic) => void = (entry) =>
     console.warn(JSON.stringify(entry)),
+  // Server construction only: never select a model from HTTP headers or body.
+  serverModel: OrderSummaryModel = model,
 ) {
+  if (serverModel !== model && serverModel !== terraComparisonModel) {
+    throw new TypeError("Unsupported order summary model");
+  }
   return async (request: Request): Promise<Response> => {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers });
@@ -239,7 +246,10 @@ export function summaryHandler(
             authorization: "Bearer " + config.openaiKey,
           },
           body: JSON.stringify({
-            model,
+            model: serverModel,
+            ...(serverModel === terraComparisonModel
+              ? { reasoning: { effort: "low" } }
+              : {}),
             store: false,
             instructions,
             input: [{ role: "user", content }],

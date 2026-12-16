@@ -1,3 +1,11 @@
+import {
+  type AvailabilityReporter,
+  dependencyReason,
+  logUnavailable,
+  type Reason,
+  reportAvailability,
+  type Stage,
+} from "./availability.ts";
 import { photoBoothEvidence } from "./dongdaemun.ts";
 import { batchLimit, modelInput } from "./inputs.ts";
 import {
@@ -29,7 +37,7 @@ const headers = {
   "access-control-allow-methods": "POST, OPTIONS",
   "access-control-allow-headers":
     "authorization, apikey, content-type, x-client-info",
-  "access-control-expose-headers": "server-timing",
+  "access-control-expose-headers": "server-timing, x-order-summary-request-id",
   "cache-control": "no-store",
   "content-type": "application/json; charset=utf-8",
 };
@@ -160,6 +168,7 @@ export function summaryHandler(
   // Server construction only: never select a model from HTTP headers or body.
   serverModel: OrderSummaryModel = model,
   claimedWorker = false,
+  report503: AvailabilityReporter = reportAvailability,
 ) {
   if (serverModel !== model && serverModel !== terraComparisonModel) {
     throw new TypeError("Unsupported order summary model");
@@ -173,6 +182,17 @@ export function summaryHandler(
     }
     if (request.method !== "POST") return reply(405, { error: "method" });
     const startedAt = performance.now();
+    let failureStage: Stage = "config";
+    let failureReason: Reason = "server";
+    const unavailable = (response: Response) =>
+      logUnavailable(
+        response,
+        startedAt,
+        claimedWorker ? "worker" : "legacy",
+        failureStage,
+        failureReason,
+        report503,
+      );
     const stages = {
       auth: 0,
       input: 0,
@@ -229,17 +249,21 @@ export function summaryHandler(
           apikey: config.publicKey,
           authorization: "Bearer " + token,
         };
+        failureStage = "auth";
+        failureReason = "transport";
         const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
           headers: authHeaders,
           redirect: "error",
           signal,
         });
+        failureReason = dependencyReason(auth.status);
         if (!auth.ok) {
           throw new SummaryError(
             auth.status === 401 || auth.status === 403 ? 401 : 503,
             auth.status === 401 || auth.status === 403 ? "auth" : "unavailable",
           );
         }
+        failureReason = "server";
         const user = await jsonOf(auth, 64_000, signal);
         if (
           !record(user) || typeof user.id !== "string" ||
@@ -248,6 +272,8 @@ export function summaryHandler(
         ) throw new SummaryError(401, "auth");
 
         checkRequest();
+        failureStage = "quota";
+        failureReason = "transport";
         const quota = await send(
           new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
           {
@@ -258,7 +284,9 @@ export function summaryHandler(
             signal,
           },
         );
+        failureReason = dependencyReason(quota.status);
         if (!quota.ok) throw new SummaryError(503, "unavailable");
+        failureReason = "server";
         const allowed = await jsonOf(quota, 64, signal);
         if (allowed === false) throw new SummaryError(429, "rate_limited");
         if (allowed !== true) throw new SummaryError(503, "unavailable");
@@ -267,6 +295,8 @@ export function summaryHandler(
         checkRequest();
       }
 
+      failureStage = "unhandled";
+      failureReason = "server";
       checkpoint("auth", startedAt);
       const inputStarted = performance.now();
       let packet: unknown;
@@ -705,16 +735,13 @@ export function summaryHandler(
         });
       }
       if (e instanceof SummaryError) {
-        return reply(e.status, {
+        const response = reply(e.status, {
           error: e.code,
           ...(e.source ? { source: e.source } : {}),
         });
+        return e.status === 503 ? unavailable(response) : response;
       }
-      return diagnosed(503, { error: "unavailable" }, {
-        stage: "internal",
-        category: label(e instanceof Error ? e.name : typeof e),
-        path: "$",
-      });
+      return timed(unavailable(reply(503, { error: "unavailable" })));
     }
   };
 }

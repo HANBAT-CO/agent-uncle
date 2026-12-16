@@ -604,21 +604,54 @@ Deno.test("OpenAI 오류·미완료·예상 밖 예외는 고정 식별자만 �
     }]);
     assert.ok(!JSON.stringify(diagnostics).includes(marker));
   }
-  const diagnostics: unknown[] = [];
-  const handler = summaryHandler(
+  const authLog: unknown[] = [];
+  const quotaLog: unknown[] = [];
+  const authFailure = summaryHandler(
     config,
     () => {
       throw new TypeError(marker);
     },
     25000,
-    (e) => diagnostics.push(e),
+    undefined,
+    undefined,
+    false,
+    (event) => authLog.push(event),
   );
-  const response = await handler(request());
-  assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { error: "unavailable" });
-  assert.equal((diagnostics[0] as { stage: string }).stage, "internal");
-  assert.equal((diagnostics[0] as { category: string }).category, "TypeError");
-  assert.ok(!JSON.stringify(diagnostics).includes(marker));
+  const quotaFailure = summaryHandler(
+    config,
+    (url) =>
+      String(url).endsWith("/user")
+        ? ok(user)
+        : new Response(marker, { status: 403 }),
+    25000,
+    undefined,
+    undefined,
+    false,
+    (event) => quotaLog.push(event),
+  );
+  for (
+    const [handler, log, stage, reason] of [
+      [authFailure, authLog, "auth", "transport"],
+      [quotaFailure, quotaLog, "quota", "denied"],
+    ] as const
+  ) {
+    const response = await handler(request());
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "unavailable" });
+    const id = response.headers.get("x-order-summary-request-id")!;
+    assert.match(id, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(log, [{
+      event: "order_summary_unavailable",
+      route: "legacy",
+      stage,
+      reason,
+      status: 503,
+      request_id: id,
+      elapsed_ms: (log[0] as { elapsed_ms: number }).elapsed_ms,
+    }]);
+    assert.ok((log[0] as { elapsed_ms: number }).elapsed_ms >= 0);
+    assert.ok(!JSON.stringify(log).includes(marker));
+  }
 });
 
 function denseResult(ids: string[], perImage: number) {

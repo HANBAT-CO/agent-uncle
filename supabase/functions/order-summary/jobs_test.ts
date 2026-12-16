@@ -291,3 +291,41 @@ Deno.test("flag-off schedule proof is authenticated, expires, and cannot claim w
   assert.equal(health.headers.get("x-order-summary-jobs"), null);
   assert.equal(downstream, 0);
 });
+
+Deno.test("503 identifies durable auth, intake and status without exposing dependency bodies", async () => {
+  const marker = "sensitive fixture marker";
+  for (
+    const [stage, packet] of [
+      ["auth", { job_op: "latest" }],
+      ["intake", { job_op: "start", key, groups: [[image("p1")]] }],
+      ["status", { job_op: "status", id }],
+    ] as const
+  ) {
+    const log: unknown[] = [];
+    const notUsed = () => {
+      throw Error("must not handle this route");
+    };
+    const h = orderJobsRouter(config, notUsed, notUsed, (url) => {
+      if (String(url).endsWith("/auth/v1/user") && stage !== "auth") {
+        return Response.json({ id: actor, role: "authenticated" });
+      }
+      return new Response(marker, { status: 500 });
+    }, (event) => log.push(event));
+    const response = await h(req(packet));
+    assert.equal(response.status, 503);
+    assert.deepEqual(await response.json(), { error: "unavailable" });
+    const idHeader = response.headers.get("x-order-summary-request-id")!;
+    assert.match(idHeader, /^[a-f0-9-]{36}$/);
+    const elapsed_ms = (log[0] as { elapsed_ms: number }).elapsed_ms;
+    assert.ok(elapsed_ms >= 0);
+    assert.deepEqual(log, [{
+      event: "order_summary_unavailable",
+      route: "durable",
+      stage,
+      reason: "upstream",
+      status: 503,
+      request_id: idHeader,
+      elapsed_ms,
+    }]);
+  }
+});

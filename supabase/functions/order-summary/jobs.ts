@@ -1,4 +1,12 @@
 import {
+  type AvailabilityReporter,
+  dependencyReason,
+  logUnavailable,
+  type Reason,
+  reportAvailability,
+  type Stage,
+} from "./availability.ts";
+import {
   readLimited,
   record,
   SummaryError,
@@ -19,7 +27,7 @@ const headers = {
     "authorization, apikey, content-type, x-client-info, x-order-summary-job",
   "access-control-allow-methods": "POST, OPTIONS",
   "access-control-expose-headers":
-    "x-order-summary-jobs, x-order-summary-ocr, server-timing",
+    "x-order-summary-jobs, x-order-summary-ocr, server-timing, x-order-summary-request-id",
   "cache-control": "no-store",
   "content-type": "application/json; charset=utf-8",
 };
@@ -135,30 +143,10 @@ export function orderJobsRouter(
   legacy: Runner,
   claimed: Runner,
   send: Send = fetch,
+  report503: AvailabilityReporter = reportAvailability,
 ) {
   const workerConfigured = !!config.serviceKey && config.workerKey.length >= 32;
   const enabled = config.enabled && workerConfigured;
-  const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
-    const response = await send(
-      new URL(
-        "/rest/v1/rpc/order_summary_job_" + name + "_v1",
-        config.projectUrl,
-      ),
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          apikey: config.serviceKey,
-          authorization: "Bearer " + config.serviceKey,
-        },
-        redirect: "error",
-        signal,
-        body: JSON.stringify(body),
-      },
-    );
-    if (!response.ok) throw new SummaryError(503, "unavailable");
-    return await decode(response, scopeLimit + 2_000_000, signal);
-  };
   return async (request: Request): Promise<Response> => {
     if (request.method === "OPTIONS") {
       return new Response(null, {
@@ -174,9 +162,54 @@ export function orderJobsRouter(
     if (!worker && request.headers.get("x-order-summary-job") !== "1") {
       return await legacy(request);
     }
+    const startedAt = performance.now();
+    let failureStage: Stage = "config";
+    let failureReason: Reason = "server";
+    let activeSignal: AbortSignal | undefined;
+    const unavailable = (response: Response) =>
+      logUnavailable(
+        response,
+        startedAt,
+        worker ? "worker" : "durable",
+        failureStage,
+        activeSignal?.aborted ? "timeout" : failureReason,
+        report503,
+      );
+    const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
+      activeSignal = signal;
+      failureReason = "transport";
+      const response = await send(
+        new URL(
+          "/rest/v1/rpc/order_summary_job_" + name + "_v1",
+          config.projectUrl,
+        ),
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            apikey: config.serviceKey,
+            authorization: "Bearer " + config.serviceKey,
+          },
+          redirect: "error",
+          signal,
+          body: JSON.stringify(body),
+        },
+      );
+      failureReason = dependencyReason(response.status);
+      if (!response.ok) throw new SummaryError(503, "unavailable");
+      failureReason = "server";
+      return await decode(response, scopeLimit + 2_000_000, signal);
+    };
     if (request.method !== "POST") return reply(405, { error: "method" });
     if (!enabled && (!worker || !workerConfigured)) {
-      return reply(503, { error: "unavailable" });
+      const response = reply(503, { error: "unavailable" });
+      // Disabled-job probes without a caller must not amplify log volume.
+      return !worker &&
+          /^Bearer [^\s,]{1,8192}$/u.test(
+            request.headers.get("authorization") ?? "",
+          )
+        ? unavailable(response)
+        : response;
     }
     try {
       if (worker) {
@@ -190,6 +223,7 @@ export function orderJobsRouter(
         if (!enabled) return reply(200, { state: "ready_no_intake" });
         // No client request owns this clock tick. A failed/unknown
         // acknowledgment never silently runs the same model call again.
+        failureStage = "claim";
         const lease = await rpc("claim", {}, AbortSignal.timeout(8_000));
         if (lease === null) return reply(200, { state: "idle" });
         if (
@@ -218,6 +252,7 @@ export function orderJobsRouter(
             output = validated(candidate, sourceIds);
           }
         } catch { /* only persist state; never log data or auto-replay */ }
+        failureStage = "finish";
         const committed = await rpc("finish", {
           job_id: lease.job,
           seq: lease.ordinal,
@@ -238,6 +273,9 @@ export function orderJobsRouter(
       if (!/^Bearer [^\s,]{1,8192}$/u.test(authHeader)) {
         return reply(401, { error: "auth" });
       }
+      activeSignal = signal;
+      failureStage = "auth";
+      failureReason = "transport";
       const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
         headers: { apikey: config.publicKey, authorization: authHeader },
         redirect: "error",
@@ -246,7 +284,9 @@ export function orderJobsRouter(
       if (auth.status === 401 || auth.status === 403) {
         return reply(401, { error: "auth" });
       }
+      failureReason = dependencyReason(auth.status);
       if (!auth.ok) throw new SummaryError(503, "unavailable");
+      failureReason = "server";
       const user = await decode(auth, 64_000, signal);
       if (
         !record(user) || typeof user.id !== "string" || !uuid.test(user.id) ||
@@ -258,6 +298,7 @@ export function orderJobsRouter(
       ) {
         return reply(415, { error: "input" });
       }
+      failureStage = "unhandled";
       const packet = await decode(request, scopeLimit, signal).catch(
         (error) => {
           if (error instanceof SummaryError) throw error;
@@ -268,6 +309,7 @@ export function orderJobsRouter(
         return reply(400, { error: "input" });
       }
       let body: unknown;
+      failureStage = packet.job_op === "start" ? "intake" : "status";
       if (packet.job_op === "start") {
         if (
           Object.keys(packet).length !== 3 || typeof packet.key !== "string" ||
@@ -320,9 +362,10 @@ export function orderJobsRouter(
       }
       return reply(packet.job_op === "start" ? 202 : 200, publicSnapshot(raw));
     } catch (error) {
-      return error instanceof SummaryError
+      const response = error instanceof SummaryError
         ? reply(error.status, { error: error.code })
         : reply(503, { error: "unavailable" });
+      return response.status === 503 ? unavailable(response) : response;
     }
   };
 }

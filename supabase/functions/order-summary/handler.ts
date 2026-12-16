@@ -155,6 +155,7 @@ export function summaryHandler(
     console.warn(JSON.stringify(entry)),
   // Server construction only: never select a model from HTTP headers or body.
   serverModel: OrderSummaryModel = model,
+  claimedWorker = false,
 ) {
   if (serverModel !== model && serverModel !== terraComparisonModel) {
     throw new TypeError("Unsupported order summary model");
@@ -199,59 +200,68 @@ export function summaryHandler(
     const signal = AbortSignal.any([deadline, request.signal]);
     let splitExhausted = false;
     try {
-      const token = /^Bearer ([^\s,]{1,8192})$/i.exec(
-        request.headers.get("authorization") ?? "",
-      )?.[1];
-      if (!token) throw new SummaryError(401, "auth");
-      if (!config.projectUrl || !config.publicKey || !config.openaiKey) {
-        throw new SummaryError(503, "unavailable");
-      }
-      const authHeaders = {
-        apikey: config.publicKey,
-        authorization: "Bearer " + token,
-      };
-      const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
-        headers: authHeaders,
-        redirect: "error",
-        signal,
-      });
-      if (!auth.ok) {
-        throw new SummaryError(
-          auth.status === 401 || auth.status === 403 ? 401 : 503,
-          auth.status === 401 || auth.status === 403 ? "auth" : "unavailable",
-        );
-      }
-      const user = await jsonOf(auth, 64_000, signal);
-      if (
-        !record(user) || typeof user.id !== "string" ||
-        !/^[0-9a-f-]{36}$/i.test(user.id) ||
-        user.role !== "authenticated" || user.is_anonymous === true
-      ) throw new SummaryError(401, "auth");
-
-      if (
-        request.headers.get("content-type")?.split(";")[0].trim() !==
-          "application/json"
-      ) {
-        throw new SummaryError(415, "input");
-      }
       const max = Math.ceil(batchLimit / 3) * 4 + 100000;
-      if (Number(request.headers.get("content-length")) > max) {
-        throw new SummaryError(413, "too_large");
-      }
-      const quota = await send(
-        new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
-        {
-          method: "POST",
-          headers: { ...authHeaders, "content-type": "application/json" },
-          body: "{}",
+      const checkRequest = () => {
+        if (
+          request.headers.get("content-type")?.split(";")[0].trim() !==
+            "application/json"
+        ) {
+          throw new SummaryError(415, "input");
+        }
+        if (Number(request.headers.get("content-length")) > max) {
+          throw new SummaryError(413, "too_large");
+        }
+      };
+      // Only the authenticated server router can construct a claimed worker handler.
+      if (!claimedWorker) {
+        const token = /^Bearer ([^\s,]{1,8192})$/i.exec(
+          request.headers.get("authorization") ?? "",
+        )?.[1];
+        if (!token) throw new SummaryError(401, "auth");
+        if (!config.projectUrl || !config.publicKey || !config.openaiKey) {
+          throw new SummaryError(503, "unavailable");
+        }
+        const authHeaders = {
+          apikey: config.publicKey,
+          authorization: "Bearer " + token,
+        };
+        const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
+          headers: authHeaders,
           redirect: "error",
           signal,
-        },
-      );
-      if (!quota.ok) throw new SummaryError(503, "unavailable");
-      const allowed = await jsonOf(quota, 64, signal);
-      if (allowed === false) throw new SummaryError(429, "rate_limited");
-      if (allowed !== true) throw new SummaryError(503, "unavailable");
+        });
+        if (!auth.ok) {
+          throw new SummaryError(
+            auth.status === 401 || auth.status === 403 ? 401 : 503,
+            auth.status === 401 || auth.status === 403 ? "auth" : "unavailable",
+          );
+        }
+        const user = await jsonOf(auth, 64_000, signal);
+        if (
+          !record(user) || typeof user.id !== "string" ||
+          !/^[0-9a-f-]{36}$/i.test(user.id) ||
+          user.role !== "authenticated" || user.is_anonymous === true
+        ) throw new SummaryError(401, "auth");
+
+        checkRequest();
+        const quota = await send(
+          new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
+          {
+            method: "POST",
+            headers: { ...authHeaders, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal,
+          },
+        );
+        if (!quota.ok) throw new SummaryError(503, "unavailable");
+        const allowed = await jsonOf(quota, 64, signal);
+        if (allowed === false) throw new SummaryError(429, "rate_limited");
+        if (allowed !== true) throw new SummaryError(503, "unavailable");
+      } else {
+        if (!config.openaiKey) throw new SummaryError(503, "unavailable");
+        checkRequest();
+      }
 
       checkpoint("auth", startedAt);
       const inputStarted = performance.now();

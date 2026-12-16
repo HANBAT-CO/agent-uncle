@@ -1,0 +1,338 @@
+import {
+  readLimited,
+  record,
+  SummaryError,
+  validated,
+  version,
+} from "./contract.ts";
+import { batchLimit, modelInput } from "./inputs.ts";
+
+type Send = (
+  url: string | URL,
+  init: RequestInit,
+) => Response | Promise<Response>;
+type Runner = (request: Request) => Response | Promise<Response>;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const headers = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-headers":
+    "authorization, apikey, content-type, x-client-info, x-order-summary-job",
+  "access-control-allow-methods": "POST, OPTIONS",
+  "access-control-expose-headers":
+    "x-order-summary-jobs, x-order-summary-ocr, server-timing",
+  "cache-control": "no-store",
+  "content-type": "application/json; charset=utf-8",
+};
+const reply = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers });
+const decode = async (
+  req: Request | Response,
+  max: number,
+  signal: AbortSignal,
+) =>
+  JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      await readLimited(req.body, max, signal),
+    ),
+  );
+const scopeLimit = Math.ceil(batchLimit / 3) * 4 + 100_000;
+const sourceKey = /^[\w-]{1,64}$/u;
+
+async function checkedGroups(groups: unknown) {
+  if (!Array.isArray(groups) || groups.length < 1 || groups.length > 5) {
+    throw new SummaryError(400, "input");
+  }
+  const pending: { id: string; mime: string; data: string }[][] = [];
+  const sources: string[] = [];
+  let bytes = 0;
+  for (const raw of groups) {
+    if (!Array.isArray(raw) || !raw.length || raw.length > 4) {
+      throw new SummaryError(400, "input");
+    }
+    const group = [];
+    for (const file of raw) {
+      if (
+        !record(file) || typeof file.id !== "string" ||
+        typeof file.mime !== "string" ||
+        typeof file.data !== "string" || Object.keys(file).length !== 3 ||
+        !sourceKey.test(file.id) || sources.includes(file.id)
+      ) throw new SummaryError(400, "input");
+      bytes += file.data.length / 4 * 3 -
+        (file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0);
+      if (bytes > batchLimit) throw new SummaryError(413, "too_large");
+      sources.push(file.id);
+      group.push({ id: file.id, mime: file.mime, data: file.data });
+    }
+    // Validate bytes/workbook/pixels using the production limits before accepting.
+    // Derived OCR and filenames are deliberately not accepted on this route.
+    await modelInput(group);
+    pending.push(group);
+  }
+  if (sources.length > 20) throw new SummaryError(400, "input");
+  return { groups: pending, sources };
+}
+function publicSnapshot(raw: unknown) {
+  if (
+    !record(raw) || typeof raw.id !== "string" || !uuid.test(raw.id) ||
+    typeof raw.state !== "string" ||
+    !["queued", "running", "needs_review", "complete"].includes(raw.state) ||
+    !Number.isInteger(raw.completed) || !Number.isInteger(raw.total) ||
+    !Array.isArray(raw.source_ids) ||
+    raw.source_ids.some((id) =>
+      typeof id !== "string" || !sourceKey.test(id)
+    ) ||
+    raw.total !== raw.source_ids.length ||
+    new Set(raw.source_ids).size !== raw.source_ids.length ||
+    Number(raw.completed) < 0 || Number(raw.completed) > Number(raw.total) ||
+    raw.source_ids.length < 1 || raw.source_ids.length > 20
+  ) throw new SummaryError(503, "unavailable");
+  const result = {
+    id: raw.id,
+    state: raw.state,
+    completed: raw.completed,
+    total: raw.total,
+    source_ids: raw.source_ids,
+    retryable: raw.retryable === true,
+  };
+  if (raw.state !== "complete") return result;
+  if (
+    !Array.isArray(raw.parts) || raw.parts.length < 1 || raw.parts.length > 5 ||
+    raw.completed !== raw.total
+  ) {
+    return { ...result, state: "needs_review", retryable: false };
+  }
+  const sources = [], rows = [];
+  for (const p of raw.parts) {
+    if (
+      !record(p) || p.version !== version || !Array.isArray(p.sources) ||
+      !Array.isArray(p.rows)
+    ) {
+      return { ...result, state: "needs_review", retryable: false };
+    }
+    sources.push(...p.sources);
+    rows.push(...p.rows);
+  }
+  try {
+    const verified = {
+      ...result,
+      result: validated({ version, sources, rows }, raw.source_ids),
+    };
+    if (
+      new TextEncoder().encode(JSON.stringify(verified)).length <= 1_950_000
+    ) return verified;
+  } catch { /* Invalid aggregate is never presented as a final order. */ }
+  return { ...result, state: "needs_review", retryable: false };
+}
+
+export function orderJobsRouter(
+  config: {
+    projectUrl: string;
+    publicKey: string;
+    serviceKey: string;
+    workerKey: string;
+    enabled: boolean;
+  },
+  legacy: Runner,
+  claimed: Runner,
+  send: Send = fetch,
+) {
+  const enabled = config.enabled && !!config.serviceKey &&
+    config.workerKey.length >= 32;
+  const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
+    const response = await send(
+      new URL(
+        "/rest/v1/rpc/order_summary_job_" + name + "_v1",
+        config.projectUrl,
+      ),
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          apikey: config.serviceKey,
+          authorization: "Bearer " + config.serviceKey,
+        },
+        redirect: "error",
+        signal,
+        body: JSON.stringify(body),
+      },
+    );
+    if (!response.ok) throw new SummaryError(503, "unavailable");
+    return await decode(response, scopeLimit + 2_000_000, signal);
+  };
+  return async (request: Request): Promise<Response> => {
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...headers,
+          "x-order-summary-ocr": "1",
+          ...(enabled ? { "x-order-summary-jobs": "1" } : {}),
+        },
+      });
+    }
+    const worker = new URL(request.url).searchParams.get("worker") === "1";
+    if (!worker && request.headers.get("x-order-summary-job") !== "1") {
+      return await legacy(request);
+    }
+    if (request.method !== "POST") return reply(405, { error: "method" });
+    if (!enabled) return reply(503, { error: "unavailable" });
+    try {
+      if (worker) {
+        if (
+          !(await sameSecret(
+            request.headers.get("x-order-summary-worker") ?? "",
+            config.workerKey,
+          ))
+        ) {
+          return reply(401, { error: "auth" });
+        }
+        // No client request owns this clock tick. A failed/unknown
+        // acknowledgment never silently runs the same model call again.
+        const lease = await rpc("claim", {}, AbortSignal.timeout(8_000));
+        if (lease === null) return reply(200, { state: "idle" });
+        if (
+          !record(lease) || typeof lease.job !== "string" ||
+          !uuid.test(lease.job) ||
+          typeof lease.lease !== "string" || !uuid.test(lease.lease) ||
+          !Number.isInteger(lease.ordinal) ||
+          !Array.isArray(lease.packet)
+        ) throw new SummaryError(503, "unavailable");
+        let output: unknown = null;
+        try {
+          const task = await claimed(
+            new Request("https://order-summary.internal/task", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ version, files: lease.packet }),
+            }),
+          );
+          if (task.ok) {
+            const candidate = await decode(
+              task,
+              2_000_000,
+              AbortSignal.timeout(4_000),
+            );
+            const sourceIds = lease.packet.map((f) => f.id);
+            output = validated(candidate, sourceIds);
+          }
+        } catch { /* only persist state; never log data or auto-replay */ }
+        const committed = await rpc("finish", {
+          job_id: lease.job,
+          seq: lease.ordinal,
+          lease_id: lease.lease,
+          output,
+        }, AbortSignal.timeout(6_000));
+        return reply(200, {
+          state: committed === true
+            ? (output ? "saved" : "needs_review")
+            : "lease_lost",
+        });
+      }
+      const signal = AbortSignal.any([
+        request.signal,
+        AbortSignal.timeout(25_000),
+      ]);
+      const authHeader = request.headers.get("authorization") ?? "";
+      if (!/^Bearer [^\s,]{1,8192}$/u.test(authHeader)) {
+        return reply(401, { error: "auth" });
+      }
+      const auth = await send(new URL("/auth/v1/user", config.projectUrl), {
+        headers: { apikey: config.publicKey, authorization: authHeader },
+        redirect: "error",
+        signal,
+      });
+      if (auth.status === 401 || auth.status === 403) {
+        return reply(401, { error: "auth" });
+      }
+      if (!auth.ok) throw new SummaryError(503, "unavailable");
+      const user = await decode(auth, 64_000, signal);
+      if (
+        !record(user) || typeof user.id !== "string" || !uuid.test(user.id) ||
+        user.role !== "authenticated" || user.is_anonymous === true
+      ) return reply(401, { error: "auth" });
+      if (
+        request.headers.get("content-type")?.split(";")[0].trim() !==
+          "application/json"
+      ) {
+        return reply(415, { error: "input" });
+      }
+      const packet = await decode(request, scopeLimit, signal).catch(
+        (error) => {
+          if (error instanceof SummaryError) throw error;
+          throw new SummaryError(400, "input");
+        },
+      );
+      if (!record(packet) || typeof packet.job_op !== "string") {
+        return reply(400, { error: "input" });
+      }
+      let body: unknown;
+      if (packet.job_op === "start") {
+        if (
+          Object.keys(packet).length !== 3 || typeof packet.key !== "string" ||
+          !uuid.test(packet.key)
+        ) {
+          return reply(400, { error: "input" });
+        }
+        const clean = await checkedGroups(packet.groups);
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(JSON.stringify(clean.groups)),
+        );
+        signal.throwIfAborted();
+        body = {
+          actor: user.id,
+          operation: "start",
+          client_key: packet.key,
+          payload_digest: Array.from(
+            new Uint8Array(digest),
+            (v) => v.toString(16).padStart(2, "0"),
+          ).join(""),
+          ...clean,
+        };
+      } else if (
+        packet.job_op === "latest" && Object.keys(packet).length === 1
+      ) {
+        body = { actor: user.id, operation: "latest" };
+      } else if (
+        ["status", "retry"].includes(packet.job_op) &&
+        Object.keys(packet).length === 2 &&
+        typeof packet.id === "string" && uuid.test(packet.id)
+      ) {
+        body = { actor: user.id, operation: packet.job_op, job_id: packet.id };
+      } else return reply(400, { error: "input" });
+      const raw = await rpc("user", body, signal);
+      if (record(raw) && typeof raw.error === "string") {
+        switch (raw.error) {
+          case "auth":
+            return reply(401, { error: "auth" });
+          case "input":
+            return reply(400, { error: "input" });
+          case "not_found":
+            return reply(404, { error: "not_found" });
+          case "busy":
+            return reply(409, { error: "busy" });
+          case "conflict":
+            return reply(409, { error: "conflict" });
+        }
+        throw new SummaryError(503, "unavailable");
+      }
+      return reply(packet.job_op === "start" ? 202 : 200, publicSnapshot(raw));
+    } catch (error) {
+      return error instanceof SummaryError
+        ? reply(error.status, { error: error.code })
+        : reply(503, { error: "unavailable" });
+    }
+  };
+}
+
+async function sameSecret(given: string, expected: string) {
+  if (given.length > 512) return false;
+  const digest = async (s: string) =>
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)),
+    );
+  const [a, b] = await Promise.all([digest(given), digest(expected)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}

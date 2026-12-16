@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { version } from "./contract.ts";
+import { orderJobsRouter } from "./jobs.ts";
+import { summaryHandler } from "./handler.ts";
+
+const photo = Buffer.from(
+  await Deno.readFile(
+    new URL(
+      "../../../test/fixtures/synthetic-order.png",
+      import.meta.url,
+    ),
+  ),
+).toString("base64");
+const document = async () =>
+  JSON.parse(
+    await Deno.readTextFile(
+      new URL(
+        "../../../test/fixtures/order_summary_response.json",
+        import.meta.url,
+      ),
+    ),
+  );
+const id = "11111111-1111-4111-8111-111111111111";
+const actor = "22222222-2222-4222-8222-222222222222";
+const leaseId = "33333333-3333-4333-8333-333333333333";
+const key = "44444444-4444-4444-8444-444444444444";
+const workerKey = "test-worker-fixture-prefix-0123456789";
+const config = {
+  enabled: true,
+  projectUrl: "https://test.invalid",
+  publicKey: "stub",
+  serviceKey: "fixture-service",
+  workerKey,
+};
+const req = (packet: unknown, extra: Record<string, string> = {}) =>
+  new Request("https://test.invalid/functions/v1/order-summary", {
+    method: "POST",
+    headers: {
+      "authorization": "Bearer fixture-user",
+      "content-type": "application/json",
+      "x-order-summary-job": "1",
+      ...extra,
+    },
+    body: JSON.stringify(packet),
+  });
+const image = (id: string) => ({ id, mime: "image/png", data: photo });
+const worker = (key: string) =>
+  new Request("https://test.invalid/functions/v1/order-summary?worker=1", {
+    method: "POST",
+    headers: { "x-order-summary-worker": key },
+  });
+Deno.test("기능 광고, 기존 동기 경로 유지, 인증 검증 및 동일 키의 순서 보존", async () => {
+  let legacyCalls = 0, workerCalls = 0, rpcCalls = 0;
+  const h = orderJobsRouter(config, () => {
+    legacyCalls++;
+    return Response.json({ legacy: true });
+  }, () => {
+    workerCalls++;
+    throw Error("A user must never process jobs");
+  }, (url, options) => {
+    if (String(url).endsWith("/auth/v1/user")) {
+      assert.equal(
+        new Headers(options.headers).get("authorization"),
+        "Bearer fixture-user",
+      );
+      return Response.json({
+        id: actor,
+        role: "authenticated",
+        is_anonymous: false,
+      });
+    }
+    assert(String(url).endsWith("order_summary_job_user_v1"));
+    rpcCalls++;
+    const args = JSON.parse(String(options.body));
+    assert.equal(args.actor, actor);
+    assert.equal(args.operation, "start");
+    assert.equal(args.client_key, key);
+    assert.match(args.payload_digest, /^[0-9a-f]{64}$/);
+    assert.deepEqual(args.sources, ["p1", "p2"]);
+    assert.deepEqual(args.groups, [[image("p1")], [image("p2")]]);
+    return Response.json({
+      id,
+      state: "queued",
+      completed: 0,
+      total: 2,
+      source_ids: ["p1", "p2"],
+      retryable: false,
+      packet: "do-not-return",
+    });
+  });
+  const preflight = await h(
+    new Request("https://test.invalid", { method: "OPTIONS" }),
+  );
+  assert.equal(preflight.headers.get("x-order-summary-jobs"), "1");
+  const old = await h(new Request("https://test.invalid", { method: "POST" }));
+  assert.equal((await old.json()).legacy, true);
+  const response = await h(
+    req({ job_op: "start", key, groups: [[image("p1")], [image("p2")]] }),
+  );
+  assert.equal(response.status, 202);
+  assert(!("packet" in await response.json()));
+  assert.equal(
+    (await h(
+      req({ job_op: "start", key, groups: [[image("p1")], [image("p1")]] }),
+    )).status,
+    400,
+  );
+  assert.equal(
+    (await h(
+      req({ job_op: "start", key, groups: [[{ ...image("p1"), ocr: [] }]] }),
+    )).status,
+    400,
+  );
+  assert.equal(
+    (await h(req({ job_op: "start", key, groups: [[image("p1")]], actor })))
+      .status,
+    400,
+  );
+  assert.equal((await h(worker("bad-key"))).status, 401);
+  assert.equal(workerCalls, 0);
+  assert.equal(rpcCalls, 1);
+  assert.equal(legacyCalls, 1);
+});
+
+Deno.test("protected tick processes the existing context extractor and persists before acknowledging", async () => {
+  let providerCalls = 0, finish = 0;
+  const group = [image("p1")];
+  const fake = await document();
+  fake.sources[0].id = "p1";
+  fake.sources[0].layout = "invoice";
+  fake.messages = [];
+  fake.rows = fake.rows.map((r: Record<string, unknown>) => ({
+    ...r,
+    source_id: "p1",
+    market: null,
+  }));
+  const claimed = summaryHandler(
+    { ...config, openaiKey: "fixture" },
+    (url, opts) => {
+      assert.equal(url, "https://api.openai.com/v1/responses");
+      const body = JSON.parse(String(opts.body));
+      assert.equal(body.text.format.name, "order_summary_photo_context_v1");
+      providerCalls++;
+      return Response.json({
+        status: "completed",
+        output: [{
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: JSON.stringify(fake) }],
+        }],
+      });
+    },
+    undefined,
+    () => {},
+    undefined,
+    true,
+  );
+  const h = orderJobsRouter(
+    config,
+    () => {
+      throw Error("legacy unused");
+    },
+    claimed,
+    (url, opts) => {
+      if (String(url).endsWith("claim_v1")) {
+        return Response.json({
+          job: id,
+          ordinal: 1,
+          lease: leaseId,
+          packet: group,
+        });
+      }
+      const body = JSON.parse(String(opts.body));
+      assert(String(url).endsWith("finish_v1"));
+      assert.equal(body.job_id, id);
+      assert.equal(body.lease_id, leaseId);
+      assert.equal(body.output.sources[0].id, "p1");
+      assert.equal(body.output.rows.length, 3);
+      finish++;
+      return Response.json(true);
+    },
+  );
+  const response = await h(worker(workerKey));
+  assert.deepEqual(await response.json(), { state: "saved" });
+  assert.equal(providerCalls, 1);
+  assert.equal(finish, 1);
+});
+
+Deno.test("unknown or wrong cohort does not publish partial rows or rerun the worker", async () => {
+  let providerCalls = 0, jobCalls = 0;
+  const h = orderJobsRouter(config, () => Response.json({}), () => {
+    providerCalls++;
+    return Response.json({
+      version,
+      sources: [{ id: "wrong", notes: ["none"] }],
+      rows: [],
+    });
+  }, (url, opts) => {
+    if (String(url).endsWith("/auth/v1/user")) {
+      return Response.json({
+        id: actor,
+        role: "authenticated",
+        is_anonymous: false,
+      });
+    }
+    if (String(url).endsWith("claim_v1")) {
+      return Response.json({
+        job: id,
+        ordinal: 1,
+        lease: leaseId,
+        packet: [image("p1")],
+      });
+    }
+    if (String(url).endsWith("finish_v1")) {
+      assert.equal(JSON.parse(String(opts.body)).output, null);
+      return Response.json(true);
+    }
+    jobCalls++;
+    return Response.json({
+      id,
+      state: jobCalls === 1 ? "needs_review" : "complete",
+      completed: jobCalls === 1 ? 9 : 12,
+      total: 12,
+      source_ids: Array.from({ length: 12 }, (_, i) => "p" + i),
+      retryable: jobCalls === 1,
+      parts: [{
+        version,
+        sources: [{ id: "wrong", notes: ["none"] }],
+        rows: [],
+      }],
+    });
+  });
+  assert.deepEqual(await (await h(worker(workerKey))).json(), {
+    state: "needs_review",
+  });
+  assert.equal(providerCalls, 1);
+  const partial = await (await h(req({ job_op: "latest" }))).json();
+  assert.equal(partial.completed, 9);
+  assert(!("parts" in partial) && !("result" in partial));
+  const malformed = await (await h(req({ job_op: "status", id }))).json();
+  assert.equal(malformed.state, "needs_review");
+  assert.equal(malformed.retryable, false);
+  assert(!("result" in malformed));
+  assert.equal(providerCalls, 1);
+});

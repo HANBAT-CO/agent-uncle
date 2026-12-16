@@ -1,3 +1,4 @@
+import { orderJobsRouter } from "./jobs.ts";
 import { summaryHandler } from "./handler.ts";
 
 function publicKey(): string {
@@ -13,8 +14,18 @@ function publicKey(): string {
   }
 }
 
-Deno.serve(summaryHandler({
+const base = {
   projectUrl: Deno.env.get("SUPABASE_URL") ?? "",
   publicKey: publicKey(),
   openaiKey: Deno.env.get("OPENAI_API_KEY") ?? "",
-}));
+};
+Deno.serve(orderJobsRouter(
+  {
+    ...base,
+    serviceKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+    workerKey: Deno.env.get("ORDER_SUMMARY_JOB_WORKER_KEY") ?? "",
+    enabled: Deno.env.get("ORDER_SUMMARY_JOBS_ENABLED") === "1",
+  },
+  summaryHandler(base),
+  summaryHandler(base, undefined, undefined, undefined, undefined, true),
+));

@@ -41,6 +41,7 @@ class _ImportDialogState extends State<ImportDialog> {
   bool _jobs = false, _durable = false, _retryable = false;
   int _durableTotal = 0;
   String? _retryJobId;
+  List<String> _reviewSources = const [];
   Future<bool>? _jobCapability;
   Animation<double>? _entry;
   VoidCallback? _autoPick;
@@ -322,6 +323,7 @@ class _ImportDialogState extends State<ImportDialog> {
     setState(() {
       loading = _durable = true;
       _retryable = false;
+      _reviewSources = const [];
       _durableTotal = inputs.length;
       _analyzedFiles = 0;
       notice = null;
@@ -349,6 +351,7 @@ class _ImportDialogState extends State<ImportDialog> {
           loading = _durable = false;
           _retryable = e is SummaryFailure && e.jobRetryable;
           _retryJobId = e is SummaryFailure ? e.jobId : null;
+          _reviewSources = e is SummaryFailure ? e.reviewSources : const [];
           notice = e is SummaryFailure
               ? e.message
               : inputs.isNotEmpty
@@ -495,12 +498,28 @@ class _ImportDialogState extends State<ImportDialog> {
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
-              if (_jobs)
+              if (_jobs && (_retryable || _reviewSources.isEmpty))
                 SummaryButton(
-                  _retryable ? '미완료 묶음 다시 분석' : '이전 분석 이어보기',
+                  _retryable
+                      ? _reviewSources.isEmpty
+                            ? '미완료 묶음 다시 분석'
+                            : '미확인 파일 다시 분석'
+                      : '이전 분석 이어보기',
                   outline: true,
                   onTap: () => _resumeDurable(retry: _retryable),
                 ),
+              if (_reviewSources.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text('원본에서 확인할 파일', style: type(14, bold: true)),
+                for (final label in _reviewSources)
+                  Text(label, style: type(14, color: muted)),
+                if (!_retryable)
+                  Text(
+                    '자동 분석이 끝났어요. 위 원본은 직접 확인해 주세요.',
+                    style: type(13, color: muted),
+                  ),
+                const SizedBox(height: 8),
+              ],
               if (files.isEmpty) ...[
                 Center(
                   child: Semantics(

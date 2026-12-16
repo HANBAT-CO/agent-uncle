@@ -83,6 +83,7 @@ class SummaryFailure implements Exception {
     this.jobId,
     this.authenticationFailed = false,
     this.sessionExpired = false,
+    this.reviewSources = const [],
   });
   final String message;
   final String? source;
@@ -90,6 +91,7 @@ class SummaryFailure implements Exception {
   final int completedFiles;
   final bool jobRetryable;
   final String? jobId;
+  final List<String> reviewSources;
 }
 
 class OrderFile {
@@ -237,7 +239,7 @@ class ProjectSummaryTransport implements SummaryTransport {
   final bool enableJobs;
   final Duration jobPollInterval;
   List<OrderFile> _jobUploads = [];
-  String? _jobKey;
+  String? _jobKey, _jobUploadsId;
   Uri get _jobUri => project.resolve('/functions/v1/order-summary');
 
   Future<bool> supportsJobs() async {
@@ -358,6 +360,7 @@ class ProjectSummaryTransport implements SummaryTransport {
           _jobKey =
               '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
           _jobUploads = List.of(files);
+          _jobUploadsId = null;
         }
         state = await call({
           'job_op': 'start',
@@ -386,6 +389,7 @@ class ProjectSummaryTransport implements SummaryTransport {
             ids.length != total)
           break;
         knownJobId = id;
+        if (files.isNotEmpty) _jobUploadsId = id;
         onProgress?.call(completed, total);
         if (state['state'] == 'complete' && completed == total) {
           final result = await OrderSummary.parse(
@@ -397,16 +401,47 @@ class ProjectSummaryTransport implements SummaryTransport {
           }
           _checkActive(attempt);
           _jobUploads = [];
-          _jobKey = null;
+          _jobUploadsId = _jobKey = null;
           result.jobId = id;
           return result;
         }
-        if (state['state'] == 'needs_review')
+        if (state['state'] == 'needs_review') {
+          final review = state['source_states'];
+          final reviewSources = <String>[];
+          final localNames = {
+            if (_jobUploadsId == id)
+              for (final f in _jobUploads) f.id: f.name,
+          };
+          if (review is List &&
+              review.length == ids.length &&
+              review.indexed.every(
+                (entry) =>
+                    entry.$2 is Map &&
+                    entry.$2['id'] == ids[entry.$1] &&
+                    [
+                      'confirmed',
+                      'review',
+                      'failed',
+                      'pending',
+                    ].contains(entry.$2['state']),
+              ) &&
+              review.where((entry) => entry['state'] == 'confirmed').length ==
+                  completed) {
+            for (final (index, source) in review.indexed) {
+              if (source is Map &&
+                  source['id'] == ids[index] &&
+                  ['review', 'failed'].contains(source['state'])) {
+                reviewSources.add(localNames[ids[index]] ?? '첨부 ${index + 1}번');
+              }
+            }
+          }
           throw SummaryFailure(
             '검증한 $completed/$total장이 보관돼 있어요. 아직 최종 결과는 없어요.',
             jobRetryable: state['retryable'] == true,
             jobId: id,
+            reviewSources: List.unmodifiable(reviewSources),
           );
+        }
         if (state['state'] != 'queued' && state['state'] != 'running') break;
         await Future<void>.delayed(jobPollInterval);
         state = await call({'job_op': 'status', 'id': id});

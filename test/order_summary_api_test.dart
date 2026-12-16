@@ -25,13 +25,71 @@ void main() {
     Future<http.Response> Function(http.Request) send, {
     String? token = 'session',
     PhotoScanner? scanner,
+    bool enableJobs = false,
   }) => ProjectSummaryTransport(
     project: Uri.https('project.invalid'),
     publishableKey: 'publishable',
     accessToken: () async => token,
     clientFactory: () => MockClient(send),
     photoScanner: scanner ?? (_) async => [],
+    enableJobs: enableJobs,
   );
+  testWidgets('기존 작업 파일별 검토와 재시도 종료를 업로드 화면에서 구분한다', (t) async {
+    final id = '11111111-1111-4111-8111-111111111111';
+    final ids = [for (var i = 1; i <= 12; i++) 'b1-$i'];
+    final operations = <Object?>[];
+    var tried = false;
+    final backend = service((request) async {
+      if (request.method == 'OPTIONS') {
+        return http.Response('', 204, headers: {'x-order-summary-jobs': '1'});
+      }
+      final packet = jsonDecode(request.body) as Json;
+      final operation = packet['job_op'];
+      operations.add(operation);
+      expect(packet.containsKey('groups'), false);
+      if (operation != 'latest') expect(packet['id'], id);
+      if (operation == 'retry') tried = true;
+      return http.Response(
+        jsonEncode({
+          'id': id,
+          'state': 'needs_review',
+          'completed': 11,
+          'total': 12,
+          'source_ids': ids,
+          'retryable': !tried,
+          'source_states': [
+            for (final (i, id) in ids.indexed)
+              {'id': id, 'state': i == 8 ? 'review' : 'confirmed'},
+          ],
+        }),
+        200,
+      );
+    }, enableJobs: true);
+    t.view.physicalSize = const Size(420, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(OrderSummaryApp(transport: backend));
+    await t.pumpAndSettle();
+    await t.runAsync(() async {
+      await t.tap(find.text('이전 분석 이어보기'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await t.pumpAndSettle();
+    expect(find.text('원본에서 확인할 파일'), findsOneWidget);
+    expect(find.text('첨부 9번'), findsOneWidget);
+    expect(find.textContaining('검증한 11/12장'), findsOneWidget);
+    await t.runAsync(() async {
+      await t.tap(find.text('미확인 파일 다시 분석'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await t.pumpAndSettle();
+    expect(find.text('첨부 9번'), findsOneWidget);
+    expect(find.textContaining('위 원본은 직접 확인'), findsOneWidget);
+    expect(find.text('미확인 파일 다시 분석'), findsNothing);
+    expect(find.text('정산 내역서 발급'), findsNothing);
+    expect(operations, ['latest', 'status', 'retry']);
+  });
+
   test('공개 Flutter 설정에서 HTTPS 프로젝트 주소와 publishable key를 읽는다', () {
     if (const bool.fromEnvironment('VERIFY_TASK8_DOTENV')) {
       expect(const bool.hasEnvironment('SUPABASE_URL'), true);

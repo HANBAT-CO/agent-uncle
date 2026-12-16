@@ -1,5 +1,5 @@
 import { orderJobsRouter } from "./jobs.ts";
-import { summaryHandler } from "./handler.ts";
+import { summaryHandler, terraComparisonModel } from "./handler.ts";
 
 function publicKey(): string {
   const keys = Deno.env.get("SUPABASE_PUBLISHABLE_KEYS");
@@ -30,6 +30,13 @@ Deno.serve(orderJobsRouter(
     sourceCheckpoints: Deno.env.get("ORDER_SUMMARY_SOURCE_CHECKPOINTS") === "1",
     sourceCheckpointSchema: Deno.env.get("ORDER_SUMMARY_SOURCE_SCHEMA") === "1",
   },
-  summaryHandler(base),
-  summaryHandler(base, undefined, undefined, undefined, undefined, true),
+  summaryHandler(base, undefined, undefined, undefined, terraComparisonModel),
+  summaryHandler(
+    base,
+    undefined,
+    undefined,
+    undefined,
+    terraComparisonModel,
+    true,
+  ),
 ));

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -163,6 +164,107 @@ void main() {
       expect(find.text('가상 위치 가 (3)'), findsOneWidget);
     });
   }
+  testWidgets('실제 AI 주문서 12장: 9장 성공 후 실패한 마지막 묶음만 재분석', (t) async {
+    final template =
+        jsonDecode(
+              File(
+                'test/fixtures/order_summary_response.json',
+              ).readAsStringSync(),
+            )
+            as Json;
+    final bytes = File('test/fixtures/synthetic-order.png').readAsBytesSync();
+    final used = <List<String>>[];
+    final first = Completer<http.Response>();
+    var finalGroupCalls = 0;
+
+    http.Response summary(List<String> ids) => http.Response.bytes(
+      utf8.encode(
+        jsonEncode({
+          'version': contractVersion,
+          'sources': [
+            for (final id in ids) {'id': id, 'notes': []},
+          ],
+          'rows': [
+            for (final id in ids)
+              for (var i = 0; i < 25; i++)
+                {...(template['rows'][0] as Json), 'source_id': id},
+          ],
+        }),
+      ),
+      200,
+    );
+    final transport = service((request) async {
+      final ids = (jsonDecode(request.body)['files'] as List)
+          .map((file) => file['id'] as String)
+          .toList();
+      used.add(ids);
+      if (ids.first == 'b1-1') return first.future;
+      if (ids.first == 'b1-10' && finalGroupCalls++ == 0) {
+        return http.Response('{"error":"timeout"}', 504);
+      }
+      return summary(ids);
+    });
+    await t.pumpWidget(
+      OrderSummaryApp(
+        transport: transport,
+        picker: (_, _, _) async => [
+          for (var i = 1; i <= 12; i++)
+            XFile.fromData(
+              bytes,
+              name: 'synthetic-$i.png',
+              path: 'synthetic-$i.png',
+            ),
+        ],
+      ),
+    );
+    Future<void> flush() async {
+      await t.pump();
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 70)),
+      );
+      await t.pump();
+    }
+
+    Future<void> submit() async {
+      await t.tap(find.text('추가 완료'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('분석 요청'));
+      await flush();
+    }
+
+    await t.pumpAndSettle();
+    await t.tap(find.bySemanticsLabel('캡처본이나 엑셀 파일 첨부'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('사진 보관함'));
+    await flush();
+    await t.pumpAndSettle();
+    await submit();
+    expect(used, [
+      ['b1-1', 'b1-2', 'b1-3'],
+      ['b1-4', 'b1-5', 'b1-6'],
+    ]);
+    expect(find.textContaining('검증 완료 3/12장'), findsOneWidget);
+    first.complete(summary(used.first));
+    final resumedNotice = find.textContaining('검증한 9장은 임시 보관했어요');
+    for (var i = 0; i < 10 && resumedNotice.evaluate().isEmpty; i++) {
+      await flush();
+    }
+    expect(resumedNotice, findsOneWidget);
+    expect(find.text('가상 위치 가 (225)'), findsNothing);
+    expect(find.text('가상 위치 가 (300)'), findsNothing);
+    expect(used, hasLength(4));
+
+    await submit();
+    final completeGroup = find.text('가상 위치 가 (300)');
+    for (var i = 0; i < 10 && completeGroup.evaluate().isEmpty; i++) {
+      await flush();
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    expect(used, hasLength(5));
+    expect(used.last, ['b1-10', 'b1-11', 'b1-12']);
+    expect(find.text('가상 위치 가 (300)'), findsOneWidget);
+  });
+
   testWidgets('인증 전 화면은 기존 공급자로 로그인을 시작하며 취소를 표시한다', (t) async {
     var calls = 0;
     await t.pumpWidget(

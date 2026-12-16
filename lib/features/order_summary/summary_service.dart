@@ -72,10 +72,18 @@ Future<List<XFile>> pickOrderFiles(
 }
 
 class SummaryFailure implements Exception {
-  const SummaryFailure(this.message, {this.source, this.canSplit = false});
+  const SummaryFailure(
+    this.message, {
+    this.source,
+    this.canSplit = false,
+    this.completedFiles = 0,
+    this.authenticationFailed = false,
+    this.sessionExpired = false,
+  });
   final String message;
   final String? source;
-  final bool canSplit;
+  final bool canSplit, authenticationFailed, sessionExpired;
+  final int completedFiles;
 }
 
 class OrderFile {
@@ -154,6 +162,38 @@ Queue<List<OrderFile>> _planGroups(List<OrderFile> files) {
   return groups;
 }
 
+// Short-lived results stay in-memory within the open attachments dialog. They
+// are never returned to the UI until every source has a validated response.
+class _AnalysisResume {
+  _AnalysisResume(this.token, List<OrderFile> files)
+    : files = List.unmodifiable(files);
+  final String token;
+  final List<OrderFile> files;
+  final sources = <String, Json>{};
+  final rows = <String, List<Json>>{};
+  DateTime updatedAt = DateTime.now();
+
+  bool matches(String currentToken, List<OrderFile> currentFiles) =>
+      token == currentToken &&
+      DateTime.now().difference(updatedAt) < const Duration(minutes: 15) &&
+      files.length == currentFiles.length &&
+      files.indexed.every(
+        (entry) => identical(entry.$2, currentFiles[entry.$1]),
+      );
+
+  void save(OrderSummary group) {
+    for (final source in group.sources) {
+      final id = source['id'] as String;
+      sources[id] = source;
+      rows[id] = [];
+    }
+    for (final row in group.rows) {
+      rows[row['source_id'] as String]!.add(row);
+    }
+    updatedAt = DateTime.now();
+  }
+}
+
 class ProjectSummaryTransport implements SummaryTransport {
   ProjectSummaryTransport({
     required this.project,
@@ -170,17 +210,34 @@ class ProjectSummaryTransport implements SummaryTransport {
   final Future<void> Function()? onSessionExpired;
   final Duration requestTimeout;
   http.Client? _client;
+  _AnalysisResume? _resume;
   int _generation = 0;
-  @override
-  void cancel() {
+
+  void _stopRequest() {
     _generation++;
     _client?.close();
     _client = null;
   }
 
   @override
-  Future<Object?> extract(List<OrderFile> files) async {
-    cancel();
+  void cancel() {
+    _resume = null;
+    _stopRequest();
+  }
+
+  void discardCheckedGroups() => _resume = null;
+
+  // Internal timeout stops pending requests without discarding checked groups.
+  void stopForDeadline() => _stopRequest();
+
+  @override
+  Future<Object?> extract(List<OrderFile> files) => extractWithProgress(files);
+
+  Future<Object?> extractWithProgress(
+    List<OrderFile> files, {
+    void Function(int completed)? onProgress,
+  }) async {
+    _stopRequest();
     final attempt = _generation;
     if (project.scheme != 'https' ||
         project.host.isEmpty ||
@@ -197,68 +254,118 @@ class ProjectSummaryTransport implements SummaryTransport {
     final token = await accessToken();
     _checkActive(attempt);
     if (token == null || token.isEmpty) {
+      _resume = null;
       throw const SummaryFailure('로그인이 필요해요. 파일은 전송되지 않았어요.');
     }
+    final previous = _resume;
+    final resume = previous != null && previous.matches(token, files)
+        ? previous
+        : _AnalysisResume(token, files);
+    _resume = resume;
+    final pending = Queue<List<OrderFile>>();
+    for (final planned in _planGroups(files)) {
+      final remaining = planned
+          .where((file) => !resume.sources.containsKey(file.id))
+          .toList(growable: false);
+      if (remaining.isNotEmpty) pending.add(remaining);
+    }
+
     final client = clientFactory();
     _client = client;
-    final pending = _planGroups(files);
     final budget = _requestBudget(files.length);
-    final rows = <Json>[];
-    final sources = <Json>[];
+    // Larger batches overlap waiting on the edge, but keep a fixed limit to
+    // avoid flooding the account's existing five-requests/minute quota.
+    final parallel = files.length >= 10 ? 2 : 1;
     var requests = 0;
+
+    Future<SummaryFailure?> runGroup(List<OrderFile> group) async {
+      try {
+        final body = await _extractGroup(
+          client,
+          token,
+          group,
+          attempt,
+        ).timeout(requestTimeout);
+        _checkActive(attempt);
+        final result = await OrderSummary.parse(body, [
+          for (final file in group) file.id,
+        ]);
+        _checkActive(attempt);
+        resume.save(result);
+        onProgress?.call(resume.sources.length);
+        return null;
+      } on TimeoutException {
+        return const SummaryFailure('분석 시간이 초과됐어요.');
+      } on SummaryFailure catch (error) {
+        return error;
+      }
+    }
+
     try {
+      onProgress?.call(resume.sources.length);
       while (pending.isNotEmpty) {
         _checkActive(attempt);
-        final group = pending.removeFirst();
-        requests++;
-        try {
-          final body = await _extractGroup(
-            client,
-            token,
-            group,
-            attempt,
-          ).timeout(requestTimeout);
-          _checkActive(attempt);
-          final result = await OrderSummary.parse(body, [
-            for (final file in group) file.id,
-          ]);
-          _checkActive(attempt);
-          rows.addAll(result.rows);
-          sources.addAll(result.sources);
-          if (rows.length > 1000) {
-            throw const SummaryFailure('품목이 너무 많아요. 주문서를 나눠서 분석해 주세요.');
+        final wave = [
+          for (var i = 0; i < parallel && pending.isNotEmpty; i++)
+            pending.removeFirst(),
+        ];
+        requests += wave.length;
+        final outcomes = await Future.wait(wave.map(runGroup));
+        _checkActive(attempt);
+        if (outcomes.any((error) => error?.authenticationFailed == true)) {
+          _resume = null;
+          if (outcomes.any((error) => error?.sessionExpired == true)) {
+            await onSessionExpired?.call();
+            _checkActive(attempt);
           }
-        } on SummaryFailure catch (error) {
-          _checkActive(attempt);
-          // Only split a group after an explicit extraction failure/timeout
-          // response. Never retry authentication, rate limit or server errors.
+          throw const SummaryFailure(
+            '로그인 세션이 만료됐어요. 다시 로그인해 주세요.',
+            authenticationFailed: true,
+          );
+        }
+        if (resume.rows.values.fold<int>(0, (n, rows) => n + rows.length) >
+            1000) {
+          _resume = null;
+          throw const SummaryFailure('품목이 너무 많아요. 주문서를 나눠서 분석해 주세요.');
+        }
+        final splits = <List<OrderFile>>[];
+        for (final (index, error) in outcomes.indexed) {
+          if (error == null) continue;
+          final group = wave[index];
           if (error.canSplit &&
               group.length > 1 &&
-              requests + pending.length + 2 <= budget) {
+              requests + pending.length + splits.length + 2 <= budget) {
             final middle = group.length ~/ 2;
-            pending.addFirst(group.sublist(middle));
-            pending.addFirst(group.sublist(0, middle));
+            splits.addAll([group.sublist(0, middle), group.sublist(middle)]);
             continue;
           }
-          if (error.canSplit &&
+          final singleImage =
+              error.canSplit &&
               group.length == 1 &&
-              group.single.mime.startsWith('image/')) {
-            throw SummaryFailure(
-              '${group.single.name}: ${error.message} 품목이 많은 사진은 나눠서 추가해 주세요.',
-              source: group.single.id,
-            );
-          }
-          rethrow;
+              group.single.mime.startsWith('image/');
+          throw SummaryFailure(
+            singleImage
+                ? '${group.single.name}: ${error.message} 품목이 많은 사진은 나눠서 추가해 주세요.'
+                : error.message,
+            source: singleImage ? group.single.id : error.source,
+            completedFiles: resume.sources.length,
+          );
+        }
+        for (final group in splits.reversed) {
+          pending.addFirst(group);
         }
       }
       _checkActive(attempt);
-      return {'version': contractVersion, 'rows': rows, 'sources': sources};
-    } on TimeoutException {
-      _checkActive(attempt);
-      cancel();
-      throw const SummaryFailure('분석 시간이 초과됐어요.');
+      final result = {
+        'version': contractVersion,
+        'rows': [for (final file in files) ...resume.rows[file.id]!],
+        'sources': [for (final file in files) resume.sources[file.id]!],
+      };
+      _resume = null;
+      return result;
     } finally {
       if (identical(_client, client)) {
+        _generation++;
         _client = null;
         client.close();
       }
@@ -310,9 +417,6 @@ class ProjectSummaryTransport implements SummaryTransport {
         body = null;
       }
       if (response.statusCode != 200) {
-        if (response.statusCode == 401 && attempt == _generation) {
-          await onSessionExpired?.call();
-        }
         final code = body is Map ? body['error'] ?? body['code'] : null;
         final message = switch ((response.statusCode, code)) {
           (401, _) || (403, _) => '로그인 세션이 만료됐어요. 다시 로그인해 주세요.',
@@ -335,11 +439,14 @@ class ProjectSummaryTransport implements SummaryTransport {
           source: source is String && files.any((file) => file.id == source)
               ? source
               : null,
+          sessionExpired: response.statusCode == 401,
+          authenticationFailed:
+              response.statusCode == 401 || response.statusCode == 403,
           canSplit:
-              (response.statusCode == 504 && code == 'timeout') ||
-              (response.statusCode == 502 &&
-                  (code == 'incomplete' || code == 'invalid_result') &&
-                  !(body is Map && body['split_exhausted'] == true)),
+              !(body is Map && body['split_exhausted'] == true) &&
+              ((response.statusCode == 504 && code == 'timeout') ||
+                  (response.statusCode == 502 &&
+                      (code == 'incomplete' || code == 'invalid_result'))),
         );
       }
       if (body is! Map || body['version'] != contractVersion) {

@@ -137,6 +137,10 @@ class _ImportDialogState extends State<ImportDialog> {
         used += read.bytes?.length ?? 0;
         additions.add(read);
       }
+      final service = widget.service;
+      if (additions.isNotEmpty && service is ProjectSummaryTransport) {
+        service.discardCheckedGroups();
+      }
       setState(() {
         files.addAll(additions);
       });
@@ -148,6 +152,8 @@ class _ImportDialogState extends State<ImportDialog> {
       if (mounted) setState(() => picking = false);
     }
   }
+
+  int _analyzedFiles = 0;
 
   bool get _groupedAnalysis =>
       widget.service is ProjectSummaryTransport && files.length > 3;
@@ -231,11 +237,22 @@ class _ImportDialogState extends State<ImportDialog> {
       loading = true;
       notice = null;
       failedSource = null;
+      _analyzedFiles = 0;
     });
     try {
-      final result = await widget.service
-          .extract(List.unmodifiable(files))
-          .timeout(_submitTimeout);
+      final service = widget.service;
+      final attachments = List<OrderFile>.unmodifiable(files);
+      final extraction = service is ProjectSummaryTransport
+          ? service.extractWithProgress(
+              attachments,
+              onProgress: (completed) {
+                if (mounted && generation == attempt) {
+                  setState(() => _analyzedFiles = completed);
+                }
+              },
+            )
+          : service.extract(attachments);
+      final result = await extraction.timeout(_submitTimeout);
       final summary = await OrderSummary.parse(result, [
         for (final file in files) file.id,
       ]);
@@ -243,11 +260,16 @@ class _ImportDialogState extends State<ImportDialog> {
       if (mounted && generation == attempt) Navigator.pop(context, summary);
     } on TimeoutException {
       if (mounted && generation == attempt) {
-        widget.service.cancel();
+        final service = widget.service;
+        if (service is ProjectSummaryTransport) {
+          service.stopForDeadline();
+        } else {
+          service.cancel();
+        }
         setState(() {
           loading = false;
           notice = _groupedAnalysis
-              ? '여러 장을 분석하는 시간이 초과됐어요. 첨부는 그대로예요. 다시 시도해 주세요.'
+              ? '분석 시간이 초과됐어요. 첨부를 그대로 두고 다시 시도하면 남은 사진부터 처리해요.'
               : '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
         });
       }
@@ -255,7 +277,11 @@ class _ImportDialogState extends State<ImportDialog> {
       if (mounted && generation == attempt) {
         setState(() {
           loading = false;
-          notice = e is SummaryFailure ? e.message : '주문서를 정리하지 못했어요.';
+          notice = e is SummaryFailure
+              ? e.completedFiles > 0
+                    ? '${e.message} 검증한 ${e.completedFiles}장은 임시 보관했어요. 첨부를 그대로 두고 다시 시도하면 남은 사진부터 처리해요.'
+                    : e.message
+              : '주문서를 정리하지 못했어요.';
           failedSource = e is SummaryFailure ? e.source : null;
         });
       }
@@ -329,7 +355,7 @@ class _ImportDialogState extends State<ImportDialog> {
                 const SizedBox(height: 14),
                 Text(
                   _groupedAnalysis
-                      ? '${files.length}개 첨부를 나눠 분석하고 있어요.\n모든 결과를 받은 뒤 한 번에 보여드려요.'
+                      ? '${files.length}개 첨부를 나눠 분석하고 있어요.\n검증 완료 $_analyzedFiles/${files.length}장. 모든 결과를 받은 뒤 보여드려요.'
                       : '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 10초 소요)',
                   style: type(14, color: muted),
                   textAlign: TextAlign.center,
@@ -491,6 +517,10 @@ class _ImportDialogState extends State<ImportDialog> {
               key: ValueKey('remove-${file.id}'),
               onTap: () => setState(() {
                 files.remove(file);
+                final service = widget.service;
+                if (service is ProjectSummaryTransport) {
+                  service.discardCheckedGroups();
+                }
                 failedSource = null;
                 notice = files.where((f) => f.error != null).firstOrNull?.error;
               }),

@@ -194,7 +194,7 @@ void main() {
     expect(calls, 1);
   });
 
-  test('20장 시 다섯 호출을 넘기는 자동 분할을 하지 않는다', () async {
+  test('20장 시 실패한 첫 2개 이하 묶음 이후에 자동 분할하지 않는다', () async {
     var calls = 0;
     final transport = service((_) async {
       calls++;
@@ -204,7 +204,7 @@ void main() {
       transport.extract(files(20)),
       throwsA(isA<SummaryFailure>()),
     );
-    expect(calls, 1);
+    expect(calls, 2);
   });
 
   test('취소된 요청은 늦은 응답이 와도 다음 그룹으로 진행하지 않는다', () async {
@@ -232,6 +232,54 @@ void main() {
     wait.complete(response(['b1-1', 'b1-2', 'b1-3', 'b1-4']));
     await expectation;
     expect(calls, 1);
+  });
+
+  test('요청 재개는 같은 인증과 첨부만 허용하고 취소 시 성공분을 폐기한다', () async {
+    final input = files(12);
+    final used = <(String, List<String>)>[];
+    var token = 'session-a';
+    var failTail = true;
+    final transport = ProjectSummaryTransport(
+      project: Uri.https('project.invalid'),
+      publishableKey: 'fixture',
+      accessToken: () async => token,
+      clientFactory: () => MockClient((req) async {
+        final group = ids(req);
+        used.add((req.headers['authorization']!, group));
+        if (group.first == 'b1-10' && failTail) {
+          return http.Response('{"error":"rate_limited"}', 429);
+        }
+        return response(group);
+      }),
+    );
+    final partial = isA<SummaryFailure>().having(
+      (e) => e.completedFiles,
+      'completedFiles',
+      9,
+    );
+    String first(List<(String, List<String>)> requests) =>
+        requests.first.$2.first;
+
+    await expectLater(transport.extract(input), throwsA(partial));
+    used.clear();
+    token = 'session-b';
+    await expectLater(transport.extract(input), throwsA(partial));
+    expect(used, hasLength(4));
+    expect(first(used), 'b1-1');
+    expect(used.every((r) => r.$1 == 'Bearer session-b'), true);
+
+    used.clear();
+    final changed = files(12); // Same IDs, but not the same attachment objects.
+    await expectLater(transport.extract(changed), throwsA(partial));
+    expect(used, hasLength(4));
+    expect(first(used), 'b1-1');
+
+    used.clear();
+    transport.cancel();
+    failTail = false;
+    await transport.extract(changed);
+    expect(used, hasLength(4));
+    expect(first(used), 'b1-1');
   });
 
   test('응답하지 않는 그룹은 타임아웃 후 새 그룹을 시작하지 않는다', () async {

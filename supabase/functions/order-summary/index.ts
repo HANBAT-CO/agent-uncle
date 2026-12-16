@@ -27,6 +27,8 @@ Deno.serve(orderJobsRouter(
     enabled: Deno.env.get("ORDER_SUMMARY_JOBS_ENABLED") === "1",
     stagedIntake: Deno.env.get("ORDER_SUMMARY_STAGED_INTAKE") !== "0",
     stagedCleanup: true,
+    sourceCheckpoints: Deno.env.get("ORDER_SUMMARY_SOURCE_CHECKPOINTS") === "1",
+    sourceCheckpointSchema: Deno.env.get("ORDER_SUMMARY_SOURCE_SCHEMA") === "1",
   },
   summaryHandler(base),
   summaryHandler(base, undefined, undefined, undefined, undefined, true),

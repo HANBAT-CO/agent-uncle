@@ -11,12 +11,15 @@ import { batchLimit, modelInput } from "./inputs.ts";
 import {
   compactPhotoContextSchema,
   compactPhotoInstructions,
+  inspectSourceOutcomes,
   instructions,
   InvalidResult,
+  PartialSources,
   photoContextInstructions,
   photoContextSchema,
   readLimited,
   record,
+  reviewedSourceRows,
   schema,
   sparsePhotoContextSchema,
   sparsePhotoInstructions,
@@ -157,6 +160,7 @@ export type ResultDiagnostic = {
   category: string;
   path: string;
   evidence_reason?: string;
+  evidence_detail?: InvalidResult["evidenceDetail"];
 };
 
 export function summaryHandler(
@@ -316,15 +320,36 @@ export function summaryHandler(
       if (!record(packet) || packet.version !== version) {
         throw new SummaryError(409, "version_mismatch");
       }
-      if (Object.keys(packet).length !== 2) {
+      const sourceMode = claimedWorker && Array.isArray(packet.source_targets);
+      const finalSourcePass = sourceMode && packet.source_retry === true;
+      if (
+        Object.keys(packet).length !==
+          (finalSourcePass ? 4 : sourceMode ? 3 : 2)
+      ) {
         throw new SummaryError(400, "input");
       }
-      const { ids, content: modelContent, ocr } = await modelInput(
+      const { ids: allIds, content: modelContent, ocr } = await modelInput(
         packet.files,
       );
+      const selected: unknown[] = sourceMode
+        ? packet.source_targets as unknown[]
+        : allIds;
+      if (
+        !selected.length || !selected.every((id): id is string =>
+          typeof id === "string"
+        ) ||
+        allIds.filter((id) => selected.includes(id)).join(":") !==
+          selected.join(":")
+      ) {
+        throw new SummaryError(400, "input");
+      }
+      const ids = selected;
+      const selective = ids.length !== allIds.length;
       checkpoint("input", inputStarted);
       const photoIds = new Set(
-        ids.filter((_, i) => modelContent[i * 2 + 1].type === "input_image"),
+        allIds.filter((id, i) =>
+          ids.includes(id) && modelContent[i * 2 + 1].type === "input_image"
+        ),
       );
       async function extract(
         ids: string[],
@@ -366,6 +391,11 @@ export function summaryHandler(
                   ? contextFormat === "sparse"
                     ? sparsePhotoInstructions
                     : compactPhotoInstructions
+                  : "") +
+                (selective
+                  ? "\n\n## 검토할 원본만 응답\n" +
+                    "출력할 원본 ID는 정확히 " + JSON.stringify(ids) +
+                    " 이다. 다른 이미지들은 순서와 후속 요청 확인을 위한 읽기 전용 근거다. 그 이미지의 행·메시지·소매처를 새 원본으로 옮기거나 출력하지 않는다."
                   : "") +
                 (repairSources.length
                   ? "\n\n## 실패 원본 집중 재판독\n" +
@@ -449,13 +479,31 @@ export function summaryHandler(
           throw new SummaryError(502, "version_mismatch");
         }
         try {
-          return photoContext
+          const verified = photoContext
             ? contextFormat === "sparse"
               ? validatedSparsePhotoContext(result, ids, photoIds)
               : contextFormat === "compact"
               ? validatedCompactPhotoContext(result, ids, photoIds)
               : validatedPhotoContext(result, ids, photoIds)
             : validated(result, ids, photoIds);
+          return selective ? reviewedSourceRows(verified) : verified;
+        } catch (error) {
+          if (
+            sourceMode && error instanceof InvalidResult &&
+            error.stage === "domain" &&
+            ["message_evidence", "source_unverified"].includes(error.category)
+          ) {
+            const outcomes = inspectSourceOutcomes(
+              result,
+              ids,
+              photoIds,
+              contextFormat,
+            );
+            if (outcomes?.some((item) => item.status === "confirmed")) {
+              throw new PartialSources(outcomes);
+            }
+          }
+          throw error;
         } finally {
           checkpoint("check", checking);
         }
@@ -475,6 +523,7 @@ export function summaryHandler(
           claimedWorker ? "compact" : "regular",
         );
       } catch (error) {
+        if (selective || finalSourcePass) throw error;
         // All children remain under the original authenticated request, quota
         // slot and deadline. No recursion or retry for rate limits, refusals,
         // incompatible versions, or failure to decode the provider envelope.
@@ -773,6 +822,9 @@ export function summaryHandler(
       signal.throwIfAborted();
       return timed(reply(200, result));
     } catch (e) {
+      if (claimedWorker && e instanceof PartialSources && !signal.aborted) {
+        return timed(reply(207, { source_checkpoints: e.outcomes }));
+      }
       if (signal.aborted) {
         return timed(reply(504, {
           error: "timeout",
@@ -800,6 +852,7 @@ export function summaryHandler(
           category: e.category,
           path: e.path,
           ...(e.evidenceReason ? { evidence_reason: e.evidenceReason } : {}),
+          ...(e.evidenceDetail ? { evidence_detail: e.evidenceDetail } : {}),
         });
       }
       if (e instanceof UpstreamFailure) {

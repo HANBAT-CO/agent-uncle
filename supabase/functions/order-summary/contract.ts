@@ -3,6 +3,7 @@ import {
   businessLabel,
   photoMessagesShape,
   resolveMessages,
+  type TargetLineDetail,
 } from "./context.ts";
 import {
   hasListingSeparator,
@@ -237,11 +238,7 @@ export const sparsePhotoInstructions = compactPhotoInstructions +
   ", 검토 항목 키 " + JSON.stringify(sparseReviewKeys) +
   ". 인보이스에서도 확인된 모든 행을 기록하고 원래 열과 타입을 바꾸지 않는다.";
 
-export function validatedSparsePhotoContext(
-  raw: unknown,
-  ids: string[],
-  photoIds: ReadonlySet<string>,
-) {
+function expandSparsePhotoContext(raw: unknown) {
   validateShape(sparsePhotoContextSchema as Shape, raw, "$");
   if (!record(raw)) throw new InvalidResult("schema", "type", "$");
   const expand = (value: Record<string, unknown>) => {
@@ -265,25 +262,32 @@ export function validatedSparsePhotoContext(
     ]);
     return { ...extras, i: value.i, l: value.l, a: value.a, e: value.e };
   };
+  return {
+    ...raw,
+    rows: (raw.rows as Record<string, unknown>[]).map((row) => ({
+      ...Object.fromEntries(
+        Object.entries(sparseInvoiceKeys).map((
+          [name, key],
+        ) => [name, row[key]]),
+      ),
+      review: (row.r as Record<string, unknown>[]).map((item) => ({
+        field: item.f,
+        reason: item.r,
+      })),
+    })),
+    messages: (raw.messages as Record<string, unknown>[]).map((message) => ({
+      ...message,
+      a: (message.a as Record<string, unknown>[]).map(expand),
+    })),
+  };
+}
+export function validatedSparsePhotoContext(
+  raw: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string>,
+) {
   return validatedCompactPhotoContext(
-    {
-      ...raw,
-      rows: (raw.rows as Record<string, unknown>[]).map((row) => ({
-        ...Object.fromEntries(
-          Object.entries(sparseInvoiceKeys).map((
-            [name, key],
-          ) => [name, row[key]]),
-        ),
-        review: (row.r as Record<string, unknown>[]).map((item) => ({
-          field: item.f,
-          reason: item.r,
-        })),
-      })),
-      messages: (raw.messages as Record<string, unknown>[]).map((message) => ({
-        ...message,
-        a: (message.a as Record<string, unknown>[]).map(expand),
-      })),
-    },
+    expandSparsePhotoContext(raw),
     ids,
     photoIds,
   );
@@ -357,6 +361,7 @@ export function validatedPhotoContext(
         : missingChat
         ? [missingChat]
         : undefined,
+      "issue" in resolved ? resolved.detail : undefined,
     );
   }
   const unknownSources = [...photoLayouts].filter(([, layout]) =>
@@ -429,6 +434,97 @@ export function validatedPhotoContext(
   return validated({ ...legacy, sources, rows: final }, ids);
 }
 
+export type SourceOutcome = {
+  id: string;
+  status: "confirmed" | "review" | "failed";
+  result?: unknown;
+};
+export class PartialSources extends Error {
+  constructor(readonly outcomes: SourceOutcome[]) {
+    super("partial sources");
+  }
+}
+
+// Only after the full structured envelope passes shape and exact source
+// identity. We never invent siblings from an envelope with missing evidence.
+export function inspectSourceOutcomes(
+  value: unknown,
+  ids: string[],
+  photoIds: ReadonlySet<string>,
+  format: "regular" | "compact" | "sparse",
+): SourceOutcome[] | null {
+  if (!photoIds.size) return null;
+  let expanded: unknown;
+  try {
+    if (format === "regular") {
+      validateShape(photoContextSchema as Shape, value, "$");
+      expanded = value;
+    } else {
+      const compact = format === "sparse"
+        ? expandSparsePhotoContext(value)
+        : value;
+      validateShape(compactPhotoContextSchema as Shape, compact, "$");
+      if (!record(compact)) return null;
+      expanded = expandCompressed(compact);
+    }
+  } catch {
+    return null;
+  }
+  if (!record(expanded) || expanded.version !== version) return null;
+  const sources = expanded.sources as Record<string, unknown>[];
+  const rows = expanded.rows as Record<string, unknown>[];
+  const messages = expanded.messages as Record<string, unknown>[];
+  if (
+    sources.length !== ids.length || sources.some((s, i) => s.id !== ids[i]) ||
+    [...rows, ...messages].some((x) =>
+      typeof x.source_id !== "string" || !ids.includes(x.source_id)
+    )
+  ) return null;
+  return ids.map((id, i) => {
+    try {
+      const local = validatedPhotoContext(
+        structuredClone({
+          version,
+          sources: [sources[i]],
+          rows: rows.filter((r) => r.source_id === id),
+          messages: messages.filter((m) => m.source_id === id),
+        }),
+        [id],
+        photoIds.has(id) ? new Set([id]) : new Set(),
+      );
+      // A different image could be a later change/cancel. This immutable
+      // checkpoint is not permission to execute individually validated rows.
+      const safe = reviewedSourceRows(local);
+      return { id, status: "confirmed", result: safe };
+    } catch (error) {
+      return {
+        id,
+        status: error instanceof InvalidResult && error.stage === "domain"
+          ? "review"
+          : "failed",
+      };
+    }
+  });
+}
+
+export function reviewedSourceRows(
+  value: ReturnType<typeof validated>,
+): ReturnType<typeof validated> {
+  return {
+    ...value,
+    rows: (value.rows as Row[]).map((row) => {
+      const flag = "주소별 업무 확인 필요";
+      if (
+        row.review.some((item) => item.field === "kind" && item.reason === flag)
+      ) return row;
+      return {
+        ...row,
+        review: [...row.review, { field: "kind", reason: flag }],
+      };
+    }),
+  };
+}
+
 interface Shape {
   type: string | string[];
   enum?: unknown[];
@@ -446,6 +542,7 @@ export class InvalidResult extends SummaryError {
     readonly grouped?: { sourceId: string; minRows: number; booths: string[] },
     readonly evidenceReason?: string,
     readonly repairSources?: readonly string[],
+    readonly evidenceDetail?: TargetLineDetail,
   ) {
     super(502, "invalid_result");
   }

@@ -2592,3 +2592,104 @@ Deno.test("확인되지 않은 사진만 재판독 지시의 중점으로 잡고
     assert.equal(h.count(), 4);
   }
 });
+
+Deno.test("단가의 천 단위 쉼표는 주소 두 건이 아니다: 근거를 복구하고 발주는 검토로 둔다", async () => {
+  const source = "fixture-money";
+  const chat = simpleChat(source, "합성상품 2개 발주 단가 12,000원");
+  Object.assign(chat.targets[0], {
+    line: "broken",
+    intent: "order",
+    product: "합성상품",
+    qty: 2,
+    price: 12000,
+  });
+  const h = scenario([
+    ok(user),
+    ok(true),
+    ok(message({
+      version,
+      sources: sourceList([source]),
+      rows: [],
+      messages: [chat],
+    })),
+  ]);
+  const result = await h.handler(
+    request({ version, files: [file(png, "image/png", source)] }),
+  );
+  assert.equal(result.status, 200);
+  const row = (await result.json()).rows[0];
+  assert.equal(row.source_id, source);
+  assert.equal(row.address, "3층 28호");
+  assert.equal(row.quantity, 2);
+  assert.equal(row.unit_price, 12000);
+  assert.equal(row.kind, null);
+  assert.equal(h.count(), 3);
+});
+
+Deno.test("정상·불명확·복수 주소 혼합 묶음은 일부를 최종으로 내보내지 않고 안전한 사유를 남긴다", async () => {
+  const ids = ["good_photo", "compound_photo", "unknown_photo"];
+  const ambiguous = "청 3-28 합성점 픽업, 남평 4-12 별도합성점";
+  const first = simpleChat(ids[1], "픽업");
+  Object.assign(first.targets[0], { line: "synthetic_broken_pointer" });
+  (first.lines as { id: string; text: string }[])[1].text = ambiguous;
+  const packed = compactChat(ids[1]);
+  packed.a[0].l = "synthetic_broken_pointer";
+  packed.l[1].t = ambiguous;
+  const sources = sourceList(ids);
+  sources[2].layout = "unknown";
+  const results = [
+    ok(user),
+    ok(true),
+    ok(
+      message({
+        version,
+        sources,
+        rows: [],
+        messages: [simpleChat(ids[0], "픽업"), first],
+      }),
+    ),
+    ok(
+      message({
+        version,
+        sources,
+        rows: [],
+        messages: [compactChat(ids[0]), packed],
+      }),
+    ),
+  ];
+  let calls = 0;
+  const logs: unknown[] = [];
+  const h = summaryHandler(
+    config,
+    (_url, opts) => {
+      const i = calls++;
+      if (i === 3) {
+        assert.deepEqual(modelIds(opts), ids);
+        assert(
+          JSON.parse(String(opts.body)).instructions.includes(
+            '다시 자세히 볼 원본 ID: ["compound_photo"]',
+          ),
+        );
+      }
+      return results[i];
+    },
+    undefined,
+    (event) => logs.push(event),
+  );
+  const res = await h(
+    request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+  );
+  assert.equal(res.status, 502);
+  assert(!("rows" in await res.json()));
+  assert.equal(calls, 4);
+  const [entry] = logs as {
+    evidence_reason: string;
+    evidence_detail: string;
+  }[];
+  assert.equal(entry.evidence_reason, "target_line");
+  assert.equal(entry.evidence_detail, "compound_or_old_line");
+  const rendered = JSON.stringify(logs);
+  assert(!rendered.includes("synthetic_broken_pointer"));
+  assert(!rendered.includes("compound_photo"));
+  assert(!rendered.includes(ambiguous));
+});

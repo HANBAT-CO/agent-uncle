@@ -11,6 +11,8 @@ import {
 import {
   readLimited,
   record,
+  reviewedSourceRows,
+  type SourceOutcome,
   SummaryError,
   validated,
   version,
@@ -99,6 +101,45 @@ async function checkedGroups(groups: unknown) {
   if (sources.length > 20) throw new SummaryError(400, "input");
   return { groups: pending, sources };
 }
+function reviewedCheckpoints(raw: unknown, ids: string[]): SourceOutcome[] {
+  if (
+    !Array.isArray(raw) || raw.length !== ids.length ||
+    raw.some((item, i) => !record(item) || item.id !== ids[i])
+  ) {
+    throw new SummaryError(502, "invalid_result");
+  }
+  return raw.map((item, i) => {
+    if (item.status === "review" || item.status === "failed") {
+      return { id: ids[i], status: item.status };
+    }
+    if (item.status !== "confirmed") {
+      throw new SummaryError(502, "invalid_result");
+    }
+    return {
+      id: ids[i],
+      status: "confirmed",
+      result: reviewedSourceRows(validated(item.result, [ids[i]])),
+    };
+  });
+}
+function checkpointSelections(raw: unknown, ids: string[]): SourceOutcome[] {
+  const result = validated(raw, ids);
+  const sources = result.sources as Record<string, unknown>[];
+  const rows = result.rows as Record<string, unknown>[];
+  return reviewedCheckpoints(
+    ids.map((id, i) => ({
+      id,
+      status: "confirmed",
+      result: {
+        version,
+        sources: [sources[i]],
+        rows: rows.filter((row) => row.source_id === id),
+      },
+    })),
+    ids,
+  );
+}
+
 function publicSnapshot(raw: unknown) {
   if (
     !record(raw) || typeof raw.id !== "string" || !uuid.test(raw.id) ||
@@ -114,6 +155,17 @@ function publicSnapshot(raw: unknown) {
     Number(raw.completed) < 0 || Number(raw.completed) > Number(raw.total) ||
     raw.source_ids.length < 1 || raw.source_ids.length > 20
   ) throw new SummaryError(503, "unavailable");
+  const sourceIds = raw.source_ids;
+  const acceptedStates = Array.isArray(raw.source_states) &&
+      raw.source_states.length === sourceIds.length &&
+      raw.source_states.every((item, i) =>
+        record(item) && item.id === sourceIds[i] &&
+        ["confirmed", "review", "failed", "pending"].includes(
+          String(item.state),
+        )
+      )
+    ? raw.source_states.map(({ id, state }) => ({ id, state }))
+    : undefined;
   const result = {
     id: raw.id,
     state: raw.state,
@@ -121,6 +173,7 @@ function publicSnapshot(raw: unknown) {
     total: raw.total,
     source_ids: raw.source_ids,
     retryable: raw.retryable === true,
+    ...(acceptedStates ? { source_states: acceptedStates } : {}),
   };
   if (raw.state !== "complete") return result;
   if (
@@ -161,6 +214,8 @@ export function orderJobsRouter(
     enabled: boolean;
     stagedIntake?: boolean;
     stagedCleanup?: boolean;
+    sourceCheckpoints?: boolean;
+    sourceCheckpointSchema?: boolean;
   },
   legacy: Runner,
   claimed: Runner,
@@ -181,6 +236,8 @@ export function orderJobsRouter(
       reportWorker({ event: "order_summary_worker_auth_rejected", ...entry });
     } catch { /* no effect on auth */ }
   };
+  const sourceSchema = config.sourceCheckpointSchema ??
+    config.sourceCheckpoints ?? false;
   const workerConfigured = !!config.serviceKey && config.workerKey.length >= 32;
   const enabled = config.enabled && workerConfigured;
   return async (request: Request): Promise<Response> => {
@@ -287,7 +344,11 @@ export function orderJobsRouter(
             /* A cleanup dependency failure must not block existing jobs. */
           }
         }
-        const lease = await rpc("claim", {}, AbortSignal.timeout(8_000));
+        const lease = await rpc(
+          sourceSchema ? "claim_sources" : "claim",
+          {},
+          AbortSignal.timeout(8_000),
+        );
         if (lease === null) return reply(200, { state: "idle" });
         if (
           !record(lease) || typeof lease.job !== "string" ||
@@ -296,6 +357,9 @@ export function orderJobsRouter(
           typeof lease.ordinal !== "number" || !Number.isInteger(lease.ordinal)
         ) throw new SummaryError(503, "unavailable");
         let output: unknown = null;
+        let outcomes: SourceOutcome[] | null = null;
+        let expected: string[] = [];
+        let contextual = false;
         try {
           const files = await readStagedPacket(
             rpc,
@@ -309,12 +373,37 @@ export function orderJobsRouter(
             !ids.every((id): id is string =>
               typeof id === "string" && sourceKey.test(id)
             )
-          ) throw new SummaryError(503, "unavailable");
+          ) {
+            throw new SummaryError(503, "unavailable");
+          }
+          expected = ids;
+          if (sourceSchema) {
+            if (
+              !Array.isArray(lease.unresolved) || !lease.unresolved.length ||
+              (lease.attempt !== 1 && lease.attempt !== 2) ||
+              ids.filter((id) => (lease.unresolved as unknown[]).includes(id))
+                  .join(":") !== lease.unresolved.join(":")
+            ) {
+              throw new SummaryError(503, "unavailable");
+            }
+            expected = lease.unresolved as string[];
+            contextual = config.sourceCheckpoints === true ||
+              expected.length < ids.length;
+          }
           const task = await claimed(
             new Request("https://order-summary.internal/task", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ version, files }),
+              body: JSON.stringify({
+                version,
+                files,
+                ...(contextual
+                  ? {
+                    source_targets: expected,
+                    ...(lease.attempt === 2 ? { source_retry: true } : {}),
+                  }
+                  : {}),
+              }),
             }),
           );
           if (task.ok) {
@@ -323,19 +412,44 @@ export function orderJobsRouter(
               2_000_000,
               AbortSignal.timeout(4_000),
             );
-            output = validated(candidate, ids);
+            if (contextual && task.status === 207) {
+              outcomes = reviewedCheckpoints(
+                record(candidate) ? candidate.source_checkpoints : null,
+                expected,
+              );
+            } else if (contextual && expected.length < ids.length) {
+              outcomes = checkpointSelections(candidate, expected);
+            } else {
+              output = validated(candidate, ids);
+            }
           }
-        } catch { /* only persist state; never log data or auto-replay */ }
+        } catch {
+          /* never log payload or auto-replay a claimed provider request */
+        }
         failureStage = "finish";
-        const committed = await rpc("finish", {
-          job_id: lease.job,
-          seq: lease.ordinal,
-          lease_id: lease.lease,
-          output,
-        }, AbortSignal.timeout(6_000));
+        let checkpointComplete = false;
+        if (!output && contextual) {
+          outcomes ??= expected.map((id) => ({ id, status: "failed" }));
+          checkpointComplete = outcomes.every(({ status }) =>
+            status === "confirmed"
+          );
+        }
+        const committed = await (outcomes
+          ? rpc("finish_sources", {
+            job_id: lease.job,
+            seq: lease.ordinal,
+            lease_id: lease.lease,
+            outcomes,
+          }, AbortSignal.timeout(6_000))
+          : rpc("finish", {
+            job_id: lease.job,
+            seq: lease.ordinal,
+            lease_id: lease.lease,
+            output,
+          }, AbortSignal.timeout(6_000)));
         return reply(200, {
           state: committed === true
-            ? (output ? "saved" : "needs_review")
+            ? (output || checkpointComplete ? "saved" : "needs_review")
             : "lease_lost",
         });
       }
@@ -426,7 +540,7 @@ export function orderJobsRouter(
         packet.job_op === "latest" && Object.keys(packet).length === 1
       ) {
         raw = await rpc(
-          "user",
+          sourceSchema ? "user_sources" : "user",
           { actor: user.id, operation: "latest" },
           signal,
         );
@@ -435,7 +549,7 @@ export function orderJobsRouter(
         Object.keys(packet).length === 2 &&
         typeof packet.id === "string" && uuid.test(packet.id)
       ) {
-        raw = await rpc("user", {
+        raw = await rpc(sourceSchema ? "user_sources" : "user", {
           actor: user.id,
           operation: packet.job_op,
           job_id: packet.id,

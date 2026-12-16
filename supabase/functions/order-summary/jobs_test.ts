@@ -801,3 +801,259 @@ Deno.test("same-job retry keeps six of twelve accepted and only claims unfinishe
   assert.deepEqual(claimedOrdinals, [3, 4]);
   assert.deepEqual([...saved].slice(0, 2), old);
 });
+
+Deno.test("same-job 12-photo checkpoints keep verified siblings and only ask model for unresolved output", async () => {
+  for (const persistentlyUnreadable of [false, true]) {
+    const all = Array.from({ length: 12 }, (_, i) => "p" + (i + 1));
+    const cohort = all.slice(6, 9);
+    const earlier = new Map<
+      string,
+      { version: string; sources: unknown[]; rows: unknown[] }
+    >(
+      all.filter((id) => !cohort.includes(id)).map((id) => [id, {
+        version,
+        sources: [{ id, notes: ["fixture prior complete"] }],
+        rows: [],
+      }]),
+    );
+    const initial = structuredClone([...earlier]);
+    let incompleteState = "running";
+    let claimed = 0, calls = 0, progress = earlier.size;
+    let due = cohort;
+    let retryAllowed = true;
+    let lastSourceState = "review";
+    const typed = (id: string) => ({
+      i: "m1",
+      s: id,
+      t: null,
+      r: "가상소매",
+      rl: "h",
+      ar: "retailer",
+      k: "work",
+      l: [{ i: "h", t: "가상소매" }, {
+        i: "l",
+        t: "청 3-141 가상점 가상상품 2개 발주",
+      }],
+      a: [{
+        i: "r",
+        l: "l",
+        ml: "l",
+        ma: "청",
+        b: "3-141",
+        w: "가상점",
+        a: "order",
+        al: "l",
+        e: "instruction",
+        ps: null,
+        pm: null,
+        pe: null,
+        p: "가상상품",
+        c: null,
+        z: null,
+        q: 2,
+        u: null,
+        v: null,
+      }],
+    });
+    const extraction = summaryHandler(
+      { ...config, openaiKey: "fixture" },
+      (_url, opts) => {
+        const req = JSON.parse(String(opts.body));
+        const photoOrder = req.input[0].content.filter((
+          item: { type: string },
+        ) => item.type === "input_text")
+          .map(({ text }: { text: string }) =>
+            text.replace("source_id = ", "")
+          );
+        assert.deepEqual(photoOrder, cohort);
+        calls += 1;
+        assert.equal(req.text.format.name, "order_summary_photo_compact_v1");
+        if (calls === 2) {
+          assert(req.instructions.includes('출력할 원본 ID는 정확히 ["p9"]'));
+        }
+        const trouble = calls === 1 || persistentlyUnreadable;
+        return Response.json({
+          status: "completed",
+          output: [{
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{
+              type: "output_text",
+              text: JSON.stringify({
+                version,
+                sources: due.map((id) => ({
+                  id,
+                  layout: id === "p9" && trouble ? "unknown" : "chat",
+                  notes: [],
+                })),
+                rows: [],
+                messages: due.filter((id) => id !== "p9" || !trouble).map(
+                  typed,
+                ),
+              }),
+            }],
+          }],
+        });
+      },
+      undefined,
+      () => {},
+      undefined,
+      true,
+    );
+    const flags = {
+      ...config,
+      sourceCheckpoints: true,
+      sourceCheckpointSchema: true,
+    };
+    const h = orderJobsRouter(
+      flags,
+      () => {
+        throw Error("not legacy");
+      },
+      extraction,
+      (url, opts) => {
+        const path = String(url).split("/").pop();
+        const payload = JSON.parse(String(opts.body ?? "{}"));
+        if (path === "user") {
+          return Response.json({ id: actor, role: "authenticated" });
+        }
+        if (path === "order_summary_job_claim_sources_v1") {
+          claimed += 1;
+          return Response.json({
+            job: id,
+            ordinal: 3,
+            lease: leaseId,
+            packet: cohort.map(image),
+            unresolved: due,
+            attempt: claimed,
+          });
+        }
+        if (path === "order_summary_job_finish_sources_v1") {
+          assert.deepEqual(
+            payload.outcomes.map(({ id }: { id: string }) => id),
+            due,
+          );
+          for (const outcome of payload.outcomes) {
+            assert(!earlier.has(outcome.id));
+            if (outcome.status === "confirmed") {
+              assert(
+                outcome.result.rows.every((
+                  row: { review: { reason: string }[] },
+                ) =>
+                  row.review.some(({ reason }) =>
+                    reason === "주소별 업무 확인 필요"
+                  )
+                ),
+              );
+              earlier.set(outcome.id, outcome.result);
+            } else lastSourceState = outcome.status;
+          }
+          progress = earlier.size;
+          incompleteState = progress === 12 ? "complete" : "needs_review";
+          retryAllowed = claimed < 2 && progress < 12;
+          return Response.json(true);
+        }
+        assert.equal(path, "order_summary_job_user_sources_v1");
+        if (payload.operation === "retry" && retryAllowed) {
+          assert.equal(payload.job_id, id);
+          due = cohort.filter((id) => !earlier.has(id));
+          incompleteState = "queued";
+        }
+        return Response.json({
+          id,
+          completed: progress,
+          total: 12,
+          source_ids: all,
+          state: incompleteState,
+          retryable: retryAllowed,
+          source_states: all.map((id) => ({
+            id,
+            state: earlier.has(id) ? "confirmed" : lastSourceState,
+          })),
+          ...(progress === 12
+            ? {
+              parts: Array.from({ length: 4 }, (_, i) => {
+                const documents = all.slice(i * 3, i * 3 + 3).map((key) =>
+                  earlier.get(key)!
+                );
+                return {
+                  version,
+                  sources: documents.flatMap((d) => d.sources),
+                  rows: documents.flatMap((d) => d.rows),
+                };
+              }),
+            }
+            : {}),
+        });
+      },
+    );
+    assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+      state: "needs_review",
+    });
+    const partial = await (await h(req({ job_op: "status", id }))).json();
+    assert.equal(partial.completed, 11);
+    assert.equal(partial.source_states[8].state, "review");
+    assert(!("result" in partial));
+    assert.equal(calls, 1);
+    // Quick OFF shuts off creation, but an already partially confirmed job
+    // still receives only its unresolved output targets.
+    flags.sourceCheckpoints = false;
+    await h(req({ job_op: "retry", id }));
+    assert.deepEqual(due, ["p9"]);
+    assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+      state: persistentlyUnreadable ? "needs_review" : "saved",
+    });
+    const final = await (await h(req({ job_op: "status", id }))).json();
+    assert.equal(calls, 2);
+    assert.equal(final.retryable, false);
+    assert.deepEqual([...earlier].slice(0, 9), initial);
+    if (persistentlyUnreadable) {
+      assert.equal(final.completed, 11);
+      assert.equal(final.source_states[8].state, "failed");
+      assert(!("result" in final));
+    } else {
+      assert.equal(final.completed, 12);
+      assert.deepEqual(
+        final.result.sources.map(({ id }: { id: string }) => id),
+        all,
+      );
+      assert.equal(final.result.rows.length, 3);
+    }
+  }
+});
+
+Deno.test("schema on with checkpoint creation off keeps freshly claimed work on the legacy extractor", async () => {
+  const h = orderJobsRouter({
+    ...config,
+    sourceCheckpoints: false,
+    sourceCheckpointSchema: true,
+  }, () => {
+    throw Error("user handler unused");
+  }, async (request) => {
+    const input = await request.json();
+    assert.deepEqual(Object.keys(input).sort(), ["files", "version"]);
+    return Response.json({
+      version,
+      sources: [{ id: "p1", notes: ["test"] }],
+      rows: [],
+    });
+  }, (url, opts) => {
+    if (String(url).endsWith("claim_sources_v1")) {
+      return Response.json({
+        job: id,
+        ordinal: 1,
+        lease: leaseId,
+        unresolved: ["p1"],
+        attempt: 1,
+        packet: [image("p1")],
+      });
+    }
+    assert(String(url).endsWith("finish_v1"));
+    assert.equal(JSON.parse(String(opts.body)).output.sources[0].id, "p1");
+    return Response.json(true);
+  });
+  assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+    state: "saved",
+  });
+});

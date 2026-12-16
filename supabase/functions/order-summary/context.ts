@@ -204,17 +204,26 @@ const intents = {
 const escapePattern = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
+export type TargetLineDetail =
+  | "missing_locator"
+  | "unverified_locator"
+  | "no_exact_line"
+  | "multiple_exact_lines"
+  | "missing_corroboration"
+  | "compound_or_old_line";
+type TargetLineMatch = { id: string } | { detail: TargetLineDetail };
+
 function rebindTargetEvidence(
   event: Event,
   lines: Map<string, VisibleLine>,
   headerIds: ReadonlySet<string>,
-): string | null {
-  if (!event.booth || !event.market_alias) return null;
+): TargetLineMatch {
+  if (!event.booth || !event.market_alias) return { detail: "missing_locator" };
   const booths = photoBoothEvidence(event.booth);
   if (
     booths.length !== 1 ||
     !isCatalogPhotoMarket(event.market_alias, booths[0])
-  ) return null;
+  ) return { detail: "unverified_locator" };
   const pair = new RegExp(
     "^" + escapePattern(fold(event.market_alias) + fold(event.booth)) +
       "(?![0-9A-Za-z])",
@@ -223,13 +232,23 @@ function rebindTargetEvidence(
   const candidates = [...lines].filter(([id, line]) =>
     !headerIds.has(id) && pair.test(fold(line.text))
   );
-  if (candidates.length !== 1) return null;
+  if (!candidates.length) return { detail: "no_exact_line" };
+  if (candidates.length > 1) return { detail: "multiple_exact_lines" };
   const [id, evidence] = candidates[0];
-  if (
-    (id !== event.market_line && id !== event.intent_line) ||
-    /[\/;+,]|(?:기존|이전)\s*주소|변경\s*전/u.test(evidence.text)
-  ) return null;
-  return id;
+  if (id !== event.market_line && id !== event.intent_line) {
+    return { detail: "missing_corroboration" };
+  }
+  // Commas in explicitly labelled won amounts are punctuation in one value,
+  // not a second stall. Every other separator stays ambiguous. This rewrite
+  // is only for the guard; all original evidence and amounts remain intact.
+  const withoutMoney = evidence.text.normalize("NFKC").replace(
+    /(?:단가|합계|총액|금액|@)\s*[:：]?\s*[0-9]{1,3}(?:,[0-9]{3})+\s*원/gu,
+    " 금액 ",
+  );
+  if (/[\/;+,]|(?:기존|이전)\s*주소|변경\s*전/u.test(withoutMoney)) {
+    return { detail: "compound_or_old_line" };
+  }
+  return { id };
 }
 
 const updates = new Set(["modify", "cancel", "reschedule"]);
@@ -268,9 +287,11 @@ export function resolveMessages(
       | "target_line"
       | "grouped_booths",
     source?: string,
+    detail?: TargetLineDetail,
   ) => ({
     issue: reason,
     source: source && photoIds.has(source) ? source : undefined,
+    detail,
   } as const);
   // Reconcile provider ordering across photos to the *request's* established
   // order. Within the same photo, stable sort preserves message chronology.
@@ -311,9 +332,15 @@ export function resolveMessages(
       const rebound = lines.has(event.line)
         ? null
         : rebindTargetEvidence(event, lines, preliminaryHeaders);
-      return rebound
-        ? { ...event, line: rebound, market_line: rebound, rebound: true }
-        : { ...event, rebound: false };
+      return rebound && "id" in rebound
+        ? {
+          ...event,
+          line: rebound.id,
+          market_line: rebound.id,
+          rebound: true,
+          miss: undefined,
+        }
+        : { ...event, rebound: false, miss: rebound?.detail };
     });
     const { name: retailer, headerIds } = retailerHeading(
       { ...message, targets },
@@ -328,7 +355,9 @@ export function resolveMessages(
       }
       targetKeys.add(event.id);
       const evidence = lines.get(event.line);
-      if (!evidence) return invalid("target_line", message.source_id);
+      if (!evidence) {
+        return invalid("target_line", message.source_id, event.miss);
+      }
       const intentEvidence = event.intent_line
         ? lines.get(event.intent_line)
         : null;

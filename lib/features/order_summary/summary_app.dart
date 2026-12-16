@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:flutter/material.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 import '../../local/presentation/common.dart' show ActionButton;
@@ -113,8 +115,14 @@ class _SummaryHomeState extends State<_SummaryHome> {
       context: context,
       useRootNavigator: false,
       barrierDismissible: false,
-      builder: (_) =>
-          ImportDialog(service: service, pick: widget.picker, batch: id),
+      barrierColor: Colors.transparent,
+      builder: (_) => BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 2, sigmaY: 2),
+        child: ColoredBox(
+          color: const Color(0x73000000),
+          child: ImportDialog(service: service, pick: widget.picker, batch: id),
+        ),
+      ),
     );
     if (!mounted) return;
     showing = false;

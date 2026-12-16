@@ -216,7 +216,7 @@ class _ImportDialogState extends State<ImportDialog> {
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
                 const SizedBox(height: 2),
                 Text(
-                  '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 소요)',
+                  '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 10초 소요)',
                   style: type(14, color: muted),
                   textAlign: TextAlign.center,
                 ),
@@ -342,7 +342,7 @@ class _ImportDialogState extends State<ImportDialog> {
       height: invalid ? 50 : 48,
       padding: const EdgeInsets.symmetric(horizontal: 20),
       decoration: BoxDecoration(
-        color: invalid ? const Color(0xFFF0E8E4) : paper,
+        color: invalid ? const Color(0xFFF1E9E4) : paper,
         borderRadius: BorderRadius.circular(12),
         border: invalid ? Border.all(color: failureRed) : null,
       ),

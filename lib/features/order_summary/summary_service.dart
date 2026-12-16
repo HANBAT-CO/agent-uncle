@@ -407,6 +407,7 @@ class ProjectSummaryTransport implements SummaryTransport {
         }
         if (state['state'] == 'needs_review') {
           final review = state['source_states'];
+          final atDailyLimit = state['block_reason'] == 'daily_quota';
           final reviewSources = <String>[];
           final localNames = {
             if (_jobUploadsId == id)
@@ -430,14 +431,22 @@ class ProjectSummaryTransport implements SummaryTransport {
             for (final (index, source) in review.indexed) {
               if (source is Map &&
                   source['id'] == ids[index] &&
-                  ['review', 'failed'].contains(source['state'])) {
-                reviewSources.add(localNames[ids[index]] ?? '첨부 ${index + 1}번');
+                  (['review', 'failed'].contains(source['state']) ||
+                      atDailyLimit && source['state'] == 'pending')) {
+                final name = localNames[ids[index]] ?? '첨부 ${index + 1}번';
+                reviewSources.add(
+                  source['state'] == 'pending' ? '$name (한도로 미처리)' : name,
+                );
               }
             }
           }
+          final progress = '검증한 $completed/$total장이 보관돼 있어요. 아직 최종 결과는 없어요.';
           throw SummaryFailure(
-            '검증한 $completed/$total장이 보관돼 있어요. 아직 최종 결과는 없어요.',
-            jobRetryable: state['retryable'] == true,
+            !atDailyLimit
+                ? progress
+                : '일일 분석 한도에 도달했어요. $progress '
+                      '${state['can_resume_after_reset'] == true ? '한도가 초기화된 뒤 기존 분석을 확인해 주세요.' : '이 작업의 보관 기간은 한도 초기화 전에 끝나요.'}',
+            jobRetryable: !atDailyLimit && state['retryable'] == true,
             jobId: id,
             reviewSources: List.unmodifiable(reviewSources),
           );

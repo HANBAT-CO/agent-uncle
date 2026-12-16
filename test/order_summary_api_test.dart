@@ -90,6 +90,56 @@ void main() {
     expect(operations, ['latest', 'status', 'retry']);
   });
 
+  test('일일 한도는 1/12 보존 상태로 종료하고 미처리 파일을 분리한다', () async {
+    final id = '11111111-1111-4111-8111-111111111111';
+    final ids = [for (var i = 1; i <= 12; i++) 'b1-$i'];
+    final operations = <Object?>[];
+    final backend = service((request) async {
+      final packet = jsonDecode(request.body) as Json;
+      operations.add(packet['job_op']);
+      return http.Response(
+        jsonEncode({
+          'id': id,
+          'state': 'needs_review',
+          'completed': 1,
+          'total': 12,
+          'source_ids': ids,
+          'retryable': false,
+          'block_reason': 'daily_quota',
+          'can_resume_after_reset': false,
+          'source_states': [
+            for (final (i, id) in ids.indexed)
+              {
+                'id': id,
+                'state': i == 0
+                    ? 'confirmed'
+                    : i < 3
+                    ? 'review'
+                    : 'pending',
+              },
+          ],
+        }),
+        200,
+      );
+    }, enableJobs: true);
+    await expectLater(
+      backend.durableSummary(const [], retry: true, retryJobId: id),
+      throwsA(
+        isA<SummaryFailure>()
+            .having((e) => e.message, 'quota', contains('일일 분석 한도'))
+            .having((e) => e.message, 'partial', contains('1/12장'))
+            .having((e) => e.jobRetryable, 'no retry', false)
+            .having((e) => e.reviewSources, 'manual files', hasLength(11))
+            .having(
+              (e) => e.reviewSources.last,
+              'unprocessed',
+              '첨부 12번 (한도로 미처리)',
+            ),
+      ),
+    );
+    expect(operations, ['status']);
+  });
+
   test('공개 Flutter 설정에서 HTTPS 프로젝트 주소와 publishable key를 읽는다', () {
     if (const bool.fromEnvironment('VERIFY_TASK8_DOTENV')) {
       expect(const bool.hasEnvironment('SUPABASE_URL'), true);

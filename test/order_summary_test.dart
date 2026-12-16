@@ -78,7 +78,7 @@ void main() {
         await precacheImage(AssetImage(path), context);
       }
     });
-    await t.pumpAndSettle();
+    await t.pump(const Duration(milliseconds: 320));
     await t.runAsync(() async {
       final boundary =
           captureKey.currentContext!.findRenderObject()!
@@ -143,8 +143,13 @@ void main() {
     expect(find.text('합성 주문.png'), findsOneWidget);
     await capture(t, '02-single');
     await t.tap(find.text('추가 완료'));
-    await t.pumpAndSettle();
+    await t.pump();
     expect(find.text('잠시만 기다려주세요'), findsOneWidget);
+    final spinner = find.byKey(const ValueKey('order-analysis-spinner'));
+    expect(t.widget<CircularProgressIndicator>(spinner).value, isNull);
+    final title = t.getRect(find.text('잠시만 기다려주세요'));
+    final subtitle = t.getRect(find.textContaining('최대 2분 10초 소요'));
+    expect(subtitle.top - title.bottom, greaterThanOrEqualTo(14));
     expect(service.submitted!.single.bytes, png);
     expect(service.submitted!.single.id, 'b1-1');
     await capture(t, '05-loading');
@@ -227,8 +232,13 @@ void main() {
     await t.tap(find.text('사진 보관함'));
     await t.pumpAndSettle();
     await t.tap(find.text('추가 완료'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('취소'));
+    await t.pump();
+    final cancel = find.widgetWithText(TextButton, '취소');
+    expect(
+      t.widget<TextButton>(cancel).style?.side?.resolve({}),
+      isA<BorderSide>(),
+    );
+    await t.tap(cancel);
     await t.pumpAndSettle();
     service.response.complete(fixture());
     await t.pumpAndSettle();

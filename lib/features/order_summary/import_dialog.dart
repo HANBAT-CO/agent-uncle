@@ -7,6 +7,16 @@ import '../../local/domain/models.dart' show AppFailure;
 import 'summary_service.dart';
 import 'summary_style.dart';
 
+Widget _orderDialog({Key? key, required Widget child}) => Dialog(
+  key: key,
+  backgroundColor: Colors.white,
+  surfaceTintColor: Colors.transparent,
+  elevation: 0,
+  insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+  child: child,
+);
+
 class ImportDialog extends StatefulWidget {
   const ImportDialog({
     required this.service,
@@ -160,21 +170,57 @@ class _ImportDialogState extends State<ImportDialog> {
       final allowed = await showDialog<bool>(
         context: context,
         useRootNavigator: false,
-        builder: (inner) => AlertDialog(
-          title: const Text('주문서를 분석할까요?'),
-          content: const Text(
-            '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
+        builder: (inner) => _orderDialog(
+          key: const ValueKey('order-transfer-confirmation'),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'AI 주문서 · 전송 확인',
+                    style: type(13, bold: true, color: green),
+                  ),
+                  const SizedBox(height: 10),
+                  Semantics(
+                    header: true,
+                    child: Text(
+                      '주문서를 분석할까요?',
+                      style: type(22, bold: true, height: 1.2),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
+                    style: type(14, color: muted, height: 1.55),
+                  ),
+                  const SizedBox(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SummaryButton(
+                          '돌아가기',
+                          outline: true,
+                          onTap: () => Navigator.pop(inner, false),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: SummaryButton(
+                          '분석 요청',
+                          fill: true,
+                          onTap: () => Navigator.pop(inner, true),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(inner, false),
-              child: const Text('돌아가기'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(inner, true),
-              child: const Text('분석 요청'),
-            ),
-          ],
         ),
       );
       confirming = false;
@@ -223,12 +269,7 @@ class _ImportDialogState extends State<ImportDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    backgroundColor: Colors.white,
-    surfaceTintColor: Colors.transparent,
-    elevation: 0,
-    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+  Widget build(BuildContext context) => _orderDialog(
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 360, maxHeight: 470),
       child: SizedBox(
@@ -258,13 +299,34 @@ class _ImportDialogState extends State<ImportDialog> {
                   filterQuality: FilterQuality.medium,
                 ),
                 const SizedBox(height: 16),
-                Text(
-                  'AI 주문서 · 분석 중',
-                  style: type(13, bold: true, color: green),
+                Semantics(
+                  liveRegion: true,
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      const ExcludeSemantics(
+                        child: SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(
+                            key: ValueKey('order-analysis-spinner'),
+                            strokeWidth: 2,
+                            color: green,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        'AI 주문서 · 분석 중',
+                        style: type(13, bold: true, color: green),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
-                const SizedBox(height: 2),
+                const SizedBox(height: 14),
                 Text(
                   _groupedAnalysis
                       ? '${files.length}개 첨부를 나눠 분석하고 있어요.\n모든 결과를 받은 뒤 한 번에 보여드려요.'
@@ -278,7 +340,10 @@ class _ImportDialogState extends State<ImportDialog> {
         ),
       ),
       const SizedBox(height: 10),
-      SummaryButton('취소', onTap: close),
+      SizedBox(
+        width: double.infinity,
+        child: SummaryButton('취소', outline: true, onTap: close),
+      ),
     ],
   );
 
@@ -382,7 +447,8 @@ class _ImportDialogState extends State<ImportDialog> {
         ),
       Row(
         children: [
-          Expanded(child: SummaryButton('취소', onTap: close)),
+          Expanded(child: SummaryButton('취소', outline: true, onTap: close)),
+          const SizedBox(width: 10),
           Expanded(
             child: SummaryButton(
               '추가 완료',

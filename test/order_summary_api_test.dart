@@ -134,6 +134,11 @@ void main() {
       await t.tap(find.text('추가 완료'));
       await t.pumpAndSettle();
       expect(find.textContaining('OpenAI'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('order-transfer-confirmation')),
+        findsOneWidget,
+      );
+      expect(find.byType(AlertDialog), findsNothing);
       await t.tap(find.text('돌아가기'));
       await t.pumpAndSettle();
       expect(calls, 0);

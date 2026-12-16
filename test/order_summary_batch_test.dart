@@ -142,6 +142,139 @@ void main() {
     }
   });
 
+  for (final count in [12, 17]) {
+    test('$count장 느린 그룹: 가상 시간, 검증된 사진은 재전송하지 않는다', () async {
+      final input = files(count);
+      final expected = input.map((f) => f.id).toList();
+      final plannedCount = count == 12 ? 4 : 5;
+      final firstSize = count == 12 ? 3 : 4;
+      const slow = 120;
+      const fast = 25;
+      var clock = 0;
+      var peak = 0;
+      var retry = false;
+      final progress = <(int, int)>[];
+      final starts = <(int, List<String>)>[];
+      final queue =
+          <({int at, List<String> group, Completer<http.Response> response})>[];
+      final transport = service((req) {
+        final group = ids(req);
+        final release = Completer<http.Response>();
+        starts.add((clock, group));
+        queue.add((
+          at: clock + (group.first == 'b1-1' && !retry ? slow : fast),
+          group: group,
+          response: release,
+        ));
+        if (queue.length > peak) peak = queue.length;
+        return release.future;
+      });
+      Future<void> settleUntil(bool Function() done) async {
+        for (var i = 0; i < 100 && !done(); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        expect(done(), true, reason: '모의 이벤트 슬롯이 갱신되지 않았어요.');
+      }
+
+      void releaseNext() {
+        clock = queue.map((entry) => entry.at).reduce((x, y) => x < y ? x : y);
+        final due = queue.where((entry) => entry.at == clock).toList();
+        queue.removeWhere((entry) => entry.at == clock);
+        for (final item in due) {
+          item.response.complete(
+            !retry && item.group.first == 'b1-1'
+                ? http.Response(
+                    '{"error":"timeout","deadline_spent":true}',
+                    504,
+                  )
+                : response(item.group),
+          );
+        }
+      }
+
+      final outcome = transport.extractWithProgress(
+        input,
+        onProgress: (n) => progress.add((clock, n)),
+      );
+      final failed = expectLater(
+        outcome,
+        throwsA(
+          isA<SummaryFailure>().having(
+            (e) => e.completedFiles,
+            '검증 완료',
+            count - firstSize,
+          ),
+        ),
+      );
+      await settleUntil(() => starts.length == 2);
+      for (var next = 3; next <= plannedCount; next++) {
+        releaseNext();
+        await settleUntil(() => starts.length == next);
+      }
+      releaseNext();
+      await settleUntil(() => progress.last.$2 == count - firstSize);
+      expect(clock, (plannedCount - 1) * fast);
+      expect(progress[1], (fast, firstSize));
+      releaseNext();
+      await failed;
+      expect(clock, slow);
+      expect(starts.length, plannedCount, reason: '한도 소진 그룹은 자동 재전송 금지');
+      expect(peak, 2);
+      retry = true;
+      final result = transport.extract(input);
+      await settleUntil(() => starts.length == plannedCount + 1);
+      expect(starts.last.$2, expected.take(firstSize));
+      releaseNext();
+      final full = await OrderSummary.parse(await result, expected);
+      expect(full.rows, hasLength(count * 25));
+      expect(full.rows.map((row) => row['source_id']), [
+        for (final id in expected) ...List<String>.filled(25, id),
+      ]);
+      // Previous two-at-a-time wave only saw the fast sibling before the
+      // first timeout and stopped there: same timings, immediate manual retry.
+      final baseline = slow + ((plannedCount - 1 + 1) ~/ 2) * fast;
+      expect(baseline, 170);
+      expect(clock, 145);
+    });
+  }
+
+  test('느린 로컬 Vision은 전송을 막지 않고 시간에는 수치만 남긴다', () async {
+    final scanning = Completer<List<Json>>();
+    final observed = <Map<String, int>>[];
+    var posts = 0;
+    final transport = ProjectSummaryTransport(
+      project: Uri.https('project.invalid'),
+      publishableKey: 'fixture',
+      accessToken: () async => 'fixture-token',
+      clientFactory: () => MockClient((req) async {
+        posts++;
+        expect(req.method, 'POST');
+        expect(req.body.contains('"ocr"'), false);
+        final r = response(ids(req));
+        return http.Response.bytes(
+          r.bodyBytes,
+          r.statusCode,
+          headers: {
+            'server-timing':
+                'auth;dur=15, input;dur=7, model_ttfb;dur=50, '
+                'model_body;dur=10, check;dur=3, total;dur=85, filename;desc="sensitive"',
+          },
+        );
+      }),
+      photoScanner: (_) => scanning.future,
+      onTimings: observed.add,
+    );
+    await transport.extract(files(1));
+    scanning.complete([]);
+    expect(posts, 1);
+    expect(observed.single['edge_auth_ms'], 15);
+    expect(observed.single['edge_input_ms'], 7);
+    expect(observed.single['edge_model_ttfb_ms'], 50);
+    expect(observed.single['client_validate_ms'], isNotNull);
+    expect(observed.single['local_ocr_ms'], greaterThanOrEqualTo(400));
+    expect(observed.single.containsKey('filename'), false);
+  });
+
   test('서버 분할이 실패한 응답은 다시 업로드하지 않는다', () async {
     var calls = 0;
     final transport = service((req) async {

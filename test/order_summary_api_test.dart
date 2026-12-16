@@ -177,6 +177,7 @@ void main() {
     final bytes = File('test/fixtures/synthetic-order.png').readAsBytesSync();
     final used = <List<String>>[];
     final first = Completer<http.Response>();
+    final third = Completer<http.Response>();
     var finalGroupCalls = 0;
 
     http.Response summary(List<String> ids) => http.Response.bytes(
@@ -216,6 +217,7 @@ void main() {
             .toList();
         used.add(ids);
         if (ids.first == 'b1-1') return first.future;
+        if (ids.first == 'b1-7') return third.future;
         if (ids.first == 'b1-10' && finalGroupCalls++ == 0) {
           return http.Response('{"error":"timeout"}', 504);
         }
@@ -263,9 +265,11 @@ void main() {
     expect(used, [
       ['b1-1', 'b1-2', 'b1-3'],
       ['b1-4', 'b1-5', 'b1-6'],
+      ['b1-7', 'b1-8', 'b1-9'],
     ]);
     expect(find.textContaining('검증 완료 3/12장'), findsOneWidget);
     first.complete(summary(used.first));
+    third.complete(summary(used[2]));
     final resumedNotice = find.textContaining('검증한 9장은 임시 보관했어요');
     for (var i = 0; i < 10 && resumedNotice.evaluate().isEmpty; i++) {
       await flush();

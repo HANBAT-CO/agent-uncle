@@ -77,12 +77,13 @@ class SummaryFailure implements Exception {
     this.source,
     this.canSplit = false,
     this.completedFiles = 0,
+    this.deadlineSpent = false,
     this.authenticationFailed = false,
     this.sessionExpired = false,
   });
   final String message;
   final String? source;
-  final bool canSplit, authenticationFailed, sessionExpired;
+  final bool canSplit, authenticationFailed, sessionExpired, deadlineSpent;
   final int completedFiles;
 }
 
@@ -215,6 +216,7 @@ class ProjectSummaryTransport implements SummaryTransport {
     this.onSessionExpired,
     this.requestTimeout = summaryRequestTimeout,
     this.photoScanner = _nativePhotoScan,
+    this.onTimings,
   });
   final Uri project;
   final String publishableKey;
@@ -223,6 +225,8 @@ class ProjectSummaryTransport implements SummaryTransport {
   final Future<void> Function()? onSessionExpired;
   final Duration requestTimeout;
   final PhotoScanner photoScanner;
+  // Optional instrumentation; only numeric duration/count fields are exposed.
+  final void Function(Map<String, int>)? onTimings;
   http.Client? _client;
   _AnalysisResume? _resume;
   int _generation = 0;
@@ -277,6 +281,7 @@ class ProjectSummaryTransport implements SummaryTransport {
         : _AnalysisResume(token, files);
     _resume = resume;
     final pending = Queue<List<OrderFile>>();
+    final budget = _requestBudget(files.length);
     for (final planned in _planGroups(files)) {
       final remaining = planned
           .where((file) => !resume.sources.containsKey(file.id))
@@ -286,17 +291,18 @@ class ProjectSummaryTransport implements SummaryTransport {
 
     final client = clientFactory();
     _client = client;
-    final budget = _requestBudget(files.length);
     // Larger batches overlap waiting on the edge, but keep a fixed limit to
     // avoid flooding the account's existing five-requests/minute quota.
     final parallel = files.length >= 10 ? 2 : 1;
     var requests = 0;
     final scanned = <String, Future<List<Json>>>{};
+    final readyHints = <String, List<Json>>{};
     var scanExpired = false;
     Future<bool>? opticalSupport;
     Future<List<Json>> hintsFor(OrderFile file) {
-      if (!file.mime.startsWith('image/') || scanExpired)
+      if (!file.mime.startsWith('image/') || scanExpired) {
         return Future.value([]);
+      }
       return scanned.putIfAbsent(file.id, () async {
         try {
           final hints = await photoScanner(file.bytes!).timeout(
@@ -306,7 +312,7 @@ class ProjectSummaryTransport implements SummaryTransport {
               return <Json>[];
             },
           );
-          return [
+          return readyHints[file.id] = [
             for (final (index, item) in hints.take(32).indexed)
               if (item['address'] case final String address)
                 if (address.length <= 32 &&
@@ -326,8 +332,19 @@ class ProjectSummaryTransport implements SummaryTransport {
     }
 
     Future<SummaryFailure?> runGroup(List<OrderFile> group) async {
+      final watch = Stopwatch()..start();
+      final timings = <String, int>{'files': group.length};
       try {
-        final hints = await Future.wait(group.map(hintsFor));
+        final hints = await Future.wait(group.map(hintsFor)).timeout(
+          const Duration(milliseconds: 450),
+          onTimeout: () {
+            scanExpired = true;
+            return group
+                .map((file) => readyHints[file.id] ?? <Json>[])
+                .toList();
+          },
+        );
+        timings['local_ocr_ms'] = watch.elapsedMilliseconds;
         final supported =
             !hints.any((hint) => hint.isNotEmpty) ||
             await (opticalSupport ??= _supportsOpticalHints(client));
@@ -335,42 +352,70 @@ class ProjectSummaryTransport implements SummaryTransport {
             ? hints
             : group.map((_) => <Json>[]).toList();
         _checkActive(attempt);
-        final body = await _extractGroup(
-          client,
-          token,
-          group,
-          attempt,
-          uploadHints,
-        ).timeout(requestTimeout);
+        final httpStarted = watch.elapsedMilliseconds;
+        timings['prepare_ms'] = httpStarted;
+        Object? body;
+        try {
+          body = await _extractGroup(
+            client,
+            token,
+            group,
+            attempt,
+            uploadHints,
+            timings,
+          ).timeout(requestTimeout);
+        } finally {
+          timings['http_wall_ms'] = watch.elapsedMilliseconds - httpStarted;
+        }
         _checkActive(attempt);
+        final parseStarted = watch.elapsedMilliseconds;
         final result = await OrderSummary.parse(body, [
           for (final file in group) file.id,
         ]);
         _checkActive(attempt);
+        timings['client_validate_ms'] =
+            watch.elapsedMilliseconds - parseStarted;
         resume.save(result);
         onProgress?.call(resume.sources.length);
         return null;
       } on TimeoutException {
-        return const SummaryFailure('분석 시간이 초과됐어요.');
+        return const SummaryFailure('분석 시간이 초과됐어요.', deadlineSpent: true);
       } on SummaryFailure catch (error) {
         return error;
+      } finally {
+        timings['wall_ms'] = watch.elapsedMilliseconds;
+        try {
+          onTimings?.call(Map.unmodifiable(timings));
+        } catch (_) {
+          // Observability must never affect ordering or safety.
+        }
       }
     }
 
     try {
       onProgress?.call(resume.sources.length);
-      while (pending.isNotEmpty) {
+      final active = <int, Future<(int, List<OrderFile>, SummaryFailure?)>>{};
+      SummaryFailure? terminal;
+      void fill() {
+        while (terminal == null &&
+            active.length < parallel &&
+            pending.isNotEmpty &&
+            requests < budget) {
+          final group = pending.removeFirst();
+          final slot = ++requests;
+          active[slot] = runGroup(group).then((error) => (slot, group, error));
+        }
+      }
+
+      fill();
+      while (active.isNotEmpty) {
+        // Keep two lanes busy without waiting for both members of a wave.
+        final (slot, group, error) = await Future.any(active.values);
+        active.remove(slot);
         _checkActive(attempt);
-        final wave = [
-          for (var i = 0; i < parallel && pending.isNotEmpty; i++)
-            pending.removeFirst(),
-        ];
-        requests += wave.length;
-        final outcomes = await Future.wait(wave.map(runGroup));
-        _checkActive(attempt);
-        if (outcomes.any((error) => error?.authenticationFailed == true)) {
+        if (error?.authenticationFailed == true) {
           _resume = null;
-          if (outcomes.any((error) => error?.sessionExpired == true)) {
+          if (error!.sessionExpired) {
             await onSessionExpired?.call();
             _checkActive(attempt);
           }
@@ -384,32 +429,36 @@ class ProjectSummaryTransport implements SummaryTransport {
           _resume = null;
           throw const SummaryFailure('품목이 너무 많아요. 주문서를 나눠서 분석해 주세요.');
         }
-        final splits = <List<OrderFile>>[];
-        for (final (index, error) in outcomes.indexed) {
-          if (error == null) continue;
-          final group = wave[index];
-          if (error.canSplit &&
-              group.length > 1 &&
-              requests + pending.length + splits.length + 2 <= budget) {
-            final middle = group.length ~/ 2;
-            splits.addAll([group.sublist(0, middle), group.sublist(middle)]);
-            continue;
-          }
+        if (error != null &&
+            terminal == null &&
+            error.canSplit &&
+            !error.deadlineSpent &&
+            group.length > 1 &&
+            requests + pending.length + 2 <= budget) {
+          final middle = group.length ~/ 2;
+          pending.addFirst(group.sublist(middle));
+          pending.addFirst(group.sublist(0, middle));
+        } else if (error != null) {
           final singleImage =
               error.canSplit &&
               group.length == 1 &&
               group.single.mime.startsWith('image/');
-          throw SummaryFailure(
+          terminal ??= SummaryFailure(
             singleImage
                 ? '${group.single.name}: ${error.message} 품목이 많은 사진은 나눠서 추가해 주세요.'
                 : error.message,
             source: singleImage ? group.single.id : error.source,
-            completedFiles: resume.sources.length,
+            deadlineSpent: error.deadlineSpent,
           );
         }
-        for (final group in splits.reversed) {
-          pending.addFirst(group);
-        }
+        fill();
+      }
+      if (terminal != null) {
+        throw SummaryFailure(
+          terminal.message,
+          source: terminal.source,
+          completedFiles: resume.sources.length,
+        );
       }
       _checkActive(attempt);
       final result = {
@@ -461,6 +510,7 @@ class ProjectSummaryTransport implements SummaryTransport {
     List<OrderFile> files,
     int attempt,
     List<List<Json>> hints,
+    Map<String, int> timings,
   ) async {
     try {
       final request =
@@ -485,6 +535,12 @@ class ProjectSummaryTransport implements SummaryTransport {
             });
       final response = await client.send(request);
       _checkActive(attempt);
+      final serverTiming = response.headers['server-timing'] ?? '';
+      for (final entry in RegExp(
+        r'(?:^|,\s*)(auth|input|model_ttfb|model_body|check|total);dur=(\d{1,8})(?=,|$)',
+      ).allMatches(serverTiming)) {
+        timings['edge_${entry[1]}_ms'] = int.parse(entry[2]!);
+      }
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in response.stream) {
         _checkActive(attempt);
@@ -527,6 +583,10 @@ class ProjectSummaryTransport implements SummaryTransport {
           sessionExpired: response.statusCode == 401,
           authenticationFailed:
               response.statusCode == 401 || response.statusCode == 403,
+          deadlineSpent:
+              response.statusCode == 504 &&
+              body is Map &&
+              body['deadline_spent'] == true,
           canSplit:
               !(body is Map && body['split_exhausted'] == true) &&
               ((response.statusCode == 504 && code == 'timeout') ||

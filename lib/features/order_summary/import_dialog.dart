@@ -269,7 +269,9 @@ class _ImportDialogState extends State<ImportDialog> {
         setState(() {
           loading = false;
           notice = _groupedAnalysis
-              ? '분석 시간이 초과됐어요. 첨부를 그대로 두고 다시 시도하면 남은 사진부터 처리해요.'
+              ? _analyzedFiles > 0
+                    ? '분석 시간이 초과됐어요. 검증한 $_analyzedFiles장은 임시 보관했어요. 같은 첨부로 다시 시도하면 남은 사진부터 처리해요.'
+                    : '분석 시간이 초과됐어요. 같은 첨부로 다시 시도해 주세요.'
               : '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
         });
       }

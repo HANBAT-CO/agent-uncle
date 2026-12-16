@@ -1,0 +1,196 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:agent_uncle/features/order_summary/summary_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final example =
+      jsonDecode(
+            File(
+              'test/fixtures/order_summary_response.json',
+            ).readAsStringSync(),
+          )
+          as Json;
+
+  List<OrderFile> files(int count) => [
+    for (var i = 1; i <= count; i++)
+      OrderFile('b1-$i', '$i.png', 'image/png', Uint8List.fromList([1, 2, 3])),
+  ];
+
+  List<String> ids(http.Request request) => [
+    for (final file in jsonDecode(request.body)['files']) file['id'] as String,
+  ];
+
+  http.Response response(List<String> ids, {int rowsPerId = 25}) =>
+      http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'version': contractVersion,
+            'sources': [
+              for (final id in ids) {'id': id, 'notes': []},
+            ],
+            'rows': [
+              for (final id in ids)
+                for (var i = 0; i < rowsPerId; i++)
+                  {...(example['rows'][0] as Json), 'source_id': id},
+            ],
+          }),
+        ),
+        200,
+      );
+
+  ProjectSummaryTransport service(
+    Future<http.Response> Function(http.Request) send, {
+    Duration timeout = summaryRequestTimeout,
+  }) => ProjectSummaryTransport(
+    project: Uri.https('project.invalid'),
+    publishableKey: 'publishable',
+    accessToken: () async => 'session',
+    clientFactory: () => MockClient(send),
+    requestTimeout: timeout,
+  );
+
+  test('7장 × 25품목을 3+2+2장으로 나눠 원본 순서와 동일 품목을 모두 보존한다', () async {
+    final used = <List<String>>[];
+    final input = files(7);
+    final result = await service((req) async {
+      used.add(ids(req));
+      return response(used.last);
+    }).extract(input);
+    final expected = input.map((file) => file.id).toList();
+    expect(used, [
+      expected.sublist(0, 3),
+      expected.sublist(3, 5),
+      expected.sublist(5),
+    ]);
+    final accepted = await OrderSummary.parse(result, expected);
+    expect(accepted.rows, hasLength(175));
+    expect(accepted.rows.map((row) => row['source_id']), [
+      for (final id in expected) ...List<String>.filled(25, id),
+    ]);
+    expect(accepted.rows[0], accepted.rows[1]);
+  });
+
+  test('고밀도 그룹이 불완전하면 그 그룹만 분할하고 처리된 그룹은 다시 보내지 않는다', () async {
+    final used = <List<String>>[];
+    final transport = service((req) async {
+      final group = ids(req);
+      used.add(group);
+      if (group.first == 'b1-6' && group.length == 2) {
+        return http.Response('{"error":"incomplete"}', 502);
+      }
+      return response(group);
+    });
+    final input = files(7);
+    final result = await OrderSummary.parse(
+      await transport.extract(input),
+      input.map((file) => file.id).toList(),
+    );
+    expect(used, [
+      ['b1-1', 'b1-2', 'b1-3'],
+      ['b1-4', 'b1-5'],
+      ['b1-6', 'b1-7'],
+      ['b1-6'],
+      ['b1-7'],
+    ]);
+    expect(result.rows, hasLength(175));
+  });
+
+  test('두 번째 묶음의 다른 원본 ID와 429는 전체 실패이며 이어서 보내지 않는다', () async {
+    for (final failure in [
+      response(['b1-1', 'b1-6', 'b1-7', 'b1-8']),
+      http.Response('{"error":"rate_limited"}', 429),
+    ]) {
+      var calls = 0;
+      final transport = service((req) async {
+        return ++calls == 2 ? failure : response(ids(req));
+      });
+      await expectLater(
+        transport.extract(files(9)),
+        throwsA(isA<SummaryFailure>()),
+      );
+      expect(calls, 2);
+    }
+  });
+
+  test('사진 한 장의 출력이 불완전하면 해당 파일과 해결 방법을 표시한다', () async {
+    var calls = 0;
+    final transport = service((_) async {
+      calls++;
+      return http.Response('{"error":"incomplete"}', 502);
+    });
+    final failure = isA<SummaryFailure>()
+        .having((e) => e.source, 'source', 'b1-1')
+        .having((e) => e.message, 'message', contains('1.png'))
+        .having((e) => e.message, 'message', contains('사진은 나눠서'));
+    await expectLater(transport.extract(files(1)), throwsA(failure));
+    expect(calls, 1);
+  });
+
+  test('20장 시 다섯 호출을 넘기는 자동 분할을 하지 않는다', () async {
+    var calls = 0;
+    final transport = service((_) async {
+      calls++;
+      return http.Response('{"error":"incomplete"}', 502);
+    });
+    await expectLater(
+      transport.extract(files(20)),
+      throwsA(isA<SummaryFailure>()),
+    );
+    expect(calls, 1);
+  });
+
+  test('취소된 요청은 늦은 응답이 와도 다음 그룹으로 진행하지 않는다', () async {
+    final sent = Completer<void>();
+    final wait = Completer<http.Response>();
+    var calls = 0;
+    final transport = service((_) {
+      calls++;
+      sent.complete();
+      return wait.future;
+    });
+    final result = transport.extract(files(7));
+    final expectation = expectLater(
+      result,
+      throwsA(
+        isA<SummaryFailure>().having(
+          (e) => e.message,
+          'message',
+          contains('취소'),
+        ),
+      ),
+    );
+    await sent.future;
+    transport.cancel();
+    wait.complete(response(['b1-1', 'b1-2', 'b1-3', 'b1-4']));
+    await expectation;
+    expect(calls, 1);
+  });
+
+  test('응답하지 않는 그룹은 타임아웃 후 새 그룹을 시작하지 않는다', () async {
+    final wait = Completer<http.Response>();
+    var calls = 0;
+    final transport = service((_) {
+      calls++;
+      return wait.future;
+    }, timeout: const Duration(milliseconds: 5));
+    await expectLater(
+      transport.extract(files(7)),
+      throwsA(
+        isA<SummaryFailure>().having(
+          (e) => e.message,
+          'message',
+          contains('초과'),
+        ),
+      ),
+    );
+    wait.complete(response(['b1-1', 'b1-2', 'b1-3', 'b1-4']));
+    expect(calls, 1);
+  });
+}

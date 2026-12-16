@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -71,9 +72,10 @@ Future<List<XFile>> pickOrderFiles(
 }
 
 class SummaryFailure implements Exception {
-  const SummaryFailure(this.message, {this.source});
+  const SummaryFailure(this.message, {this.source, this.canSplit = false});
   final String message;
   final String? source;
+  final bool canSplit;
 }
 
 class OrderFile {
@@ -121,6 +123,36 @@ const contractVersion = 'order-summary.v1';
 /// 서버 함수는 120초 안에 결과나 504(timeout)를 돌려준다. 앱은 그 응답을 받을
 /// 수 있도록 조금 더 기다린 뒤 요청을 취소한다.
 const summaryRequestTimeout = Duration(seconds: 130);
+const _targetFilesPerRequest = 3;
+// The existing server quota allows at most five requests per minute. This
+// bounds one extraction attempt, but does not assume other requests are absent.
+const _maxRequestsPerAttempt = 5;
+
+int _initialRequestCount(int fileCount) =>
+    ((fileCount + _targetFilesPerRequest - 1) ~/ _targetFilesPerRequest).clamp(
+      1,
+      _maxRequestsPerAttempt,
+    );
+
+int _requestBudget(int fileCount) => fileCount <= 1
+    ? 1
+    : (_initialRequestCount(fileCount) + 2).clamp(1, _maxRequestsPerAttempt);
+
+Duration projectSummaryTimeout(int fileCount) =>
+    summaryRequestTimeout * _requestBudget(fileCount);
+
+Queue<List<OrderFile>> _planGroups(List<OrderFile> files) {
+  final count = _initialRequestCount(files.length);
+  final groups = Queue<List<OrderFile>>();
+  var start = 0;
+  for (var i = 0; i < count; i++) {
+    // Avoid a 3+3+1 tail when a 3+2+2 plan has lower peak output pressure.
+    final size = files.length ~/ count + (i < files.length % count ? 1 : 0);
+    groups.add(files.sublist(start, start + size));
+    start += size;
+  }
+  return groups;
+}
 
 class ProjectSummaryTransport implements SummaryTransport {
   ProjectSummaryTransport({
@@ -129,12 +161,14 @@ class ProjectSummaryTransport implements SummaryTransport {
     required this.accessToken,
     this.clientFactory = http.Client.new,
     this.onSessionExpired,
+    this.requestTimeout = summaryRequestTimeout,
   });
   final Uri project;
   final String publishableKey;
   final Future<String?> Function() accessToken;
   final http.Client Function() clientFactory;
   final Future<void> Function()? onSessionExpired;
+  final Duration requestTimeout;
   http.Client? _client;
   int _generation = 0;
   @override
@@ -154,13 +188,93 @@ class ProjectSummaryTransport implements SummaryTransport {
         publishableKey.isEmpty) {
       throw const SummaryFailure('요약 서버 설정을 확인해 주세요.');
     }
+    if (files.isEmpty ||
+        files.length > maxFiles ||
+        files.map((file) => file.id).toSet().length != files.length ||
+        files.any((file) => file.bytes == null || file.error != null)) {
+      throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
+    }
     final token = await accessToken();
+    _checkActive(attempt);
     if (token == null || token.isEmpty) {
       throw const SummaryFailure('로그인이 필요해요. 파일은 전송되지 않았어요.');
     }
-    if (attempt != _generation) throw const SummaryFailure('요청을 취소했어요.');
     final client = clientFactory();
     _client = client;
+    final pending = _planGroups(files);
+    final budget = _requestBudget(files.length);
+    final rows = <Json>[];
+    final sources = <Json>[];
+    var requests = 0;
+    try {
+      while (pending.isNotEmpty) {
+        _checkActive(attempt);
+        final group = pending.removeFirst();
+        requests++;
+        try {
+          final body = await _extractGroup(
+            client,
+            token,
+            group,
+            attempt,
+          ).timeout(requestTimeout);
+          _checkActive(attempt);
+          final result = await OrderSummary.parse(body, [
+            for (final file in group) file.id,
+          ]);
+          _checkActive(attempt);
+          rows.addAll(result.rows);
+          sources.addAll(result.sources);
+          if (rows.length > 1000) {
+            throw const SummaryFailure('품목이 너무 많아요. 주문서를 나눠서 분석해 주세요.');
+          }
+        } on SummaryFailure catch (error) {
+          _checkActive(attempt);
+          // Only split a group after an explicit upstream incomplete/timeout
+          // response. Never retry authentication, rate limit or server errors.
+          if (error.canSplit &&
+              group.length > 1 &&
+              requests + pending.length + 2 <= budget) {
+            final middle = group.length ~/ 2;
+            pending.addFirst(group.sublist(middle));
+            pending.addFirst(group.sublist(0, middle));
+            continue;
+          }
+          if (error.canSplit &&
+              group.length == 1 &&
+              group.single.mime.startsWith('image/')) {
+            throw SummaryFailure(
+              '${group.single.name}: ${error.message} 품목이 많은 사진은 나눠서 추가해 주세요.',
+              source: group.single.id,
+            );
+          }
+          rethrow;
+        }
+      }
+      _checkActive(attempt);
+      return {'version': contractVersion, 'rows': rows, 'sources': sources};
+    } on TimeoutException {
+      _checkActive(attempt);
+      cancel();
+      throw const SummaryFailure('분석 시간이 초과됐어요.');
+    } finally {
+      if (identical(_client, client)) {
+        _client = null;
+        client.close();
+      }
+    }
+  }
+
+  void _checkActive(int attempt) {
+    if (attempt != _generation) throw const SummaryFailure('요청을 취소했어요.');
+  }
+
+  Future<Object?> _extractGroup(
+    http.Client client,
+    String token,
+    List<OrderFile> files,
+    int attempt,
+  ) async {
     try {
       final request =
           http.Request('POST', project.resolve('/functions/v1/order-summary'))
@@ -178,13 +292,16 @@ class ProjectSummaryTransport implements SummaryTransport {
               ],
             });
       final response = await client.send(request);
+      _checkActive(attempt);
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in response.stream) {
+        _checkActive(attempt);
         if (bytes.length + chunk.length > 2000000) {
           throw const SummaryFailure('요약 응답이 너무 커요.');
         }
         bytes.add(chunk);
       }
+      _checkActive(attempt);
       final raw = utf8.decode(bytes.takeBytes(), allowMalformed: true);
       Object? body;
       try {
@@ -212,11 +329,15 @@ class ProjectSummaryTransport implements SummaryTransport {
           (503, _) => '요약 서비스에 연결할 수 없어요.',
           _ => '주문서를 분석하지 못했어요.',
         };
+        final source = body is Map ? body['source'] : null;
         throw SummaryFailure(
           message,
-          source: body is Map && body['source'] is String
-              ? body['source']
+          source: source is String && files.any((file) => file.id == source)
+              ? source
               : null,
+          canSplit:
+              (response.statusCode == 504 && code == 'timeout') ||
+              (response.statusCode == 502 && code == 'incomplete'),
         );
       }
       if (body is! Map || body['version'] != contractVersion) {
@@ -226,10 +347,8 @@ class ProjectSummaryTransport implements SummaryTransport {
     } on SummaryFailure {
       rethrow;
     } catch (_) {
+      _checkActive(attempt);
       throw const SummaryFailure('요약 서버에 연결할 수 없어요.');
-    } finally {
-      client.close();
-      if (identical(_client, client)) _client = null;
     }
   }
 }

@@ -65,6 +65,8 @@ begin
 end $$;
 rollback;
 SQL
+p -f supabase/migrations/20261217023500_order_summary_source_checkpoints.sql
+p -f supabase/tests/order_summary_source_checkpoints_fixture.sql
 # Two independent upload sessions racing the same key must publish one job.
 stage_user='11111111-1111-4111-8111-111111111111'
 stage_key='88888888-8888-4888-8888-888888888888'

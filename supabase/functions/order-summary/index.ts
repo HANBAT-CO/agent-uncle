@@ -25,6 +25,8 @@ Deno.serve(orderJobsRouter(
     serviceKey: Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
     workerKey: Deno.env.get("ORDER_SUMMARY_JOB_WORKER_KEY") ?? "",
     enabled: Deno.env.get("ORDER_SUMMARY_JOBS_ENABLED") === "1",
+    stagedIntake: Deno.env.get("ORDER_SUMMARY_STAGED_INTAKE") !== "0",
+    stagedCleanup: true,
   },
   summaryHandler(base),
   summaryHandler(base, undefined, undefined, undefined, undefined, true),

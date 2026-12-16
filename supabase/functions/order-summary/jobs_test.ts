@@ -334,3 +334,150 @@ Deno.test("503 identifies durable auth, intake and status without exposing depen
     }]);
   }
 });
+
+Deno.test("12 photos: 9 staged, retry only missing fragments and replay lost publication acknowledgement", async () => {
+  const uploadId = "77777777-7777-4777-8777-777777777777";
+  const photo = Buffer.concat([
+    Buffer.from("ffd8ffc00008080001000100ffda0002", "hex"),
+    Buffer.alloc(748100, 97),
+    Buffer.from("ffd9", "hex"),
+  ]).toString("base64");
+  const groups = Array.from(
+    { length: 4 },
+    (_, i) =>
+      Array.from({ length: 3 }, (_, j) => ({
+        id: `p${i * 3 + j + 1}`,
+        mime: "image/jpeg",
+        data: photo,
+      })),
+  );
+  const packet = { job_op: "start", key, groups };
+  assert.ok(JSON.stringify(packet).length > 11_970_000);
+  const expected = groups.map((g) => JSON.stringify(g));
+  const source_ids = groups.flat().map((f) => f.id);
+  const saved = new Map<string, string>();
+  const snapshot = { id, state: "queued", completed: 0, total: 12, source_ids };
+  let blocked = true;
+  let lostAck = true;
+  let published = false;
+  let publishCalls = 0;
+  let active = 0;
+  let maxActive = 0;
+  const h = orderJobsRouter({ ...config, stagedIntake: true }, () => {
+    throw Error("legacy route");
+  }, () => {
+    throw Error("intake cannot call model");
+  }, async (url, init) => {
+    const name = String(url).split("/").pop();
+    const args = init.body ? JSON.parse(String(init.body)) : {};
+    if (name === "user") {
+      return Response.json({ id: actor, role: "authenticated" });
+    }
+    if (name === "order_summary_job_begin_upload_v1") {
+      assert.equal(args.client_key, key);
+      assert.deepEqual(args.sources, source_ids);
+      assert.deepEqual(args.sizes, expected.map((g) => g.length));
+      return Response.json(
+        published ? { snapshot } : {
+          upload_id: uploadId,
+          uploaded: [...saved.keys()].map((part) =>
+            part.split(":").map(Number)
+          ),
+        },
+      );
+    }
+    if (name === "order_summary_job_put_chunk_v1") {
+      const { grp, seq, chunk } = args;
+      assert.equal(args.upload, uploadId);
+      assert.ok(chunk.length <= 524288);
+      const part = `${grp}:${seq}`;
+      assert.equal(
+        chunk,
+        expected[grp - 1].slice((seq - 1) * 524288, seq * 524288),
+      );
+      assert.ok(!saved.has(part), "acknowledged fragment was resent");
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((done) => setTimeout(done, 1));
+      active -= 1;
+      if (blocked && grp === 4) {
+        return Response.json({ code: "57014" }, { status: 503 });
+      }
+      saved.set(part, chunk);
+      return Response.json({ saved: true });
+    }
+    assert.equal(name, "order_summary_job_publish_upload_v1");
+    publishCalls += 1;
+    assert.equal(saved.size, 24);
+    published = true;
+    if (lostAck) {
+      lostAck = false;
+      throw Error("lost acknowledgement after commit");
+    }
+    return Response.json(snapshot);
+  }, () => {});
+  assert.equal((await h(req(packet))).status, 503);
+  assert.equal(saved.size, 18);
+  assert.equal(publishCalls, 0);
+  blocked = false;
+  assert.equal((await h(req(packet))).status, 503);
+  assert.equal(saved.size, 24);
+  const response = await h(req(packet));
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { ...snapshot, retryable: false });
+  assert.equal(publishCalls, 1);
+  assert.equal(maxActive, 3);
+});
+
+Deno.test("worker reconstructs only the exact staged group through the same lease", async () => {
+  const imageGroup = [image("p1"), image("p2")];
+  const payload = JSON.stringify(imageGroup);
+  const middle = Math.floor(payload.length / 2);
+  const pieces = [payload.slice(0, middle), payload.slice(middle)];
+  const reads: number[] = [];
+  let claims = 0;
+  let runs = 0;
+  const h = orderJobsRouter({ ...config, stagedIntake: true }, () => {
+    throw Error("wrong route");
+  }, async (request) => {
+    runs += 1;
+    assert.deepEqual(await request.json(), { version, files: imageGroup });
+    return Response.json({}); // Test exact transport, not fixture extraction.
+  }, (url, init) => {
+    const name = String(url).split("/").pop();
+    if (name === "order_summary_job_claim_v1") {
+      claims += 1;
+      return Response.json(
+        claims === 1
+          ? {
+            job: id,
+            lease: leaseId,
+            ordinal: 2,
+            packet: { staged: true, fragments: 2 },
+          }
+          : null,
+      );
+    }
+    if (name === "order_summary_job_cleanup_uploads_v1") {
+      return Response.json(true);
+    }
+    const packet = JSON.parse(String(init.body));
+    if (name === "order_summary_job_read_chunk_v1") {
+      assert.equal(packet.job_id, id);
+      assert.equal(packet.seq, 2);
+      assert.equal(packet.lease_id, leaseId);
+      reads.push(packet.fragment);
+      return Response.json(pieces[packet.fragment - 1]);
+    }
+    assert.equal(name, "order_summary_job_finish_v1");
+    return Response.json(true);
+  });
+  assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+    state: "needs_review",
+  });
+  assert.deepEqual(await (await h(await worker(workerKey))).json(), {
+    state: "idle",
+  });
+  assert.deepEqual(reads, [1, 2]);
+  assert.equal(runs, 1);
+});

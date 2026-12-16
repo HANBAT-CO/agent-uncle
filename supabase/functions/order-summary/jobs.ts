@@ -16,6 +16,7 @@ import {
   version,
 } from "./contract.ts";
 import { batchLimit, modelInput } from "./inputs.ts";
+import { readStagedPacket, stagedUpload } from "./intake.ts";
 
 type Send = (
   url: string | URL,
@@ -46,6 +47,14 @@ const decode = async (
     ),
   );
 const scopeLimit = Math.ceil(batchLimit / 3) * 4 + 100_000;
+class RpcDependencyError extends SummaryError {
+  constructor(
+    readonly reason: Reason,
+    readonly diagnostic?: DependencyDiagnostic,
+  ) {
+    super(503, "unavailable");
+  }
+}
 const sourceKey = /^[\w-]{1,64}$/u;
 
 async function checkedGroups(groups: unknown) {
@@ -141,6 +150,8 @@ export function orderJobsRouter(
     serviceKey: string;
     workerKey: string;
     enabled: boolean;
+    stagedIntake?: boolean;
+    stagedCleanup?: boolean;
   },
   legacy: Runner,
   claimed: Runner,
@@ -180,32 +191,44 @@ export function orderJobsRouter(
         dependency,
       );
     const rpc = async (name: string, body: unknown, signal: AbortSignal) => {
-      activeSignal = signal;
-      failureReason = "transport";
-      const response = await send(
-        new URL(
-          "/rest/v1/rpc/order_summary_job_" + name + "_v1",
-          config.projectUrl,
-        ),
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            apikey: config.serviceKey,
-            authorization: "Bearer " + config.serviceKey,
+      signal.throwIfAborted();
+      let response: Response;
+      try {
+        response = await send(
+          new URL(
+            "/rest/v1/rpc/order_summary_job_" + name + "_v1",
+            config.projectUrl,
+          ),
+          {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              apikey: config.serviceKey,
+              authorization: "Bearer " + config.serviceKey,
+            },
+            redirect: "error",
+            signal,
+            body: JSON.stringify(body),
           },
-          redirect: "error",
-          signal,
-          body: JSON.stringify(body),
-        },
-      );
-      failureReason = dependencyReason(response.status);
-      if (!response.ok) {
-        dependency = await describeDependency(response);
-        throw new SummaryError(503, "unavailable");
+        );
+      } catch {
+        throw new RpcDependencyError(signal.aborted ? "timeout" : "transport");
       }
-      failureReason = "server";
-      return await decode(response, scopeLimit + 2_000_000, signal);
+      if (!response.ok) {
+        throw new RpcDependencyError(
+          dependencyReason(response.status),
+          await describeDependency(response),
+        );
+      }
+      try {
+        return await decode(
+          response,
+          name === "read_chunk" ? 1_100_000 : scopeLimit + 2_000_000,
+          signal,
+        );
+      } catch {
+        throw new RpcDependencyError(signal.aborted ? "timeout" : "server");
+      }
     };
     if (request.method !== "POST") return reply(405, { error: "method" });
     if (!enabled && (!worker || !workerConfigured)) {
@@ -231,22 +254,41 @@ export function orderJobsRouter(
         // No client request owns this clock tick. A failed/unknown
         // acknowledgment never silently runs the same model call again.
         failureStage = "claim";
+        if (config.stagedCleanup ?? config.stagedIntake) {
+          try {
+            await rpc("cleanup_uploads", {}, AbortSignal.timeout(4_000));
+          } catch {
+            /* A cleanup dependency failure must not block existing jobs. */
+          }
+        }
         const lease = await rpc("claim", {}, AbortSignal.timeout(8_000));
         if (lease === null) return reply(200, { state: "idle" });
         if (
           !record(lease) || typeof lease.job !== "string" ||
           !uuid.test(lease.job) ||
           typeof lease.lease !== "string" || !uuid.test(lease.lease) ||
-          !Number.isInteger(lease.ordinal) ||
-          !Array.isArray(lease.packet)
+          typeof lease.ordinal !== "number" || !Number.isInteger(lease.ordinal)
         ) throw new SummaryError(503, "unavailable");
         let output: unknown = null;
         try {
+          const files = await readStagedPacket(
+            rpc,
+            lease.job,
+            lease.ordinal,
+            lease.lease,
+            lease.packet,
+          );
+          const ids = files.map((file) => record(file) ? file.id : undefined);
+          if (
+            !ids.every((id): id is string =>
+              typeof id === "string" && sourceKey.test(id)
+            )
+          ) throw new SummaryError(503, "unavailable");
           const task = await claimed(
             new Request("https://order-summary.internal/task", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ version, files: lease.packet }),
+              body: JSON.stringify({ version, files }),
             }),
           );
           if (task.ok) {
@@ -255,8 +297,7 @@ export function orderJobsRouter(
               2_000_000,
               AbortSignal.timeout(4_000),
             );
-            const sourceIds = lease.packet.map((f) => f.id);
-            output = validated(candidate, sourceIds);
+            output = validated(candidate, ids);
           }
         } catch { /* only persist state; never log data or auto-replay */ }
         failureStage = "finish";
@@ -318,7 +359,7 @@ export function orderJobsRouter(
       if (!record(packet) || typeof packet.job_op !== "string") {
         return reply(400, { error: "input" });
       }
-      let body: unknown;
+      let raw: unknown;
       failureStage = packet.job_op === "start" ? "intake" : "status";
       if (packet.job_op === "start") {
         if (
@@ -333,28 +374,47 @@ export function orderJobsRouter(
           new TextEncoder().encode(JSON.stringify(clean.groups)),
         );
         signal.throwIfAborted();
-        body = {
-          actor: user.id,
-          operation: "start",
-          client_key: packet.key,
-          payload_digest: Array.from(
-            new Uint8Array(digest),
-            (v) => v.toString(16).padStart(2, "0"),
-          ).join(""),
-          ...clean,
-        };
+        const digestHex = Array.from(
+          new Uint8Array(digest),
+          (v) => v.toString(16).padStart(2, "0"),
+        ).join("");
+        raw = config.stagedIntake
+          ? await stagedUpload(
+            rpc,
+            user.id,
+            packet.key,
+            digestHex,
+            clean.sources,
+            clean.groups,
+            signal,
+            (id) => uuid.test(id),
+          )
+          : await rpc("user", {
+            actor: user.id,
+            operation: "start",
+            client_key: packet.key,
+            payload_digest: digestHex,
+            ...clean,
+          }, signal);
       } else if (
         packet.job_op === "latest" && Object.keys(packet).length === 1
       ) {
-        body = { actor: user.id, operation: "latest" };
+        raw = await rpc(
+          "user",
+          { actor: user.id, operation: "latest" },
+          signal,
+        );
       } else if (
         ["status", "retry"].includes(packet.job_op) &&
         Object.keys(packet).length === 2 &&
         typeof packet.id === "string" && uuid.test(packet.id)
       ) {
-        body = { actor: user.id, operation: packet.job_op, job_id: packet.id };
+        raw = await rpc("user", {
+          actor: user.id,
+          operation: packet.job_op,
+          job_id: packet.id,
+        }, signal);
       } else return reply(400, { error: "input" });
-      const raw = await rpc("user", body, signal);
       if (record(raw) && typeof raw.error === "string") {
         switch (raw.error) {
           case "auth":
@@ -372,6 +432,10 @@ export function orderJobsRouter(
       }
       return reply(packet.job_op === "start" ? 202 : 200, publicSnapshot(raw));
     } catch (error) {
+      if (error instanceof RpcDependencyError) {
+        failureReason = error.reason;
+        dependency = error.diagnostic;
+      }
       const response = error instanceof SummaryError
         ? reply(error.status, { error: error.code })
         : reply(503, { error: "unavailable" });

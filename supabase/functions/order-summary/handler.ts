@@ -157,9 +157,13 @@ export function summaryHandler(
   }
   return async (request: Request): Promise<Response> => {
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers });
+      return new Response(null, {
+        status: 204,
+        headers: { ...headers, "x-order-summary-ocr": "1" },
+      });
     }
     if (request.method !== "POST") return reply(405, { error: "method" });
+    const startedAt = performance.now();
     const deadline = AbortSignal.timeout(deadlineMs);
     const signal = AbortSignal.any([deadline, request.signal]);
     let splitExhausted = false;
@@ -199,7 +203,7 @@ export function summaryHandler(
       ) {
         throw new SummaryError(415, "input");
       }
-      const max = Math.ceil(batchLimit / 3) * 4 + 20000;
+      const max = Math.ceil(batchLimit / 3) * 4 + 100000;
       if (Number(request.headers.get("content-length")) > max) {
         throw new SummaryError(413, "too_large");
       }
@@ -235,7 +239,9 @@ export function summaryHandler(
       if (Object.keys(packet).length !== 2) {
         throw new SummaryError(400, "input");
       }
-      const { ids, content: modelContent } = await modelInput(packet.files);
+      const { ids, content: modelContent, ocr } = await modelInput(
+        packet.files,
+      );
       const photoIds = new Set(
         ids.filter((_, i) => modelContent[i * 2 + 1].type === "input_image"),
       );
@@ -244,6 +250,7 @@ export function summaryHandler(
         content: typeof modelContent,
         requestSignal = signal,
         repairGroups = false,
+        verifyOcr = false,
       ) {
         requestSignal.throwIfAborted();
         const upstream = await send("https://api.openai.com/v1/responses", {
@@ -260,10 +267,13 @@ export function summaryHandler(
               ? { reasoning: { effort: "low" } }
               : {}),
             store: false,
-            instructions: repairGroups
+            instructions: (repairGroups
               ? instructions +
                 "\n\n## 주소 재판독\n원본 이미지를 다시 읽어 각 시장·점포 주소의 직접 근거를 각각 한 행으로 기록한다. 이전 묶음 결과를 사용하지 않는다. 주소마다 근거 위치와 해당 거래만 기록한다. 분리된 상가·호수 목록을 순서로 맞추거나 같은 단가·수량을 복제하지 않는다. 대응이 안 되는 주소의 시장은 null로 두고 합치지 않는다."
-              : instructions,
+              : instructions) +
+              (verifyOcr
+                ? "\n\n## 주소 후보 추가 대조\n이 파일의 위치별 로컬 주소 후보를 원본 이미지에서 다시 확인한다. 후보만으로 행을 만들거나 수량을 추정하지 않는다. 원본으로 확인한 주소만 행에 기록한다."
+                : ""),
             input: [{ role: "user", content }],
             max_output_tokens: 12000,
             text: {
@@ -407,6 +417,127 @@ export function summaryHandler(
             ],
             rows: [...left.rows as unknown[], ...right.rows as unknown[]],
           }, ids);
+        }
+      }
+      // OCR is a side channel, never the authority. Only distinct positions
+      // from this same image corroborated by at least two exact booth matches
+      // justify one optional re-read. Keep the initial result if uncertain.
+      if (!splitExhausted && ocr.size && !signal.aborted) {
+        const rows = result.rows as Record<string, unknown>[];
+        const sources = result.sources as { id: string; notes: string[] }[];
+        const tokens = (all: Record<string, unknown>[], id: string) =>
+          all.filter((row) => row.source_id === id)
+            .flatMap((row) =>
+              typeof row.address === "string"
+                ? photoBoothEvidence(row.address)
+                : []
+            );
+        const suspects = ids.filter((id) => {
+          const candidates = new Set(ocr.get(id)?.map((hint) => hint.address));
+          const current = new Set(tokens(rows, id));
+          const confirmed = [...candidates].filter((token) =>
+            current.has(token)
+          );
+          return confirmed.length >= 2 &&
+            confirmed.length * 2 >= candidates.size &&
+            confirmed.length < candidates.size;
+        });
+        if (suspects.length) {
+          // Optional short independent budget: don't sink the original
+          // successful extraction while waiting for a speculative second read.
+          const verify = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
+          let verified: Record<string, unknown>[] = [];
+          if (deadlineMs - (performance.now() - startedAt) > 13_000) {
+            try {
+              const read = await extract(
+                suspects,
+                suspects.flatMap((id) => {
+                  const offset = ids.indexOf(id) * 2;
+                  return modelContent.slice(offset, offset + 2);
+                }),
+                verify,
+                false,
+                true,
+              );
+              verified = read.rows as Record<string, unknown>[];
+            } catch {
+              // Keep original results; uncertainty is reported below.
+            }
+          }
+          const finalRows = ids.flatMap((id) => {
+            const original = rows.filter((r) => r.source_id === id);
+            if (!suspects.includes(id)) return original;
+            const updated = verified.filter((r) => r.source_id === id);
+            const before = tokens(original, id);
+            const after = tokens(updated, id);
+            const candidates = new Set(ocr.get(id)?.map((h) => h.address));
+            const count = (values: string[]) =>
+              new Set(values.filter((v) => candidates.has(v))).size;
+            // A second reading does not override prior structured rows. Add
+            // only a new corroborated booth with no commercial data or intent
+            // inferred from OCR, and only when every prior booth remains.
+            const additions: Record<string, unknown>[] = [];
+            if (
+              count(after) > count(before) &&
+              before.every((v) => after.includes(v))
+            ) {
+              for (const row of updated) {
+                const [candidate] = typeof row.address === "string"
+                  ? photoBoothEvidence(row.address)
+                  : [];
+                if (
+                  !candidate || !candidates.has(candidate) ||
+                  before.includes(candidate) ||
+                  after.filter((value) => value === candidate).length !== 1 ||
+                  ocr.get(id)?.filter((hint) => hint.address === candidate)
+                      .length !== 1
+                ) continue;
+                // The two passes agree on a distinct booth, not the new
+                // transaction itself. Add a review-only address, never an
+                // executable order or new quantity/price.
+                const hidden = [
+                  "product",
+                  "color",
+                  "size",
+                  "unit_price",
+                  "amount",
+                  "quantity",
+                  "kind",
+                ];
+                const review =
+                  (row.review as { field: string; reason: string }[])
+                    .filter(({ field }) => !hidden.includes(field));
+                additions.push({
+                  ...row,
+                  product: null,
+                  color: null,
+                  size: null,
+                  unit_price: null,
+                  amount: null,
+                  quantity: null,
+                  kind: null,
+                  review: [
+                    ...review,
+                    ...hidden.map((field) => ({
+                      field,
+                      reason: field === "kind"
+                        ? "주소별 업무 확인 필요"
+                        : "원본에서 확인되지 않음",
+                    })),
+                  ],
+                });
+              }
+            }
+            const accepted = original.length + additions.length <= 1000;
+            const combined = accepted ? [...original, ...additions] : original;
+            if (count(tokens(combined, id)) < candidates.size) {
+              sources.find((s) => s.id === id)?.notes.push(
+                "사진의 일부 주소는 원본 대조가 필요함",
+              );
+            }
+            return combined;
+          });
+          if (finalRows.length <= 1000) result.rows = finalRows;
         }
       }
       signal.throwIfAborted();

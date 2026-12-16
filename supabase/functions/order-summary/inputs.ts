@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { record, SummaryError } from "./contract.ts";
+import { photoBoothEvidence } from "./dongdaemun.ts";
 import { visibleCells } from "./workbook.ts";
 
 export const batchLimit = 20 * 1024 * 1024;
@@ -100,15 +101,41 @@ function imagePixels(b: Buffer, mime: string) {
   return invalid();
 }
 
+type PhotoHint = { line: number; address: string; x: number; y: number };
+function opticalHints(raw: unknown): PhotoHint[] {
+  if (!Array.isArray(raw) || raw.length > 32) return [];
+  const hints: PhotoHint[] = [];
+  for (const value of raw) {
+    if (
+      !record(value) || Object.keys(value).length !== 4 ||
+      typeof value.line !== "number" || !Number.isInteger(value.line) ||
+      value.line < 1 || value.line > 32 ||
+      typeof value.x !== "number" || !Number.isInteger(value.x) ||
+      value.x < 0 || value.x > 1000 ||
+      typeof value.y !== "number" || !Number.isInteger(value.y) ||
+      value.y < 0 || value.y > 1000 ||
+      typeof value.address !== "string" ||
+      !/^[B지하층호A-Z가-힣0-9 -]{3,32}$/u.test(value.address) ||
+      hints.some(({ line }) => line === value.line)
+    ) continue;
+    const [address] = photoBoothEvidence(value.address);
+    if (!address) continue;
+    hints.push({ line: value.line, address, x: value.x, y: value.y });
+  }
+  return hints;
+}
 export async function modelInput(files: unknown) {
   if (!Array.isArray(files) || !files.length || files.length > 20) {
     throw new SummaryError(400, "input");
   }
   const ids: string[] = [], content: Item[] = [];
   let total = 0, cellChars = 0;
+  const ocr = new Map<string, PhotoHint[]>();
   for (const f of files) {
     if (
-      !record(f) || Object.keys(f).length !== 3 || typeof f.id !== "string" ||
+      !record(f) || Object.keys(f).some((key) =>
+        !["id", "mime", "data", "ocr"].includes(key)
+      ) || typeof f.id !== "string" ||
       !/^[\w-]{1,64}$/.test(f.id) || ids.includes(f.id) ||
       typeof f.data !== "string" ||
       typeof f.mime !== "string" ||
@@ -129,14 +156,27 @@ export async function modelInput(files: unknown) {
       throw new SummaryError(400, "input", id);
     }
     ids.push(id);
-    content.push({ type: "input_text", text: "source_id = " + id });
+    const hints = f.mime === xlsx ? [] : opticalHints(f.ocr);
+    if (hints.length) {
+      ocr.set(id, hints);
+    }
+    content.push({
+      type: "input_text",
+      text: "source_id = " + id + (hints.length
+        ? "\nlocal_ocr_address_candidates = " + JSON.stringify(hints)
+        : ""),
+    });
     try {
       if (f.mime === xlsx) {
-        if (bytes.readUInt32BE(0) !== 0x504b0304) throw Error("workbook");
+        if (bytes.readUInt32BE(0) !== 0x504b0304) {
+          throw Error("workbook");
+        }
         const cells = await visibleCells(bytes);
         const text = JSON.stringify({ cells });
         cellChars += text.length;
-        if (cellChars > 160000) throw new SummaryError(413, "too_large", id);
+        if (cellChars > 160000) {
+          throw new SummaryError(413, "too_large", id);
+        }
         content.push({ type: "input_text", text });
       } else {
         const clean = imagePixels(bytes, f.mime);
@@ -147,9 +187,11 @@ export async function modelInput(files: unknown) {
         });
       }
     } catch (e) {
-      if (e instanceof SummaryError) throw e;
+      if (e instanceof SummaryError) {
+        throw e;
+      }
       throw new SummaryError(422, f.mime === xlsx ? "workbook" : "input", id);
     }
   }
-  return { ids, content };
+  return { ids, content, ocr };
 }

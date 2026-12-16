@@ -1310,3 +1310,139 @@ Deno.test("상품이 없는 대납·픽업·반품·교환·취소·추가도 �
     actions,
   );
 });
+
+Deno.test("로컬 OCR 후보는 원본별로 고립되고, 근거 있는 누락은 제한된 재판독에서 검토 행만 추가한다", async () => {
+  const photo = (id: string, booths: string[]) => ({
+    ...file(),
+    id,
+    ocr: booths.map((address, i) => ({
+      address,
+      line: i + 1,
+      x: 430,
+      y: 170 + i * 29,
+    })),
+  });
+  const second = "right";
+  const first = "left";
+  const original = [first, second];
+  const upstreamResult = (ids: string[], map: Record<string, string[]>) => ({
+    version,
+    sources: ids.map((id) => ({ id, notes: [] })),
+    rows: ids.flatMap((id) =>
+      map[id].map((address, index) => ({
+        ...result.rows[0],
+        source_id: id,
+        address,
+        location: "합성 행 " + index,
+      }))
+    ),
+  });
+  let calls = 0;
+  const h = summaryHandler(config, (url, init) => {
+    if (String(url).endsWith("/auth/v1/user")) return Promise.resolve(ok(user));
+    if (String(url).includes("/rest/v1/rpc/")) return Promise.resolve(ok(true));
+    const body = JSON.parse(String(init?.body));
+    const inputs = body.input[0].content;
+    if (++calls === 1) {
+      assert.match(inputs[0].text, /source_id = left[\s\S]*03호/u);
+      assert.doesNotMatch(inputs[0].text, /04호/u);
+      assert.match(inputs[2].text, /source_id = right/u);
+      return Promise.resolve(ok(message(upstreamResult(original, {
+        [first]: ["1층 01호", "1층 02호"],
+        [second]: ["1층 03호", "1층 04호"],
+      }))));
+    }
+    assert.equal(inputs.length, 2, "다른 이미지의 재전송은 없어야 한다");
+    assert.match(inputs[0].text, /source_id = left/u);
+    assert.match(body.instructions, /주소 후보 추가 대조/u);
+    return Promise.resolve(ok(message(upstreamResult([first], {
+      [first]: ["1층 01호", "1층 02호", "1층 03호"],
+    }))));
+  });
+  const response = await h(request({
+    version,
+    files: [
+      photo(first, ["1-01", "1-02", "1-03"]),
+      photo(second, ["1-04", "1-99"]),
+    ],
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(calls, 2);
+  assert.deepEqual(body.rows.map((r: { source_id: string }) => r.source_id), [
+    first,
+    first,
+    first,
+    second,
+    second,
+  ]);
+  const recovered = body.rows[2];
+  assert.equal(recovered.kind, null);
+  assert.equal(recovered.quantity, null);
+  assert.equal(recovered.amount, null);
+  assert(
+    recovered.review.some(({ reason }: { reason: string }) =>
+      reason === "주소별 업무 확인 필요"
+    ),
+  );
+});
+
+Deno.test("추측 OCR·엑셀 메타·손실 재판독은 원본 결과를 바꾸지 않는다", async () => {
+  const photo = {
+    ...file(),
+    ocr: [
+      { address: "1-01", line: 1, x: 440, y: 170 },
+      { address: "1-02", line: 2, x: 440, y: 220 },
+      { address: "1-03", line: 3, x: 440, y: 270 },
+      { address: "합성 민감문구", line: 4, x: 440, y: 320 },
+    ],
+  };
+  const tab = {
+    ...file(book, mime, "sheet"),
+    ocr: [
+      { address: "2-55", line: 1, x: 440, y: 170 },
+    ],
+  };
+  const original = structuredClone(result);
+  original.sources.push({ id: "sheet", notes: ["합성 빈 시트"] });
+  original.rows = ["1층 01호", "1층 02호"].map((address) => ({
+    ...result.rows[0],
+    address,
+  }));
+  const fewer = structuredClone(result);
+  fewer.rows = [{ ...result.rows[0], address: "1층 03호" }];
+  let calls = 0;
+  const h = summaryHandler(config, (url, init) => {
+    if (String(url).endsWith("/auth/v1/user")) return Promise.resolve(ok(user));
+    if (String(url).includes("/rest/v1/rpc/")) return Promise.resolve(ok(true));
+    const payload = String(init?.body);
+    assert.doesNotMatch(payload, /합성 민감문구|2층 55호/u);
+    return Promise.resolve(ok(message(++calls === 1 ? original : fewer)));
+  });
+  const response = await h(request({ version, files: [photo, tab] }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(calls, 2);
+  assert.deepEqual(body.rows.map((row: { address: string }) => row.address), [
+    "1층 01호",
+    "1층 02호",
+  ]);
+  assert.ok(
+    body.sources[0].notes.includes("사진의 일부 주소는 원본 대조가 필요함"),
+  );
+});
+
+Deno.test("OCR 호환 확인은 사진·인증·모델 호출 없이 OPTIONS로 광고한다", async () => {
+  let downstream = 0;
+  const h = summaryHandler(config, () => {
+    downstream++;
+    throw new Error("OPTIONS must not call services");
+  });
+  const response = await h(
+    new Request("https://test.invalid", { method: "OPTIONS" }),
+  );
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("x-order-summary-ocr"), "1");
+  assert.equal(await response.text(), "");
+  assert.equal(downstream, 0);
+});

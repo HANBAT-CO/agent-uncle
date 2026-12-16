@@ -330,7 +330,7 @@ class _ImportDialogState extends State<ImportDialog> {
       final summary = await service.durableSummary(
         inputs,
         retry: retry,
-        retryJobId: retry ? _retryJobId : null,
+        retryJobId: inputs.isEmpty ? _retryJobId : null,
         onProgress: (done, total) {
           if (mounted && attempt == generation) {
             setState(() {
@@ -351,7 +351,9 @@ class _ImportDialogState extends State<ImportDialog> {
           _retryJobId = e is SummaryFailure ? e.jobId : null;
           notice = e is SummaryFailure
               ? e.message
-              : '분석 상태를 확인할 수 없어요. 이전 분석 이어보기에서 확인해 주세요.';
+              : inputs.isNotEmpty
+              ? '분석을 시작하지 못했어요. 첨부를 그대로 두고 다시 시도해 주세요.'
+              : '이전 분석을 불러오지 못했어요. 다시 시도해 주세요.';
         });
     }
   }

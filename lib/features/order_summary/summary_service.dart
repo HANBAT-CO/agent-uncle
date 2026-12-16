@@ -267,6 +267,20 @@ class ProjectSummaryTransport implements SummaryTransport {
     final attempt = _generation;
     final client = clientFactory();
     _client = client;
+    String? knownJobId = retryJobId;
+    var startDispatched = false;
+
+    SummaryFailure connectionFailure() => SummaryFailure(
+      knownJobId != null
+          ? '진행 중인 분석에 연결하지 못했어요. 이전 분석에서 같은 작업을 다시 확인해 주세요.'
+          : files.isNotEmpty
+          ? startDispatched
+                ? '서버 접수 응답을 받지 못했어요. 첨부를 그대로 두고 다시 누르면 같은 요청을 확인해요.'
+                : '분석 요청을 보내지 못했어요. 연결을 확인한 뒤 같은 첨부로 다시 시도해 주세요.'
+          : '이전 분석을 조회하지 못했어요. 연결을 확인한 뒤 다시 시도해 주세요.',
+      jobId: knownJobId,
+    );
+
     Future<Json?> call(Json packet) async {
       _checkActive(attempt);
       final token = await accessToken();
@@ -282,6 +296,7 @@ class ProjectSummaryTransport implements SummaryTransport {
         'x-order-summary-job': '1',
       });
       req.body = jsonEncode(packet);
+      if (packet['job_op'] == 'start') startDispatched = true;
       final r = await client.send(req).timeout(const Duration(seconds: 40));
       final bytes = BytesBuilder();
       await for (final chunk in r.stream.timeout(const Duration(seconds: 30))) {
@@ -296,10 +311,18 @@ class ProjectSummaryTransport implements SummaryTransport {
       }
       _checkActive(attempt);
       if (r.statusCode == 404 && packet['job_op'] == 'latest') return null;
-      if (r.statusCode != 200 && r.statusCode != 202)
-        throw const SummaryFailure('저장된 분석 상태에 연결할 수 없어요. 다시 열어 확인해 주세요.');
+      if (r.statusCode == 401 || r.statusCode == 403) {
+        throw SummaryFailure(
+          '로그인 상태를 확인하지 못했어요. 같은 계정으로 다시 로그인해 주세요.',
+          jobId: knownJobId,
+          authenticationFailed: true,
+        );
+      }
+      if (r.statusCode != 200 && r.statusCode != 202) {
+        throw connectionFailure();
+      }
       final result = jsonDecode(utf8.decode(bytes.takeBytes()));
-      if (result is! Json) throw const SummaryFailure('저장된 분석 상태를 확인할 수 없어요.');
+      if (result is! Json) throw connectionFailure();
       return result;
     }
 
@@ -362,6 +385,7 @@ class ProjectSummaryTransport implements SummaryTransport {
             completed > total ||
             ids.length != total)
           break;
+        knownJobId = id;
         onProgress?.call(completed, total);
         if (state['state'] == 'complete' && completed == total) {
           final result = await OrderSummary.parse(
@@ -387,9 +411,14 @@ class ProjectSummaryTransport implements SummaryTransport {
         await Future<void>.delayed(jobPollInterval);
         state = await call({'job_op': 'status', 'id': id});
       }
-      throw const SummaryFailure('저장된 분석 상태를 확인할 수 없어요.');
+      throw connectionFailure();
     } on TimeoutException {
-      throw const SummaryFailure('응답이 늦어요. 새로 보내지 말고 이전 분석 이어보기에서 확인해 주세요.');
+      throw connectionFailure();
+    } on http.ClientException {
+      _checkActive(attempt);
+      throw connectionFailure();
+    } on FormatException {
+      throw connectionFailure();
     } finally {
       if (identical(_client, client)) {
         _client = null;

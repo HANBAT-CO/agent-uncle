@@ -150,6 +150,95 @@ void main() {
     expect(calls, ['start', 'latest', 'latest', 'status', 'retry']);
   });
 
+  test('접수 응답 유실 후 같은 첨부는 같은 접수 키를 사용한다', () async {
+    final input = files(1);
+    final keys = <Object?>[];
+    final transport = service((req) async {
+      final packet = jsonDecode(req.body) as Json;
+      expect(packet['job_op'], 'start');
+      keys.add(packet['key']);
+      if (keys.length == 1) throw http.ClientException('simulated loss');
+      return http.Response('not-json', 202);
+    });
+    final unconfirmed = isA<SummaryFailure>()
+        .having((e) => e.message, 'recovery', contains('첨부를 그대로'))
+        .having((e) => e.jobId, 'not confirmed', isNull);
+    await expectLater(transport.durableSummary(input), throwsA(unconfirmed));
+    await expectLater(transport.durableSummary(input), throwsA(unconfirmed));
+    expect(keys, hasLength(2));
+    expect(keys.first, keys.last);
+  });
+
+  test('접수 확인 뒤 연결이 끊기면 다른 최신 작업 대신 같은 ID를 조회한다', () async {
+    const id = '10000000-0000-4000-8000-000000000001';
+    final calls = <String>[];
+    final transport = service((req) async {
+      final packet = jsonDecode(req.body) as Json;
+      calls.add(packet['job_op'] as String);
+      if (packet['job_op'] == 'start') {
+        return http.Response(
+          jsonEncode({
+            'id': id,
+            'state': 'running',
+            'completed': 0,
+            'total': 1,
+            'source_ids': ['b1-1'],
+          }),
+          202,
+        );
+      }
+      expect(packet['id'], id);
+      throw http.ClientException('simulated poll loss');
+    });
+    final pending = isA<SummaryFailure>()
+        .having((e) => e.message, 'recovery', contains('같은 작업'))
+        .having((e) => e.jobId, 'confirmed job', id);
+    await expectLater(transport.durableSummary(files(1)), throwsA(pending));
+    await expectLater(
+      transport.durableSummary([], retryJobId: id),
+      throwsA(pending),
+    );
+    expect(calls, ['start', 'status', 'status']);
+  });
+
+  test('로그인 단계에서 끊기면 사진 요청도 이어보기 안내도 발생하지 않는다', () async {
+    var calls = 0;
+    final transport = ProjectSummaryTransport(
+      project: Uri.https('project.invalid'),
+      publishableKey: 'fixture',
+      accessToken: () async => throw http.ClientException('session connection'),
+      clientFactory: () => MockClient((_) async {
+        calls++;
+        return http.Response('{}', 500);
+      }),
+    );
+    await expectLater(
+      transport.durableSummary(files(1)),
+      throwsA(
+        isA<SummaryFailure>()
+            .having((e) => e.message, 'preflight', contains('보내지 못했어요'))
+            .having(
+              (e) => e.message,
+              'no resume advice',
+              isNot(contains('이전 분석')),
+            ),
+      ),
+    );
+    expect(calls, 0);
+  });
+
+  test('권한 거절을 일반 상태 오류와 구분한다', () async {
+    final transport = service((_) async => http.Response('{}', 401));
+    await expectLater(
+      transport.durableSummary(files(1)),
+      throwsA(
+        isA<SummaryFailure>()
+            .having((e) => e.authenticationFailed, 'auth', true)
+            .having((e) => e.jobId, 'not queued', isNull),
+      ),
+    );
+  });
+
   test('서버 완료 작업 다시 열기는 같은 세션 기록과 발주 후보에 중복 추가하지 않는다', () async {
     final verified = await OrderSummary.parse(example, ['b1-1']);
     final reopened = await OrderSummary.parse(example, ['b1-1']);

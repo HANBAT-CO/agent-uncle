@@ -22,7 +22,14 @@ ProjectSummaryTransport projectSummaryTransport(
       return null;
     }
     if (session.isExpired) {
-      session = (await client.auth.refreshSession()).session;
+      try {
+        session = (await client.auth.refreshSession()).session;
+      } on AuthException {
+        throw const SummaryFailure(
+          '로그인 상태를 갱신하지 못해 분석 요청을 보내지 못했어요. 연결이나 로그인 상태를 확인한 뒤 다시 시도해 주세요.',
+          authenticationFailed: true,
+        );
+      }
     }
     return session?.user.id == owner && client.auth.currentUser?.id == owner
         ? session?.accessToken

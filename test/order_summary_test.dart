@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:agent_uncle/features/order_summary/order_candidate.dart';
 import 'package:agent_uncle/features/order_summary/summary_app.dart';
 import 'package:agent_uncle/features/order_summary/summary_service.dart';
 import 'package:file_selector/file_selector.dart';
@@ -210,6 +211,65 @@ void main() {
     await t.tap(find.text('정산 내역 상세 확인하기'));
     await t.pumpAndSettle();
     await capture(t, '10-statement-detail');
+    expect(t.takeException(), isNull);
+  });
+  testWidgets('실제 발급 진입에서 같은 소매처 8건을 묶고 다른 업체와 미확인을 섞지 않는다', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(420, 1350);
+    addTearDown(t.view.reset);
+    final now = DateTime.now();
+    final day = DateUtils.dateOnly(now);
+    final history = SummaryHistory();
+    final response = fixture();
+    final template = (response['rows'] as List).first as Json;
+    response['rows'] = <Json>[
+      for (var i = 0; i < 10; i++)
+        {
+          ...template,
+          'vendor': '합성 도매 $i',
+          'review': [
+            ...template['review'] as List,
+            if (i < 9)
+              {
+                'field': 'source',
+                'reason': i < 8 ? '소매처: 모래별_코튼' : '소매처: 은빛실 A&B',
+              }
+            else
+              {'field': 'source', 'reason': '소매처 원본 근거 확인 필요'},
+          ],
+        },
+    ];
+    final parsed = (await t.runAsync(
+      () => OrderSummary.parse(response, ['b1-1']),
+    ))!;
+    history.record(day, parsed, now);
+    for (final (i, row) in parsed.rows.indexed) {
+      history.setSettlementAmount(row, i < 8 ? 1000 : (i == 8 ? 2300 : 4700));
+    }
+    await t.pumpWidget(
+      OrderSummaryApp(
+        history: history,
+        transport: ControlledService(),
+        autoOpen: false,
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('정산 내역서 발급'));
+    await t.tap(find.text('정산 내역서 발급'));
+    await t.pumpAndSettle();
+    expect(find.text('모래별_코튼'), findsOneWidget);
+    expect(find.text('은빛실 A&B'), findsOneWidget);
+    expect(find.text('소매처 미확인'), findsOneWidget);
+    expect(find.text('8,000원'), findsOneWidget);
+    expect(find.text('총 금액: 15,000원'), findsOneWidget);
+    await t.tap(find.text('정산 내역 상세 확인하기'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('검색'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), '은빛실');
+    await t.pumpAndSettle();
+    expect(find.text('합성 도매 8'), findsOneWidget);
+    expect(find.text('합성 도매 9'), findsNothing);
     expect(t.takeException(), isNull);
   });
   testWidgets('혼합 첨부 오류와 삭제, 다중 첨부 스크롤을 처리한다', (t) async {

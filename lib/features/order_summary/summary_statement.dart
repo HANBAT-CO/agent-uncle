@@ -67,7 +67,10 @@ class _SummaryStatementState extends State<SummaryStatement> {
         if (widget.history.settlementAmount(row) case final value?)
           (
             vendor: row['vendor'] as String? ?? '도매처 미확인',
-            retailer: widget.retailer ?? '소매처 미확인',
+            retailer:
+                OrderCandidate.retailerContext(row) ??
+                widget.retailer ??
+                '소매처 미확인',
             amount: value,
             time: widget.history.receivedAt(row),
           ),

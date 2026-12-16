@@ -575,3 +575,121 @@ Deno.test("durable unreadable source retains its cohort for review, not saved em
   assert.equal(providerMocks, 2);
   assert.equal(persisted, 1);
 });
+
+Deno.test("durable status keeps all 8 evidence-backed retailer markers on v1 wire", async () => {
+  const files = [image("p1")];
+  const message = {
+    i: "m1",
+    s: "p1",
+    t: null,
+    r: null,
+    rl: "head",
+    ar: "retailer",
+    k: "work",
+    l: [
+      { i: "head", t: "[모래별_코튼]" },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        i: "l" + i,
+        t: `청 3-${141 + i} 합성점 픽업`,
+      })),
+    ],
+    a: Array.from({ length: 8 }, (_, i) => ({
+      i: "e" + i,
+      l: "l" + i,
+      ml: "l" + i,
+      ma: "청",
+      b: "3-" + (141 + i),
+      w: "합성점",
+      a: "pickup",
+      al: "l" + i,
+      e: "instruction",
+      ps: null,
+      pm: null,
+      pe: null,
+      p: null,
+      c: null,
+      z: null,
+      q: null,
+      u: null,
+      v: null,
+    })),
+  };
+  const claimed = summaryHandler(
+    { ...config, openaiKey: "fixture" },
+    () => {
+      return Response.json({
+        status: "completed",
+        output: [{
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{
+            type: "output_text",
+            text: JSON.stringify({
+              version,
+              sources: [{ id: "p1", layout: "chat", notes: [] }],
+              rows: [],
+              messages: [message],
+            }),
+          }],
+        }],
+      });
+    },
+    undefined,
+    () => {},
+    undefined,
+    true,
+  );
+  let saved: unknown;
+  const router = orderJobsRouter(
+    config,
+    () => {
+      throw Error("legacy unused");
+    },
+    claimed,
+    (url, opts) => {
+      if (String(url).endsWith("claim_v1")) {
+        return Response.json({
+          job: id,
+          ordinal: 1,
+          lease: leaseId,
+          packet: files,
+        });
+      }
+      if (String(url).endsWith("/auth/v1/user")) {
+        return Response.json({
+          id: actor,
+          role: "authenticated",
+        });
+      }
+      if (String(url).endsWith("finish_v1")) {
+        saved = JSON.parse(String(opts.body)).output;
+        return Response.json(true);
+      }
+      assert(String(url).endsWith("user_v1"));
+      return Response.json({
+        id,
+        state: "complete",
+        completed: 1,
+        total: 1,
+        source_ids: ["p1"],
+        parts: [saved],
+      });
+    },
+  );
+  assert.deepEqual(await (await router(await worker(workerKey))).json(), {
+    state: "saved",
+  });
+  const output = await (await router(req({ job_op: "status", id }))).json();
+  assert.equal(output.result.version, version);
+  assert.equal(output.result.rows.length, 8);
+  assert.ok(
+    output.result.rows.every((
+      row: { review: { field: string; reason: string }[] },
+    ) =>
+      row.review.some(({ field, reason }) =>
+        field === "source" && reason === "소매처: 모래별_코튼"
+      )
+    ),
+  );
+});

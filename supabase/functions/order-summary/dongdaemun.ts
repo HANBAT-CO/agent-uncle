@@ -173,6 +173,10 @@ export function photoBoothEvidence(value: string): string[] {
   });
 }
 
+export function isCatalogAlias(value: string) {
+  return aliases.has(key(value));
+}
+
 /** Canonical market for context envelopes: catalogue only, verified booth. */
 export function isCatalogPhotoMarket(market: string, address: string) {
   return parsedAddress(address) ? aliases.get(key(market)) ?? null : null;

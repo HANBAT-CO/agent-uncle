@@ -1,4 +1,5 @@
 import {
+  isCatalogAlias,
   isCatalogPhotoMarket,
   photoBoothEvidence,
   splitCompactPhotoAddress,
@@ -105,6 +106,81 @@ const safeName = (value: string | null) =>
   value && /^[\p{L}][\p{L}\p{N} .&()_-]{1,39}$/u.test(value.trim())
     ? value.trim()
     : null;
+// Keep the v1 wire range the installed Flutter client accepts. A full
+// supported business label is preserved; never truncate it into a new name.
+export function businessLabel(raw: string | null | undefined) {
+  const name = raw?.normalize("NFKC").trim().replace(/[ \u00a0]+/gu, " ");
+  if (
+    !name || name.length < 2 || name.length > 28 ||
+    !/^[\p{L}][\p{L}\p{N} .&()_-]*$/u.test(name) ||
+    /^(?:채팅|단체|공지|사입|픽업|주문|요청|정산|접수)(?:\s*(?:방|대화방|채팅방|안내|문의))?$/u
+      .test(name)
+  ) {
+    return null;
+  }
+  return name;
+}
+
+type VisibleLine = { text: string; i: number };
+function retailerHeading(message: Message, lines: Map<string, VisibleLine>) {
+  const explicitIds = new Set<string>();
+  const workLines = new Set(
+    message.targets.flatMap((event) =>
+      [event.line, event.intent_line].filter((
+        id,
+      ): id is string => !!id)
+    ),
+  );
+  const before = Math.min(
+    ...message.targets.map((event) => lines.get(event.line)?.i ?? Infinity),
+  );
+  const visible = [...lines].filter(([id, line]) =>
+    !workLines.has(id) && line.i < before
+  );
+  const labelPattern =
+    /^\s*(?:소매\s*처|소매\s*업체|요청\s*업체|고객\s*사)\s*[:：]\s*(.+?)\s*$/u;
+  const explicit = new Map<string, string>();
+  for (const [id, line] of visible) {
+    const match = labelPattern.exec(line.text);
+    const name = businessLabel(match?.[1]);
+    if (!name || photoBoothEvidence(name).length) continue;
+    explicitIds.add(id);
+    explicit.set(fold(name), name);
+  }
+  const supplied = businessLabel(message.retailer);
+  const selected = visible.find(([id]) => id === message.retailer_line);
+  const chosenHeader = selected?.[1].text;
+  const observed = businessLabel(
+    chosenHeader && (labelPattern.exec(chosenHeader)?.[1] ??
+      chosenHeader.trim().replace(/^\[([^\[\]]+)\]$/u, "$1")),
+  );
+  if (selected && observed) explicitIds.add(selected[0]);
+  if (explicit.size > 1) return { name: null, headerIds: explicitIds };
+  if (explicit.size === 1) {
+    const [name] = explicit.values();
+    if (
+      (supplied && fold(supplied) !== fold(name)) ||
+      (observed && fold(observed) !== fold(name))
+    ) {
+      return { name: null, headerIds: explicitIds };
+    }
+    return { name, headerIds: explicitIds };
+  }
+  if (!selected || !observed || photoBoothEvidence(observed).length) {
+    return { name: null, headerIds: explicitIds };
+  }
+  if (supplied && fold(observed) === fold(supplied)) {
+    return { name: observed, headerIds: explicitIds };
+  }
+  // A role-tagged heading line is independently available even if the model
+  // omitted the duplicate value. Never inherit a bare first line or catalogue
+  // label, reuse another bubble, or override a conflicting model candidate.
+  const evidencedHeading = !message.retailer &&
+    ["retailer", "operator"].includes(message.actor_role) &&
+    !isCatalogAlias(observed);
+  return { name: evidencedHeading ? observed : null, headerIds: explicitIds };
+}
+
 const contextId = (key: string) => /^[A-Za-z0-9_-]{1,40}$/.test(key);
 const isWhen = (time: string | null) =>
   time && /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}\s+)?\d{1,2}:\d{2}$/u.test(time)
@@ -196,12 +272,7 @@ export function resolveMessages(
       )
     ) return invalid("line_shape", message.source_id);
     if (message.kind !== "work" || message.actor_role === "system") continue;
-    const header = message.retailer_line
-      ? lines.get(message.retailer_line)
-      : null;
-    const retailer = hasLiteral(header?.text, message.retailer)
-      ? safeName(message.retailer)
-      : null;
+    const { name: retailer, headerIds } = retailerHeading(message, lines);
     const targetKeys = new Set<string>();
     const lineCounts = new Map<string, number>();
     const signatures = new Set<string>();
@@ -243,6 +314,7 @@ export function resolveMessages(
         "u",
       ).test(compactLine);
       const inheritedMarket = marketLine && marketLine.i < evidence.i &&
+        !headerIds.has(event.market_line ?? "") &&
         event.market_line !== message.retailer_line && alias &&
         [alias, alias + ":", "[" + alias + "]"].includes(fold(marketLine.text));
       const canonical = address && (directMarket || inheritedMarket) &&
@@ -251,7 +323,8 @@ export function resolveMessages(
         : null;
       // Do not lift a retailer header into the wholesaler column. When the
       // same name genuinely appears on a separate target line it may fill both.
-      const vendor = event.line !== message.retailer_line &&
+      const vendor = !headerIds.has(event.line) &&
+          event.line !== message.retailer_line &&
           hasLiteral(evidence.text, event.wholesaler)
         ? safeName(event.wholesaler)
         : null;
@@ -262,9 +335,10 @@ export function resolveMessages(
         : event.intent;
       const [kind, label] = intents[interpreted];
       const review: PublicRow["review"] = [];
-      if (retailer) {
-        review.push({ field: "source", reason: "소매처: " + retailer });
-      }
+      review.push({
+        field: "source",
+        reason: retailer ? "소매처: " + retailer : "소매처 원본 근거 확인 필요",
+      });
       if (label) review.push({ field: "kind", reason: label });
       const requestedRef =
         !!(event.prior_source || event.prior_message || event.prior_event);
@@ -282,6 +356,7 @@ export function resolveMessages(
         // A market header, retailer line, or current address cannot be that proof.
         const oldLine = interpreted === "modify" && intentEvidence &&
             intentEvidence !== evidence &&
+            !headerIds.has(event.intent_line ?? "") &&
             event.intent_line !== message.retailer_line
           ? /^\s*(?:기존|변경\s*전)(?:\s*[:：]\s*|\s+)(.+)$/u.exec(
             intentEvidence.text,

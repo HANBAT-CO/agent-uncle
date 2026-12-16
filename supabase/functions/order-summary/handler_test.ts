@@ -2379,3 +2379,84 @@ Deno.test("worker dense invoices also use short rows without weakening null-evid
     assert.equal(attempts, 2);
   }
 });
+
+Deno.test("소매처 값이 유실돼도 같은 요청의 확인된 업체 머리말만 복구한다", async () => {
+  const ids = ["one", "two"];
+  const scoped = (
+    source: string,
+    id: string,
+    lines: { id: string; text: string }[],
+    fields: Record<string, unknown> = {},
+    size = 1,
+  ) =>
+    contextMessage(source, id, {
+      ...fields,
+      lines: [
+        ...lines,
+        ...Array.from({ length: size }, (_, i) => ({
+          id: "l" + i,
+          text: `청 3-${(i + 101)} 가게${i + 10} 픽업`,
+        })),
+      ],
+      targets: Array.from({ length: size }, (_, i) =>
+        contextTarget("t" + i, "l" + i, {
+          market_line: "l" + i,
+          market_alias: "청",
+          booth: "3-" + (i + 101),
+          wholesaler: "가게" + (i + 10),
+          intent: "pickup",
+        })),
+    });
+  const data = {
+    version,
+    sources: sourceList(ids),
+    rows: [],
+    messages: [
+      scoped("one", "named", [{ id: "h", text: "[모래별_코튼]" }], {
+        retailer_line: "h",
+      }, 8),
+      scoped("one", "labeled", [{ id: "h", text: "고객사： 은빛실 Ａ＆Ｂ" }]),
+      scoped("one", "bare", [{ id: "h", text: "아무 근거 없는 제목" }]),
+      scoped("one", "generic", [{ id: "h", text: "사입 채팅방" }], {
+        retailer_line: "h",
+      }),
+      scoped("two", "market", [{ id: "h", text: "디오트" }], {
+        retailer_line: "h",
+      }),
+      scoped("two", "conflict", [{ id: "h", text: "소매처: 봄브랜드" }, {
+        id: "n",
+        text: "고객사: 겨울브랜드",
+      }]),
+      scoped("two", "wrong_role", [{ id: "h", text: "합성 발신인" }], {
+        actor_role: "wholesaler",
+        retailer_line: "h",
+      }),
+      scoped("two", "known", [{ id: "h", text: "주문팀오후" }], {
+        retailer: "주문팀오후",
+        retailer_line: "h",
+      }),
+    ],
+  };
+  const response = await scenario([ok(user), ok(true), ok(message(data))])
+    .handler(
+      request({ version, files: ids.map((id) => file(png, "image/png", id)) }),
+    );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  const labels =
+    (body.rows as { review: { field: string; reason: string }[] }[]).map((
+      row,
+    ) =>
+      row.review.find(({ field, reason }) =>
+        field === "source" && reason.startsWith("소매처")
+      )
+    );
+  assert.deepEqual(labels.map((entry) => entry?.reason), [
+    ...Array(8).fill("소매처: 모래별_코튼"),
+    "소매처: 은빛실 A&B",
+    ...Array(5).fill("소매처 원본 근거 확인 필요"),
+    "소매처: 주문팀오후",
+  ]);
+  assert.equal(body.rows[0].market, "청평화");
+  assert.equal(body.rows[0].vendor, "가게10");
+});

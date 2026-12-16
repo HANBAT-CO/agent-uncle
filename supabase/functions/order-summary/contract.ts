@@ -285,11 +285,33 @@ export function validatedSparsePhotoContext(
   );
 }
 
+export const confirmedNoTaskNote = "원본 대화 확인: 요청 없음";
+type EmptyChatEvidence = {
+  source_id: string;
+  actor_role: string;
+  kind: string;
+  lines: { id: string; text: string }[];
+  targets: { line: string; effect: string }[];
+};
+function provesNoRequest(message: EmptyChatEvidence) {
+  if (message.actor_role === "unknown" || message.lines.length === 0) {
+    return false;
+  }
+  if (message.kind === "admin") return message.targets.length === 0;
+  return message.kind === "work" && message.targets.length > 0 &&
+    message.targets.every((target) =>
+      target.effect === "reported" &&
+      message.lines.some((line) => line.id === target.line)
+    );
+}
 export const photoContextInstructions =
   "\n\n## 사진 대화 우선 (messages 구조)\n" +
   "먼저 각 sources.layout을 실제 화면 구조로 분류한다. 대화 UI는 chat, 표나 인보이스이고 대화 UI가 없는 경우만 invoice로 기존 rows를 쓴다. 확신이 없으면 unknown으로 남겨 임의 행을 만들지 않는다. 스프레드시트는 workbook이다. chat은 업무가 없는 경우에도 보이는 메시지를 admin으로 표시한다. 대화 화면에서는 먼저 보이는 말풍선마다 messages 항목을 만들고 위에서 아래로 순서를 유지한다. 각 메시지에 사진 source_id, 사진 내부 메시지 id, 명시된 시간(가능하면 YYYY-MM-DD HH:mm), 발신자가 하는 역할, 업무 또는 공지 여부, 필요한 최소 본문 줄만 line id와 함께 옮긴다. 발신자 이름·전화·결제 정보·가려진 내용은 옮기지 않는다.\n" +
   "각 업무 요청은 targets에 대상 주소별 하나의 항목으로 기록한다. retailer는 해당 말풍선이나 요청 묶음의 소매처 머리말이며 근거 retailer_line을 쓴다. 주소 바로 앞의 실제 시장 별칭만 market_alias에 넣고, 같은 말풍선의 직접 줄 또는 명시적 시장 머리말을 market_line에 쓴다. booth는 시장명을 빼고 같은 줄에 실제 적힌 층과 호수를 그대로 기록하고, line은 해당 주소·업무 근거 줄이다. 도매처는 주소 줄에서 실제로 도매처 위치에 쓰인 개별 상호만 넣는다. 업무를 실제 지시하는 근거 줄을 intent_line에 쓰고, effect는 실행 요청(instruction), 이미 발생한 사실·상태(reported), 불명확(ambiguous)을 구별한다. 주소 없는 업무도 구분하며 안내/결제완료/시간 공지를 신규 발주로 만들지 않는다.\n" +
-  "변경·취소·일정 변경은 실제로 특정된 이전 evidence ID만 prior_source/prior_message/prior_event에 넣는다. 없는 ID를 만들지 않는다. 날짜 또는 사진이 다른 같은 주소는 별도 요청으로 남긴다. 확인이 안 되면 null. targets와 기존 rows에 같은 대화 행을 중복해서 쓰지 않는다.\n" +
+  "변경·취소·일정 변경은 실제로 특정된 이전 evidence ID만 prior_source/prior_message/prior_event에 넣는다. 없는 ID를 만들지 않는다. 주소 변경은 별도 줄에 기존 시장·호실이 명시되면 그 줄을 intent_line에 붙이고, 새 시장·호실은 대상 줄에 보존한다. 날짜 또는 사진이 다른 같은 주소는 별도 요청으로 남긴다. 확인이 안 되면 null. targets와 기존 rows에 같은 대화 행을 중복해서 쓰지 않는다.\n" +
+  "사진을 읽을 수 없거나 업무 유무가 확실치 않으면 unknown이다. 빈 결과를 만들기 위해 읽지 못한 사진을 chat/표로 분류하지 않는다. 모든 보이는 메시지를 읽었고 공지 또는 이미 완료된 상태뿐임을 확인했을 때만 sources.notes에 '" +
+  confirmedNoTaskNote +
+  "'를 넣고 각 메시지의 짧은 공지/상태 근거 한 줄을 남긴다. 일부가 가려졌거나 추출 근거가 없으면 이 문구를 쓰지 않는다. " +
   "OCR 원문 전체를 출력하지 않는다. 모든 업무 대상은 빠짐없이 보존하되 각 evidence 줄에는 주소·상품/수량 인용 또는 요청 판정에 꼭 필요한 한 줄만 남긴다. 동일한 근거 줄은 해당 메시지에 한 번만 기록하고 ID를 재사용한다. 설명·중복 인용·인사/결제 본문은 출력하지 않는다. 근거 ID는 사진 순서와 말풍선 내에서 짧은 영숫자로 지정한다.";
 export function validatedPhotoContext(
   value: unknown,
@@ -328,11 +350,16 @@ export function validatedPhotoContext(
       reason,
     );
   }
-  const excluded = new Set([
-    ...resolved.consumed,
-    ...[...photoLayouts]
-      .filter(([, layout]) => layout === "unknown").map(([id]) => id),
-  ]);
+  if ([...photoLayouts.values()].includes("unknown")) {
+    throw new InvalidResult(
+      "domain",
+      "source_unverified",
+      "$.sources[].layout",
+      undefined,
+      "unknown_layout",
+    );
+  }
+  const excluded = resolved.consumed;
   const { messages: _, ...legacy } = value;
   const kept = (legacy.rows as Row[]).filter((r) => !excluded.has(r.source_id));
   const legacyOnlyPhotoIds = new Set(
@@ -340,10 +367,8 @@ export function validatedPhotoContext(
   );
   const sources = originalSources.map(({ id, notes, layout }) => ({
     id,
-    notes: chatIds.has(id)
-      ? []
-      : photoIds.has(id) && layout === "unknown"
-      ? ["사진의 주문 형식을 확인할 수 없음"]
+    notes: chatIds.has(id) || layout === "invoice"
+      ? notes.filter((note) => note !== confirmedNoTaskNote)
       : notes,
   }));
   const old = validated(
@@ -357,13 +382,34 @@ export function validatedPhotoContext(
       ? resolved.rows.filter((r) => r.source_id === id)
       : oldRows.filter((r) => r.source_id === id)
   );
+  const messages = value.messages as EmptyChatEvidence[];
   for (const source of sources) {
-    if (
-      resolved.consumed.has(source.id) &&
-      final.some((r) => r.source_id === source.id)
-    ) {
-      source.notes = [];
+    if (!photoIds.has(source.id)) continue;
+    if (final.some((row) => row.source_id === source.id)) {
+      if (chatIds.has(source.id)) source.notes = [];
+      continue;
     }
+    const disclosed = originalSources.find((s) => s.id === source.id);
+    const visible = messages.filter((message) =>
+      message.source_id === source.id
+    );
+    if (
+      disclosed?.layout === "chat" &&
+      disclosed.notes.includes(confirmedNoTaskNote) &&
+      visible.length > 0 && visible.every(provesNoRequest)
+    ) {
+      source.notes = [confirmedNoTaskNote];
+      continue;
+    }
+    // Unreadable/unknown input must be reviewed instead of being counted as a
+    // successfully processed empty photo. The queue retains source bytes.
+    throw new InvalidResult(
+      "domain",
+      "source_unverified",
+      "$.sources[].notes",
+      undefined,
+      disclosed?.layout === "chat" ? "unproven_no_task" : "no_invoice_rows",
+    );
   }
   return validated({ ...legacy, sources, rows: final }, ids);
 }

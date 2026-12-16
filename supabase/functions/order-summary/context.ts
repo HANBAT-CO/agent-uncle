@@ -1,4 +1,8 @@
-import { isCatalogPhotoMarket, photoBoothEvidence } from "./dongdaemun.ts";
+import {
+  isCatalogPhotoMarket,
+  photoBoothEvidence,
+  splitCompactPhotoAddress,
+} from "./dongdaemun.ts";
 
 const id = { type: "string" };
 const str = { type: ["string", "null"] };
@@ -273,12 +277,28 @@ export function resolveMessages(
         const now = isWhen(message.time);
         const reliableDate = (text: string | null | undefined) =>
           text && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u.test(text);
+        // A move is not the same booth. Link it only with a referenced prior
+        // event and an independent, exact old market+booth line in this message.
+        // A market header, retailer line, or current address cannot be that proof.
+        const oldLine = interpreted === "modify" && intentEvidence &&
+            intentEvidence !== evidence &&
+            event.intent_line !== message.retailer_line
+          ? /^\s*(?:기존|변경\s*전)(?:\s*[:：]\s*|\s+)(.+)$/u.exec(
+            intentEvidence.text,
+          )?.[1]
+          : undefined;
+        const priorAddress = oldLine ? splitCompactPhotoAddress(oldLine) : null;
+        const sameLocation = canonical && ref?.market === canonical &&
+          address && address === ref.booth;
+        const explicitMove = canonical && address && priorAddress &&
+          isCatalogPhotoMarket(priorAddress.token, priorAddress.address) ===
+            ref?.market &&
+          priorAddress.address === ref?.booth;
         const compatible = ref &&
           (!reliableDate(now) || !reliableDate(ref.when) ||
             ref.when! <= now!) &&
           (retailer && ref.retailer && fold(retailer) === fold(ref.retailer)) &&
-          (canonical && ref.market === canonical && address &&
-            address === ref.booth);
+          (sameLocation || explicitMove);
         if (
           compatible && updates.has(interpreted) &&
           !ref.row.review.some((item) =>

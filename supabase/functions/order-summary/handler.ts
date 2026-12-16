@@ -486,7 +486,8 @@ export function summaryHandler(
         }
         const maxTokens = truncated(error);
         const evidenceFailure = error instanceof InvalidResult &&
-          error.category === "message_evidence";
+          (error.category === "message_evidence" ||
+            error.category === "source_unverified");
         if (
           (evidenceFailure || (maxTokens && ids.length === 1)) &&
           photoIds.size > 0 && !signal.aborted

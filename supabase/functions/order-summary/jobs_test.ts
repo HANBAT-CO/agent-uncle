@@ -520,3 +520,58 @@ Deno.test("worker auth records bounded rejection reasons without widening the pr
     },
   ]);
 });
+
+Deno.test("durable unreadable source retains its cohort for review, not saved empty", async () => {
+  let persisted = 0, providerMocks = 0;
+  const ambiguous = {
+    version,
+    sources: [{ id: "p1", notes: [], layout: "unknown" }],
+    rows: [],
+    messages: [],
+  };
+  const claimed = summaryHandler(
+    { ...config, openaiKey: "fixture" },
+    () => {
+      providerMocks += 1;
+      return Response.json({
+        status: "completed",
+        output: [{
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: JSON.stringify(ambiguous) }],
+        }],
+      });
+    },
+    undefined,
+    () => {},
+    undefined,
+    true,
+  );
+  const router = orderJobsRouter(
+    config,
+    () => {
+      throw Error("legacy unused");
+    },
+    claimed,
+    (url, opts) => {
+      if (String(url).endsWith("claim_v1")) {
+        return Response.json({
+          job: id,
+          ordinal: 1,
+          lease: leaseId,
+          packet: [image("p1")],
+        });
+      }
+      assert(String(url).endsWith("finish_v1"));
+      const output = JSON.parse(String(opts.body));
+      assert.equal(output.output, null);
+      persisted += 1;
+      return Response.json(true);
+    },
+  );
+  const response = await router(await worker(workerKey));
+  assert.deepEqual(await response.json(), { state: "needs_review" });
+  assert.equal(providerMocks, 2);
+  assert.equal(persisted, 1);
+});

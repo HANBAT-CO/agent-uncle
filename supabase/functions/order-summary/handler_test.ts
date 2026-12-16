@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import JSZip from "jszip";
 import { model, summaryHandler } from "./handler.ts";
 import {
-  emptySourceNote,
+  confirmedNoTaskNote,
   instructions,
   missingValueReason,
   photoContextInstructions,
@@ -391,7 +391,7 @@ Deno.test("진단은 규격 경로·원인·상태·생성한 ID만 기록하며
   }
 });
 
-Deno.test("숫자 0과 사유가 있는 null을 구분하고, 메모 없는 미판독 원본에는 기본 메모를 붙인다", async () => {
+Deno.test("숫자 0과 알 수 없는 null은 구분하고, 근거 없이 빈 사진은 완료시키지 않는다", async () => {
   const zero = structuredClone(result);
   zero.rows[0].quantity = 0;
   const unknown = structuredClone(result);
@@ -400,54 +400,103 @@ Deno.test("숫자 0과 사유가 있는 null을 구분하고, 메모 없는 미�
     field: "quantity",
     reason: "합성 표에서 수량을 구분할 수 없음",
   });
-  for (
-    const value of [zero, unknown, {
-      ...result,
-      rows: [],
-      sources: [{ id: "b1-1", notes: ["합성 원본에 행 없음"] }],
-    }]
-  ) {
+  for (const value of [zero, unknown]) {
     const s = scenario([ok(user), ok(true), ok(message(value))]);
     const r = await s.handler(request());
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), value);
   }
-  const empty = { ...result, rows: [], sources: [{ id: "b1-1", notes: [] }] };
+  const empty = {
+    ...result,
+    rows: [],
+    sources: [{
+      id: "b1-1",
+      notes: ["합성 원본에 행 없음"],
+      layout: "invoice",
+    }],
+  };
   const diagnostics: unknown[] = [];
-  const responses = [ok(user), ok(true), ok(message(empty))];
+  const responses = [
+    ok(user),
+    ok(true),
+    ok(message(empty)),
+    ok(message(empty)),
+  ];
   const handler = summaryHandler(
     config,
     () => responses.shift()!,
     25000,
-    (e) => diagnostics.push(e),
+    (entry) => diagnostics.push(entry),
   );
-  const r = await handler(request());
-  assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), {
-    ...empty,
-    sources: [{ id: "b1-1", notes: [emptySourceNote] }],
-  });
-  assert.deepEqual(diagnostics, []);
+  const rejected = await handler(request());
+  assert.equal(rejected.status, 502);
+  assert.equal((await rejected.json()).split_exhausted, true);
+  assert.equal(
+    (diagnostics[0] as { category: string }).category,
+    "source_unverified",
+  );
 });
 
-Deno.test("여러 원본 중 일부만 비어도 나머지 결과를 버리지 않는다", async () => {
+Deno.test("공지뿐임을 확인한 사진은 빈 성공이고, 다른 원본의 주문은 그대로 유지한다", async () => {
   const two = {
     version,
     files: [file(png, "image/png", "b1-1"), file(png, "image/png", "b1-2")],
   };
-  const partial = {
+  const emptyChat = {
     ...result,
-    sources: [{ id: "b1-1", notes: [] }, { id: "b1-2", notes: [] }],
+    sources: [{ id: "b1-1", notes: [], layout: "invoice" }, {
+      id: "b1-2",
+      notes: [confirmedNoTaskNote],
+      layout: "chat",
+    }],
+    messages: [contextMessage("b1-2", "n1", {
+      actor_role: "system",
+      kind: "admin",
+      lines: [{ id: "l", text: "휴무 안내" }],
+      targets: [],
+    })],
   };
-  const s = scenario([ok(user), ok(true), ok(message(partial))]);
+  const s = scenario([ok(user), ok(true), ok(message(emptyChat))]);
   const r = await s.handler(request(two));
   assert.equal(r.status, 200);
   const body = await r.json();
   assert.deepEqual(body.rows, result.rows);
   assert.deepEqual(body.sources, [
     { id: "b1-1", notes: [] },
-    { id: "b1-2", notes: [emptySourceNote] },
+    { id: "b1-2", notes: [confirmedNoTaskNote] },
   ]);
+});
+
+Deno.test("순수 공지라고 써도 불명확한 동작이 있으면 빈 결과로 완료하지 않는다", async () => {
+  for (const missingEvidence of [false, true]) {
+    const classified = compactChat("b1-1");
+    classified.k = "admin";
+    if (missingEvidence) {
+      classified.l = [];
+      classified.a = [];
+    }
+    const raw = {
+      version,
+      sources: [{ id: "b1-1", notes: [confirmedNoTaskNote], layout: "chat" }],
+      rows: [],
+      messages: [classified],
+    };
+    let calls = 0;
+    const h = summaryHandler(
+      config,
+      () => {
+        calls += 1;
+        return calls === 1 ? ok(message(raw)) : tokensCut();
+      },
+      undefined,
+      () => {},
+      undefined,
+      true,
+    );
+    const response = await h(request());
+    assert.equal(response.status, 502);
+    assert.equal(calls, 2);
+  }
 });
 
 Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 검토 사유를 붙여 돌려준다", async () => {
@@ -1845,10 +1894,15 @@ Deno.test("사진이 채팅인데 말풍선이 누락되면 표 rows로 우회�
   assert(!("rows" in await response.json()));
   const uncertain = structuredClone(chat);
   uncertain.sources[0].layout = "unknown";
-  const fallback = await scenario([ok(user), ok(true), ok(message(uncertain))])
+  const fallback = await scenario([
+    ok(user),
+    ok(true),
+    ok(message(uncertain)),
+    ok(message(uncertain)),
+  ])
     .handler(request());
-  assert.equal(fallback.status, 200);
-  assert.deepEqual((await fallback.json()).rows, []);
+  assert.equal(fallback.status, 502);
+  assert(!("rows" in await fallback.json()));
 });
 
 Deno.test("모델 완료 전 한도가 끝나면 직접 재업로드 방지 플래그와 비식별 시간만 반환한다", async () => {

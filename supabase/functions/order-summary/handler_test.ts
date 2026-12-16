@@ -4,12 +4,14 @@ import JSZip from "jszip";
 import { model, summaryHandler } from "./handler.ts";
 import {
   confirmedNoTaskNote,
+  inspectSourceOutcomes,
   instructions,
   missingValueReason,
   photoContextInstructions,
   photoContextSchema,
   sparseInvoiceKeys,
   sparsePhotoCoordinates,
+  validatedSparsePhotoContext,
   version,
 } from "./contract.ts";
 import { visibleCells } from "./workbook.ts";
@@ -2692,4 +2694,78 @@ Deno.test("정상·불명확·복수 주소 혼합 묶음은 일부를 최종으
   assert(!rendered.includes("synthetic_broken_pointer"));
   assert(!rendered.includes("compound_photo"));
   assert(!rendered.includes(ambiguous));
+});
+
+Deno.test("malformed sparse invoice rationale withholds its photo but not proven siblings", () => {
+  const ids = ["a1", "a2", "a3"];
+  const photoIds = new Set(ids);
+  const source = result.rows[0];
+  const make = (id: string, reason: string) => ({
+    ...Object.fromEntries(
+      Object.entries(sparseInvoiceKeys).map(
+        ([key, short]) => [short, key === "source_id" ? id : source[key]],
+      ),
+    ),
+    r: [
+      ...source.review.map((
+        { field, reason }: { field: string; reason: string },
+      ) => ({ f: field, r: reason })),
+      { f: "product", r: reason },
+    ],
+  });
+  for (const bad of ["   ", "private wording".repeat(400)]) {
+    const fixture = {
+      version,
+      sources: ids.map((id) => ({ id, layout: "invoice", notes: [] })),
+      rows: [
+        make("a1", "옵션 확인 필요"),
+        make("a2", bad),
+        make("a3", "상품 확인 필요"),
+      ],
+      messages: [],
+    };
+    assert.throws(
+      () => validatedSparsePhotoContext(fixture, ids, photoIds),
+      { category: "string_bounds", path: "$.rows[].r[].r" },
+    );
+    const outcome = inspectSourceOutcomes(fixture, ids, photoIds, "sparse");
+    assert.deepEqual(outcome?.map(({ id, status }) => ({ id, status })), [
+      { id: "a1", status: "confirmed" },
+      { id: "a2", status: "review" },
+      { id: "a3", status: "confirmed" },
+    ]);
+    assert.equal(outcome?.[1].result, undefined);
+    for (const index of [0, 2]) {
+      const published = outcome?.[index].result as typeof result;
+      assert.deepEqual(
+        published.rows.map((
+          row: typeof source,
+        ) => [row.source_id, row.product, row.market, row.address, row.amount]),
+        [[
+          ids[index],
+          source.product,
+          source.market,
+          source.address,
+          source.amount,
+        ]],
+      );
+      assert.ok(
+        published.rows[0].review.some((item: { reason: string }) =>
+          item.reason === "주소별 업무 확인 필요"
+        ),
+      );
+    }
+    assert.equal(JSON.stringify(outcome).includes("private wording"), false);
+    for (const key of ["l", "p", "t"]) {
+      const invalid = structuredClone(fixture);
+      (invalid.rows[0] as Record<string, unknown>)[key] = "x".repeat(4001);
+      assert.equal(
+        inspectSourceOutcomes(invalid, ids, photoIds, "sparse"),
+        null,
+      );
+    }
+    const invalid = structuredClone(fixture);
+    (invalid.sources[1].notes as string[]) = ["x".repeat(4001)];
+    assert.equal(inspectSourceOutcomes(invalid, ids, photoIds, "sparse"), null);
+  }
 });

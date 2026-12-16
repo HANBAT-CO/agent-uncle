@@ -454,6 +454,32 @@ export function inspectSourceOutcomes(
   format: "regular" | "compact" | "sparse",
 ): SourceOutcome[] | null {
   if (!photoIds.size) return null;
+  const blocked = new Set<string>();
+  if (format === "sparse" && record(value) && Array.isArray(value.rows)) {
+    value = {
+      ...value,
+      rows: value.rows.map((row: unknown) => {
+        if (
+          !record(row) || typeof row.s !== "string" ||
+          !photoIds.has(row.s) || !Array.isArray(row.r)
+        ) return row;
+        const id = row.s;
+        return {
+          ...row,
+          r: row.r.map((item: unknown) => {
+            if (
+              !record(item) || typeof item.r !== "string" ||
+              (item.r.trim() && item.r.length <= 4000)
+            ) return item;
+            blocked.add(id);
+            // This synthetic text can only satisfy envelope shape so that
+            // other sources can be checked; the affected source is withheld.
+            return { ...item, r: "원본 확인 필요" };
+          }),
+        };
+      }),
+    };
+  }
   let expanded: unknown;
   try {
     if (format === "regular") {
@@ -481,6 +507,7 @@ export function inspectSourceOutcomes(
     )
   ) return null;
   return ids.map((id, i) => {
+    if (blocked.has(id)) return { id, status: "review" };
     try {
       const local = validatedPhotoContext(
         structuredClone({

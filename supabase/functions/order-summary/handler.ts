@@ -490,8 +490,13 @@ export function summaryHandler(
         } catch (error) {
           if (
             sourceMode && error instanceof InvalidResult &&
-            error.stage === "domain" &&
-            ["message_evidence", "source_unverified"].includes(error.category)
+            ((error.stage === "domain" &&
+              ["message_evidence", "source_unverified"].includes(
+                error.category,
+              )) ||
+              (contextFormat === "sparse" && error.stage === "schema" &&
+                error.category === "string_bounds" &&
+                error.path === "$.rows[].r[].r"))
           ) {
             const outcomes = inspectSourceOutcomes(
               result,

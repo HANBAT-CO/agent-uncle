@@ -1,0 +1,278 @@
+{
+  "provenance": "Invented messages. Observed user pattern classes only, no real names or images.",
+  "cases": [
+    {
+      "name": "retailer-eight-stalls",
+      "sources": [
+        "s1",
+        "s2"
+      ],
+      "messages": [
+        {
+          "source": "s1",
+          "id": "b1",
+          "when": "2031-02-03 11:00",
+          "header": "모래별코튼",
+          "operations": [
+            {
+              "id": "a1",
+              "raw": "청 ２－１４１ 모형점 픽업",
+              "market": "청",
+              "booth": "２－１４１",
+              "shop": "모형점",
+              "intent": "pickup"
+            },
+            {
+              "id": "a2",
+              "raw": "남평 ２－１４２ 흰실점 추가",
+              "market": "남평",
+              "booth": "２－１４２",
+              "shop": "흰실점",
+              "intent": "add"
+            },
+            {
+              "id": "a3",
+              "raw": "디오트 3-143 은나무 반품",
+              "market": "디오트",
+              "booth": "3-143",
+              "shop": "은나무",
+              "intent": "return"
+            },
+            {
+              "id": "a4",
+              "raw": "벨포스트1층109호 솔잎상 픽업",
+              "market": "벨포스트",
+              "booth": "1층109호",
+              "shop": "솔잎상",
+              "intent": "pickup"
+            },
+            {
+              "id": "a5",
+              "raw": "제평 4-145 추가",
+              "market": "제평",
+              "booth": "4-145",
+              "shop": null,
+              "intent": "add"
+            },
+            {
+              "id": "a6",
+              "raw": "APM 4-146 모래별코튼 픽업",
+              "market": "APM",
+              "booth": "4-146",
+              "shop": "모래별코튼",
+              "intent": "pickup"
+            },
+            {
+              "id": "a7",
+              "raw": "광희 5-147 하늘실 샘플",
+              "market": "광희",
+              "booth": "5-147",
+              "shop": "하늘실",
+              "intent": "sample"
+            },
+            {
+              "id": "a8",
+              "raw": "디오트 3-148 달조각 발주",
+              "market": "디오트",
+              "booth": "3-148",
+              "shop": "달조각",
+              "intent": "order"
+            }
+          ]
+        },
+        {
+          "source": "s2",
+          "id": "b2",
+          "when": "2031-02-03 11:04",
+          "header": "모래별코튼",
+          "operations": [
+            {
+              "id": "c1",
+              "raw": "디오트 3-148 달조각 취소",
+              "market": "디오트",
+              "booth": "3-148",
+              "shop": "달조각",
+              "intent": "cancel",
+              "reference": [
+                "s1",
+                "b1",
+                "a8"
+              ]
+            },
+            {
+              "id": "c2",
+              "raw": "APM 4-146 모래별코튼 일정 변경",
+              "market": "APM",
+              "booth": "4-146",
+              "shop": "모래별코튼",
+              "intent": "reschedule",
+              "reference": [
+                "s1",
+                "b1",
+                "a6"
+              ]
+            }
+          ]
+        },
+        {
+          "source": "s2",
+          "id": "b3",
+          "when": "2031-02-04 11:01",
+          "header": "모래별코튼",
+          "operations": [
+            {
+              "id": "d1",
+              "raw": "APM 4-146 모래별코튼 픽업",
+              "market": "APM",
+              "booth": "4-146",
+              "shop": "모래별코튼",
+              "intent": "pickup"
+            },
+            {
+              "id": "d2",
+              "raw": "청 2-149 취소",
+              "market": "청",
+              "booth": "2-149",
+              "shop": null,
+              "intent": "cancel",
+              "reference": [
+                "s1",
+                "missing",
+                "d"
+              ]
+            },
+            {
+              "id": "d3",
+              "raw": "광희 5-150 하늘실로 주소 변경",
+              "oldLine": "기존: 광희 5-147",
+              "market": "광희",
+              "booth": "5-150",
+              "shop": "하늘실",
+              "intent": "modify",
+              "reference": [
+                "s1",
+                "b1",
+                "a7"
+              ]
+            },
+            {
+              "id": "d4",
+              "raw": "벨포스트 1층110호 솔잎상 주소 변경",
+              "oldLine": "변경 전: 벨포스트 1층111호",
+              "market": "벨포스트",
+              "booth": "1층110호",
+              "shop": "솔잎상",
+              "intent": "modify",
+              "reference": [
+                "s1",
+                "b1",
+                "a4"
+              ]
+            }
+          ]
+        },
+        {
+          "source": "s2",
+          "id": "b4",
+          "admin": "정산 완료 안내, 감사합니다."
+        }
+      ]
+    },
+    {
+      "name": "roles-not-name",
+      "sources": [
+        "s1"
+      ],
+      "messages": [
+        {
+          "source": "s1",
+          "id": "b1",
+          "when": "2031-04-04 12:00",
+          "header": "디오트",
+          "operations": [
+            {
+              "id": "x1",
+              "raw": "청 3-111 디오트 픽업",
+              "market": "청",
+              "booth": "3-111",
+              "shop": "디오트",
+              "intent": "pickup"
+            },
+            {
+              "id": "x2",
+              "raw": "3-112 모형점 픽업",
+              "market": "디오트",
+              "booth": "3-112",
+              "shop": "모형점",
+              "intent": "pickup",
+              "unprovenMarket": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "near-duplicate-not-proven",
+      "sources": [
+        "s1",
+        "s2"
+      ],
+      "messages": [
+        {
+          "source": "s1",
+          "id": "b1",
+          "when": "2031-05-21 11:00",
+          "header": "빙하꽃",
+          "operations": [
+            {
+              "id": "a1",
+              "raw": "청 2-111 쪽빛실 픽업",
+              "market": "청",
+              "booth": "2-111",
+              "shop": "쪽빛실",
+              "intent": "pickup"
+            }
+          ]
+        },
+        {
+          "source": "s2",
+          "id": "b1",
+          "when": "2031-05-21 11:00",
+          "header": "빙하꽃",
+          "operations": [
+            {
+              "id": "a1",
+              "raw": "청 2-111 쪽빛실 픽업",
+              "market": "청",
+              "booth": "2-111",
+              "shop": "쪽빛실",
+              "intent": "pickup"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "settlement-only",
+      "sources": [
+        "s1"
+      ],
+      "messages": [
+        {
+          "source": "s1",
+          "id": "b1",
+          "admin": "정산 완료 안내, 감사합니다."
+        }
+      ],
+      "state": "confirmed-empty"
+    },
+    {
+      "name": "unreadable-photo",
+      "sources": [
+        "s1"
+      ],
+      "messages": [],
+      "state": "review"
+    }
+  ]
+}

@@ -27,6 +27,8 @@ SQL
 p -f supabase/migrations/20261203211203_order_summary_request_limit.sql
 p -f supabase/migrations/20261216154133_order_summary_durable_jobs.sql
 p -f supabase/tests/order_summary_jobs_fixture.sql
+p -f supabase/migrations/20261217013000_order_summary_staged_intake.sql
+p -f supabase/tests/order_summary_staged_fixture.sql
 # Model-free large intake with the hosted authenticator's 8-second limits.
 # High-entropy synthetic data avoids a misleading repeated-string TOAST result.
 p <<'SQL'
@@ -63,6 +65,32 @@ begin
 end $$;
 rollback;
 SQL
+# Two independent upload sessions racing the same key must publish one job.
+stage_user='11111111-1111-4111-8111-111111111111'
+stage_key='88888888-8888-4888-8888-888888888888'
+stage_query="select public.order_summary_job_begin_upload_v1(
+  '$stage_user','$stage_key',repeat('a',64),ARRAY['p1'],ARRAY[4],ARRAY[1])->>'upload_id'"
+p -At -c "$stage_query" >"$tmp/staged-a" &
+first=$!
+p -At -c "$stage_query" >"$tmp/staged-b" &
+second=$!
+wait "$first"
+wait "$second"
+cmp "$tmp/staged-a" "$tmp/staged-b"
+upload="$(cat "$tmp/staged-a")"
+test -n "$upload"
+p -At -c "select public.order_summary_job_put_chunk_v1('$stage_user','$upload',1,1,'[{}]')->>'saved'" | grep -qx true
+pub_query="select public.order_summary_job_publish_upload_v1('$stage_user','$upload')->>'id'"
+p -At -c "$pub_query" >"$tmp/staged-pub-a" &
+first=$!
+p -At -c "$pub_query" >"$tmp/staged-pub-b" &
+second=$!
+wait "$first"
+wait "$second"
+cmp "$tmp/staged-pub-a" "$tmp/staged-pub-b"
+test -s "$tmp/staged-pub-a"
+test "$(p -At -c "select count(*) from order_summary_jobs.jobs where client_key='$stage_key'")" = 1
+p -q -c "delete from order_summary_jobs.jobs where client_key='$stage_key'"
 # Verify independent database sessions contend on the same durable queue.
 p -At -c "select public.order_summary_job_user_v1(
   '22222222-2222-4222-8222-222222222222','start',null,

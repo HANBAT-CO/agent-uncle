@@ -86,7 +86,39 @@ class OrderCandidate {
     'source': '원본',
     'overlap': '겹치는 행',
   };
-  String get kind => kinds[row['kind']] ?? '구분 미확인';
+  static const _nonOrderLabels = {
+    '점포 방문',
+    '대납',
+    '픽업',
+    '대납 및 픽업',
+    '픽업 및 반품',
+    '입고 일정 변경',
+    '추가 요청',
+    '추가 요청 (업무 미확인)',
+    '재주문 확인 필요',
+  };
+  static String? operationLabel(Json row) {
+    for (final issue in row['review'] as List) {
+      final reason = issue['reason'];
+      if (issue['field'] == 'kind' && _nonOrderLabels.contains(reason)) {
+        return reason as String;
+      }
+    }
+    return null;
+  }
+
+  static String kindLabel(Json row) =>
+      operationLabel(row) ?? kinds[row['kind']] ?? '구분 미확인';
+
+  String get kind => kindLabel(row);
+  bool get canOrder =>
+      operationLabel(row) == null &&
+      (row['kind'] == 'order' || row['kind'] == null);
+  String get title =>
+      row['product'] as String? ??
+      (operationLabel(row) != null
+          ? row['vendor'] as String? ?? row['address'] as String? ?? '위치 미확인'
+          : '품명 미확인');
   String get evidence => "$source · ${row['location']}";
   String get option => [
     row['color'],

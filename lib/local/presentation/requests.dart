@@ -676,6 +676,9 @@ class _RequestEditorState extends State<RequestEditor> {
 
   Future<void> submit(AppServices app, Account? selected) async {
     if (sending || leaving) return;
+    if (widget.candidate?.canOrder == false) {
+      throw const AppFailure('새 상품 주문으로 전송할 수 없는 항목이에요.');
+    }
     if (itemized) {
       if (orderChoice != '새 주문') {
         throw const AppFailure('원본에서 새 주문인지 확인해 주세요.');

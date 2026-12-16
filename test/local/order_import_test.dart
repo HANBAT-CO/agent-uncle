@@ -23,6 +23,8 @@ import 'app_flow_test.dart' show drainClose, enter, settle, tapButton;
 import 'workspace_test.dart' show Fixture;
 
 class Launch {
+  Launch({this.operation});
+  final String? operation;
   final data = Fixture();
   final _capture = GlobalKey();
   late final AppServices services;
@@ -92,6 +94,16 @@ class Launch {
           rows[1]['kind'] = 'cancel';
           rows[2]['kind'] = null;
           (rows[2]['review'] as List).add({'field': 'kind', 'reason': '미확인'});
+          if (operation case final label?) {
+            rows[1].addAll({
+              'kind': label == '추가 요청' ? 'change' : null,
+              'address': '지하1층 가09호',
+              'review': [
+                ...(rows[1]['review'] as List),
+                {'field': 'kind', 'reason': label},
+              ],
+            });
+          }
           return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
         }),
       ),
@@ -251,7 +263,10 @@ void main() {
     expect(record.s('note'), contains('단가 3000원 · 금액 12000원'));
     expect(record.s('note'), isNot(contains('sample.png')));
     expect(record.s('status'), 'pending');
-    expect(find.text('검토한 합성 상품'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate((w) => w is Text && w.data == '검토한 합성 상품'),
+      findsOneWidget,
+    );
     expect(find.text('초록 / 중간 · 4개'), findsOneWidget);
     expect(record.list('photos'), isEmpty);
     expect(launch.data.workspace.records('drafts'), isEmpty);
@@ -294,6 +309,25 @@ void main() {
     launch.noWrites();
     await launch.close(t);
   });
+
+  for (final label in [
+    '대납 및 픽업',
+    '픽업 및 반품',
+    '입고 일정 변경',
+    '추가 요청',
+    '재주문 확인 필요',
+  ]) {
+    testWidgets('$label 행은 새 주문을 열거나 저장하지 않는다', (t) async {
+      final launch = Launch(operation: label);
+      await launch.start(t);
+      await launch.capture(t);
+      final line = find.byKey(const ValueKey('order-row-2'));
+      expect(find.textContaining(label), findsWidgets);
+      expect(t.widget<Item>(line).onTap, isNull);
+      launch.noWrites();
+      await launch.close(t);
+    });
+  }
 
   testWidgets('기존 업무 탭 사입하기는 도매처 요청을 보내고 AI를 호출하지 않는다', (t) async {
     final launch = Launch();

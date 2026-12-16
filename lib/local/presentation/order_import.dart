@@ -115,20 +115,19 @@ class _ReviewList extends StatelessWidget {
           final row = candidate.row;
           final sent =
               candidate.sent || app.workspace.request(candidate.id) != null;
-          final canOrder = row['kind'] == 'order' || row['kind'] == null;
           return Item(
-            "$index. ${row['product'] ?? '품명 미확인'} · ${sent ? '요청 완료' : candidate.kind}",
+            "$index. ${candidate.title} · ${sent ? '요청 완료' : candidate.kind}",
             key: ValueKey('order-row-$index'),
             subtitle: [
               row['vendor'] ?? '도매처 미확인',
               if (candidate.option.isNotEmpty) candidate.option,
               row['quantity'] == null ? '수량 확인 필요' : "${row['quantity']}개",
-              if (row['address'] == null) '주소 확인 필요',
+              row['address'] ?? '주소 확인 필요',
               candidate.evidence,
             ].join(' · '),
             onTap: sent
                 ? () => openPage(context, RequestDetailPage(candidate.id))
-                : canOrder
+                : candidate.canOrder
                 ? () => openPage(context, RequestEditor(candidate: candidate))
                 : null,
           );

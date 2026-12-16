@@ -753,14 +753,6 @@ class _ResultLine extends StatelessWidget {
       row['color'],
       row['size'],
     ].whereType<String>().join(' · ');
-    const kinds = {
-      'order': '주문',
-      'return': '반품',
-      'pending': '미송',
-      'cancel': '취소',
-      'sample': '샘플',
-      'change': '변경',
-    };
     const fields = {
       'market': '시장',
       'vendor': '도매처',
@@ -781,11 +773,11 @@ class _ResultLine extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${row['product'] ?? '품명 미확인'}${variants.isEmpty ? '' : ' · $variants'}',
+            '${row['product'] ?? (OrderCandidate.operationLabel(row) != null ? row['address'] ?? '위치 미확인' : '품명 미확인')}${variants.isEmpty ? '' : ' · $variants'}',
             style: type(16, bold: true),
           ),
           Text(
-            '${row['vendor'] ?? '도매처 미확인'} · ${kinds[row['kind']] ?? '구분 미확인'} · 수량 ${row['quantity'] ?? '미확인'}',
+            '${row['vendor'] ?? '도매처 미확인'} · ${OrderCandidate.kindLabel(row)} · 수량 ${row['quantity'] ?? '미확인'}',
             style: type(14),
           ),
           Text(

@@ -580,3 +580,146 @@ Deno.test("OpenAI 오류·미완료·예상 밖 예외는 고정 식별자만 �
   assert.equal((diagnostics[0] as { category: string }).category, "TypeError");
   assert.ok(!JSON.stringify(diagnostics).includes(marker));
 });
+
+function denseResult(ids: string[], perImage: number) {
+  return {
+    version,
+    sources: ids.map((id) => ({ id, notes: [] })),
+    rows: ids.flatMap((id) =>
+      Array.from(
+        { length: perImage },
+        () => ({ ...structuredClone(result.rows[0]), source_id: id }),
+      )
+    ),
+  };
+}
+
+function modelIds(init: RequestInit): string[] {
+  return JSON.parse(String(init.body)).input[0].content
+    .filter((part: { type: string; text?: string }) =>
+      part.type === "input_text" && part.text?.startsWith("source_id = ")
+    ).map((part: { text: string }) => part.text.slice("source_id = ".length));
+}
+
+for (const perImage of [20, 30]) {
+  Deno.test(`사진 17장 × ${perImage}행: 한 묶음의 규격 위반을 1회 분할 복구하며 품목을 삭제하지 않는다`, async () => {
+    const ids = Array.from({ length: 17 }, (_, i) => "dense-" + (i + 1));
+    const groups = [
+      ids.slice(0, 4),
+      ids.slice(4, 8),
+      ids.slice(8, 11),
+      ids.slice(11, 14),
+      ids.slice(14),
+    ];
+    const modelCalls: string[][] = [];
+    let quotaCalls = 0;
+    const handler = summaryHandler(config, (url, init) => {
+      if (String(url).endsWith("/auth/v1/user")) return ok(user);
+      if (String(url).endsWith("order_summary_take_slot_v1")) {
+        quotaCalls++;
+        return ok(true);
+      }
+      const current = modelIds(init);
+      modelCalls.push(current);
+      const draft = denseResult(current, perImage);
+      if (current.join() === groups[1].join()) {
+        // Mirrors the reported invalid_result without relying on real photos.
+        draft.rows[draft.rows.length - 1].source_id = "foreign-source";
+      }
+      return ok(message(draft));
+    });
+
+    const rows: typeof result.rows = [];
+    const sources: typeof result.sources = [];
+    for (const group of groups) {
+      const reply = await handler(request({
+        version,
+        files: group.map((id) => file(png, "image/png", id)),
+      }));
+      assert.equal(reply.status, 200);
+      const body = await reply.json();
+      rows.push(...body.rows);
+      sources.push(...body.sources);
+    }
+    assert.equal(quotaCalls, 5);
+    assert.deepEqual(modelCalls, [
+      groups[0],
+      groups[1],
+      groups[1].slice(0, 2),
+      groups[1].slice(2),
+      ...groups.slice(2),
+    ]);
+    assert.equal(rows.length, 17 * perImage);
+    assert.deepEqual(sources.map((source: { id: string }) => source.id), ids);
+    assert.deepEqual(
+      rows.map((row: { source_id: string }) => row.source_id),
+      ids.flatMap((id) => Array(perImage).fill(id)),
+    );
+    // Identical rows within a source are kept for manual review.
+    assert.deepEqual(rows[0], rows[1]);
+  });
+}
+
+Deno.test("분할 후 두 번째 묶음도 틀리면 일부 성공 결과를 노출하지 않는다", async () => {
+  const ids = ["one", "two", "three", "four"];
+  const calls: string[][] = [];
+  const logs: Record<string, unknown>[] = [];
+  const handler = summaryHandler(
+    config,
+    (url, init) => {
+      if (String(url).endsWith("/auth/v1/user")) return ok(user);
+      if (String(url).endsWith("order_summary_take_slot_v1")) return ok(true);
+      const current = modelIds(init);
+      calls.push(current);
+      const draft = denseResult(current, 3);
+      if (current.length === 4 || current[0] === "three") {
+        draft.rows[0].source_id = "unexpected";
+      }
+      return ok(message(draft));
+    },
+    120_000,
+    (event) => logs.push(event),
+  );
+  const reply = await handler(request({
+    version,
+    files: ids.map((id) => file(png, "image/png", id)),
+  }));
+  assert.equal(reply.status, 502);
+  assert.deepEqual(await reply.json(), {
+    error: "invalid_result",
+    split_exhausted: true,
+  });
+  assert.deepEqual(calls, [ids, ["one", "two"], ["three", "four"]]);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].category, "unknown_source");
+  assert(!JSON.stringify(logs).includes("unexpected"));
+});
+
+Deno.test("여러 사진에서도 거절·429·공급자 포맷 오류는 자동 재호출하지 않는다", async () => {
+  for (
+    const [upstream, expected] of [
+      [new Response("rate limited", { status: 429 }), 429],
+      [new Response("non-json"), 502],
+      [
+        ok({
+          status: "completed",
+          output: [{
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "refusal" }],
+          }],
+        }),
+        422,
+      ],
+    ] as const
+  ) {
+    const s = scenario([ok(user), ok(true), upstream]);
+    const reply = await s.handler(request({
+      version,
+      files: [file(png, "image/png", "a"), file(png, "image/png", "b")],
+    }));
+    assert.equal(reply.status, expected);
+    assert.equal(s.count(), 3);
+  }
+});

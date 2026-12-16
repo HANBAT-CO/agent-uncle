@@ -77,6 +77,67 @@ void main() {
     expect(accepted.rows[0], accepted.rows[1]);
   });
 
+  test('17장 × 30품목은 5개 한도 안에서 510행을 한 번만 반환한다', () async {
+    final counts = <int>[];
+    final input = files(17);
+    final expected = input.map((file) => file.id).toList();
+    final transport = service((req) async {
+      final group = ids(req);
+      counts.add(group.length);
+      return response(group, rowsPerId: 30);
+    });
+    final accepted = await OrderSummary.parse(
+      await transport.extract(input),
+      expected,
+    );
+    expect(counts, [4, 4, 3, 3, 3]);
+    expect(accepted.rows, hasLength(510));
+    expect(accepted.rows.map((row) => row['source_id']), [
+      for (final id in expected) ...List.filled(30, id),
+    ]);
+  });
+
+  test('서버 분할이 실패한 응답은 다시 업로드하지 않는다', () async {
+    var calls = 0;
+    final transport = service((req) async {
+      return ++calls == 2
+          ? http.Response(
+              '{"error":"invalid_result","split_exhausted":true}',
+              502,
+            )
+          : response(ids(req));
+    });
+    await expectLater(
+      transport.extract(files(7)),
+      throwsA(isA<SummaryFailure>()),
+    );
+    expect(calls, 2);
+  });
+
+  test('구버전 서버의 502 계약 오류는 실패 묶음에 한해 재분할한다', () async {
+    final sent = <List<String>>[];
+    final transport = service((req) async {
+      final group = ids(req);
+      sent.add(group);
+      return sent.length == 2
+          ? http.Response('{"error":"invalid_result"}', 502)
+          : response(group);
+    });
+    final input = files(7);
+    final result = await OrderSummary.parse(
+      await transport.extract(input),
+      input.map((file) => file.id).toList(),
+    );
+    expect(sent, [
+      ['b1-1', 'b1-2', 'b1-3'],
+      ['b1-4', 'b1-5'],
+      ['b1-4'],
+      ['b1-5'],
+      ['b1-6', 'b1-7'],
+    ]);
+    expect(result.rows, hasLength(175));
+  });
+
   test('고밀도 그룹이 불완전하면 그 그룹만 분할하고 처리된 그룹은 다시 보내지 않는다', () async {
     final used = <List<String>>[];
     final transport = service((req) async {

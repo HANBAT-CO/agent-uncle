@@ -154,6 +154,7 @@ export function summaryHandler(
     if (request.method !== "POST") return reply(405, { error: "method" });
     const deadline = AbortSignal.timeout(deadlineMs);
     const signal = AbortSignal.any([deadline, request.signal]);
+    let splitExhausted = false;
     try {
       const token = /^Bearer ([^\s,]{1,8192})$/i.exec(
         request.headers.get("authorization") ?? "",
@@ -226,78 +227,121 @@ export function summaryHandler(
       if (Object.keys(packet).length !== 2) {
         throw new SummaryError(400, "input");
       }
-      const { ids, content } = await modelInput(packet.files);
-      signal.throwIfAborted();
-      const upstream = await send("https://api.openai.com/v1/responses", {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          authorization: "Bearer " + config.openaiKey,
-        },
-        body: JSON.stringify({
-          model,
-          store: false,
-          instructions,
-          input: [{ role: "user", content }],
-          max_output_tokens: 12000,
-          text: {
-            format: {
-              type: "json_schema",
-              name: "order_summary_v1",
-              strict: true,
-              schema,
-            },
+      const { ids, content: modelContent } = await modelInput(packet.files);
+      async function extract(ids: string[], content: typeof modelContent) {
+        signal.throwIfAborted();
+        const upstream = await send("https://api.openai.com/v1/responses", {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer " + config.openaiKey,
           },
-        }),
-      });
-      if (!upstream.ok) {
-        const detail = await upstreamError(upstream);
-        const category = "http_" + upstream.status;
-        throw upstream.status === 429
-          ? new UpstreamFailure(429, "rate_limited", category, detail)
-          : new UpstreamFailure(502, "upstream", category, detail);
+          body: JSON.stringify({
+            model,
+            store: false,
+            instructions,
+            input: [{ role: "user", content }],
+            max_output_tokens: 12000,
+            text: {
+              format: {
+                type: "json_schema",
+                name: "order_summary_v1",
+                strict: true,
+                schema,
+              },
+            },
+          }),
+        });
+        if (!upstream.ok) {
+          const detail = await upstreamError(upstream);
+          const category = "http_" + upstream.status;
+          throw upstream.status === 429
+            ? new UpstreamFailure(429, "rate_limited", category, detail)
+            : new UpstreamFailure(502, "upstream", category, detail);
+        }
+        let raw;
+        try {
+          raw = await jsonOf(upstream, 2_000_000);
+        } catch {
+          throw new InvalidResult("response", "envelope_decode", "$");
+        }
+        if (
+          !record(raw) || raw.status !== "completed" || raw.error ||
+          raw.incomplete_details
+        ) {
+          const reason = record(raw) && record(raw.incomplete_details)
+            ? raw.incomplete_details.reason
+            : record(raw) && record(raw.error)
+            ? raw.error.code
+            : record(raw)
+            ? raw.status
+            : undefined;
+          throw new UpstreamFailure(
+            502,
+            "incomplete",
+            "incomplete",
+            label(reason),
+          );
+        }
+        const text = finalOutputText(raw.output);
+        let result;
+        try {
+          result = JSON.parse(text);
+        } catch {
+          throw new InvalidResult(
+            "response",
+            "invalid_json",
+            "$.output[].content[].text",
+          );
+        }
+        if (record(result) && result.version !== version) {
+          throw new SummaryError(502, "version_mismatch");
+        }
+        return validated(result, ids);
       }
-      let raw;
-      try {
-        raw = await jsonOf(upstream, 2_000_000);
-      } catch {
-        throw new InvalidResult("response", "envelope_decode", "$");
-      }
-      if (
-        !record(raw) || raw.status !== "completed" || raw.error ||
-        raw.incomplete_details
-      ) {
-        const reason = record(raw) && record(raw.incomplete_details)
-          ? raw.incomplete_details.reason
-          : record(raw) && record(raw.error)
-          ? raw.error.code
-          : record(raw)
-          ? raw.status
-          : undefined;
-        throw new UpstreamFailure(
-          502,
-          "incomplete",
-          "incomplete",
-          label(reason),
-        );
-      }
-      const text = finalOutputText(raw.output);
+
       let result;
       try {
-        result = JSON.parse(text);
-      } catch {
-        throw new InvalidResult(
-          "response",
-          "invalid_json",
-          "$.output[].content[].text",
+        result = await extract(ids, modelContent);
+      } catch (error) {
+        // All children remain under the original authenticated request, quota
+        // slot and deadline. No recursion or retry for rate limits, refusals,
+        // incompatible versions, or failure to decode the provider envelope.
+        const repairable = (error instanceof InvalidResult &&
+          (error.stage === "domain" ||
+            (error.stage === "schema" &&
+              error.category !== "unsupported_keyword") ||
+            (error.stage === "response" &&
+              error.category === "invalid_json"))) ||
+          (error instanceof UpstreamFailure && error.code === "incomplete" &&
+            error.path === "max_output_tokens");
+        if (!repairable || ids.length < 2 || ids.length > 4 || signal.aborted) {
+          throw error;
+        }
+        // Signal an attempted, exhausted split so the client does not repeat it.
+        splitExhausted = true;
+        const middle = Math.ceil(ids.length / 2);
+        const left = await extract(
+          ids.slice(0, middle),
+          modelContent.slice(0, middle * 2),
         );
+        const right = await extract(
+          ids.slice(middle),
+          modelContent.slice(middle * 2),
+        );
+        result = validated({
+          version,
+          sources: [
+            ...left.sources as unknown[],
+            ...right.sources as unknown[],
+          ],
+          rows: [...left.rows as unknown[], ...right.rows as unknown[]],
+        }, ids);
       }
-      if (record(result) && result.version !== version) {
-        throw new SummaryError(502, "version_mismatch");
-      }
-      return reply(200, validated(result, ids));
+      signal.throwIfAborted();
+      return reply(200, result);
     } catch (e) {
       if (signal.aborted) return reply(504, { error: "timeout" });
       const diagnosed = (
@@ -312,14 +356,20 @@ export function summaryHandler(
         return response;
       };
       if (e instanceof InvalidResult) {
-        return diagnosed(e.status, { error: e.code }, {
+        return diagnosed(e.status, {
+          error: e.code,
+          ...(splitExhausted ? { split_exhausted: true } : {}),
+        }, {
           stage: e.stage,
           category: e.category,
           path: e.path,
         });
       }
       if (e instanceof UpstreamFailure) {
-        return diagnosed(e.status, { error: e.code }, {
+        return diagnosed(e.status, {
+          error: e.code,
+          ...(splitExhausted ? { split_exhausted: true } : {}),
+        }, {
           stage: "upstream",
           category: e.category,
           path: e.path,

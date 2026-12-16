@@ -230,7 +230,7 @@ class ProjectSummaryTransport implements SummaryTransport {
           }
         } on SummaryFailure catch (error) {
           _checkActive(attempt);
-          // Only split a group after an explicit upstream incomplete/timeout
+          // Only split a group after an explicit extraction failure/timeout
           // response. Never retry authentication, rate limit or server errors.
           if (error.canSplit &&
               group.length > 1 &&
@@ -337,7 +337,9 @@ class ProjectSummaryTransport implements SummaryTransport {
               : null,
           canSplit:
               (response.statusCode == 504 && code == 'timeout') ||
-              (response.statusCode == 502 && code == 'incomplete'),
+              (response.statusCode == 502 &&
+                  (code == 'incomplete' || code == 'invalid_result') &&
+                  !(body is Map && body['split_exhausted'] == true)),
         );
       }
       if (body is! Map || body['version'] != contractVersion) {

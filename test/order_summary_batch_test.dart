@@ -169,6 +169,31 @@ void main() {
     expect(keys.first, keys.last);
   });
 
+  test('확인된 409 접수 거절은 응답 유실과 구분하고 다시 전송하지 않는다', () async {
+    for (final (body, fragment) in [
+      ('{"error":"busy"}', '지금 접수할 수 없어요'),
+      ('{"error":"conflict"}', '기존 요청과 일치하지 않아'),
+      ('{"error":"unknown"}', '접수 응답을 받지 못했어요'),
+      ('not-json', '접수 응답을 받지 못했어요'),
+    ]) {
+      var calls = 0;
+      final transport = service((request) async {
+        expect((jsonDecode(request.body) as Json)['job_op'], 'start');
+        calls++;
+        return http.Response(body, 409);
+      });
+      await expectLater(
+        transport.durableSummary(files(1)),
+        throwsA(
+          isA<SummaryFailure>()
+              .having((e) => e.message, 'classified', contains(fragment))
+              .having((e) => e.jobId, 'no other job selected', isNull),
+        ),
+      );
+      expect(calls, 1);
+    }
+  });
+
   test('접수 확인 뒤 연결이 끊기면 다른 최신 작업 대신 같은 ID를 조회한다', () async {
     const id = '10000000-0000-4000-8000-000000000001';
     final calls = <String>[];

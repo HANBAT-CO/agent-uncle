@@ -320,6 +320,22 @@ class ProjectSummaryTransport implements SummaryTransport {
           authenticationFailed: true,
         );
       }
+      if (r.statusCode == 409 && packet['job_op'] == 'start') {
+        final rejected = jsonDecode(utf8.decode(bytes.takeBytes()));
+        if (rejected is Json && rejected.length == 1) {
+          if (rejected['error'] == 'busy') {
+            throw const SummaryFailure(
+              '새 분석을 지금 접수할 수 없어요. 다시 첨부하기 전에 이전 분석에서 진행 상태를 확인해 주세요.',
+            );
+          }
+          if (rejected['error'] == 'conflict') {
+            throw const SummaryFailure(
+              '첨부가 기존 요청과 일치하지 않아 새 분석을 접수하지 않았어요. 이전 분석에서 기존 작업을 확인해 주세요.',
+            );
+          }
+        }
+        throw connectionFailure();
+      }
       if (r.statusCode != 200 && r.statusCode != 202) {
         throw connectionFailure();
       }

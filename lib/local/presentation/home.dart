@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart' show SystemNavigator;
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/navigation/app_page_route.dart';
 import '../app_services.dart';

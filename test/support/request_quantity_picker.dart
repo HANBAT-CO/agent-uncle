@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 Finder quantityInput() => find.byWidgetPredicate(
   (widget) => widget is TdsTextFieldButton && widget.label == '요청 수량',

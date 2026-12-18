@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 import '../../local/presentation/common.dart' show ActionButton;
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';

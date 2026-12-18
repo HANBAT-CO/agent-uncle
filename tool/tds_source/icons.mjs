@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const directory = resolve(root, 'packages/tds_mobile_flutter/assets/icons');
+const directory = resolve(root, 'assets/ui/icons');
 await mkdir(directory, { recursive: true });
 const names = ['icn-arrow-rightwards', 'icon-arrow-down-mono', 'icon-x-circle-mono',
   'icon-arrow-right-small-mono', 'icon-arrow-up-sidebar-mono',

@@ -8,7 +8,7 @@ import 'package:agent_uncle/local/domain/models.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import 'app_flow_test.dart' show drainClose, enter, settle, tapButton;
 import 'signup_form_test.dart' show channel, input;

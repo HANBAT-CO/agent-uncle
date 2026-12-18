@@ -166,7 +166,7 @@ flutter run --no-pub --target lib/main.dart -d <device-id> \
 ```sh
 flutter analyze
 flutter test
-(cd packages/tds_mobile_flutter && flutter test)
+flutter test test/ui_components
 flutter build web
 flutter build apk --debug
 flutter build ios --simulator --no-codesign -d <ios-simulator-id>

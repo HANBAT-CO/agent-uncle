@@ -1,9 +1,9 @@
 import 'core/theme/app_theme.dart';
 import 'package:flutter/widgets.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 // Reference-only inline CSS flow, deliberately not part of the public TDS API.
 // ignore: implementation_imports
-import 'package:tds_mobile_flutter/src/foundation/line_box.dart';
+import 'package:agent_uncle/core/ui/src/foundation/line_box.dart';
 
 /// Local comparison fixture. Run with flutter run -t lib/tds_gallery.dart.
 void main() => runApp(const TdsGalleryApp());

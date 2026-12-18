@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 /// OS 시작 화면과 같은 원본 로고·크기·흰 배경으로 초기화를 이어간다.
 class AppSplashScreen extends StatelessWidget {

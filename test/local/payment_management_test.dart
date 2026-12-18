@@ -8,7 +8,7 @@ import 'package:agent_uncle/local/presentation/entry.dart';
 import 'package:agent_uncle/local/presentation/payment_management.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import 'billing_history_test.dart' show seedInvoice, servicesFor;
 import 'brand_surfaces_test.dart' show branded;

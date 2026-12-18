@@ -8,7 +8,7 @@ import 'package:agent_uncle/local/presentation/team_work.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import 'app_flow_test.dart' show drainClose, drainWork, settle, tapButton;
 import 'brand_surfaces_test.dart' show branded;

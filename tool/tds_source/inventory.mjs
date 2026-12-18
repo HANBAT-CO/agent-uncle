@@ -8,7 +8,7 @@ import { format } from 'prettier';
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 export const sourceRoot = resolve(root, '.context/tds-source');
-const out = resolve(root, 'packages/tds_mobile_flutter/reference');
+const out = resolve(root, 'tool/tds_source/reference');
 await mkdir(out, { recursive: true });
 await mkdir(sourceRoot, { recursive: true });
 const manifest = { version: '2.5.1', packages: [], exports: [] };

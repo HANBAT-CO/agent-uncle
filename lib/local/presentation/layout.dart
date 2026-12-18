@@ -2,7 +2,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 import '../../core/theme/app_theme.dart';
 
 enum FigmaSurfaceStyle { solid, glass }

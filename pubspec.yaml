@@ -11,6 +11,9 @@ dependencies:
   file_selector: ^1.1.0
   flutter_svg: ^2.3.0
   http: ^1.6.0
+  lottie: ^3.3.3
+  url_launcher: ^6.3.2
+  video_player: ^2.11.1
   flutter:
     sdk: flutter
   path: ^1.9.1
@@ -18,9 +21,8 @@ dependencies:
   sembast: ^3.8.11
   sembast_web: ^2.4.6
   supabase_flutter: ^2.18.1
-  tds_mobile_flutter:
-    path: packages/tds_mobile_flutter
 dev_dependencies:
+  video_player_platform_interface: ^6.9.0
   file_selector_platform_interface: ^2.7.0
   flutter_test:
     sdk: flutter
@@ -34,6 +36,9 @@ flutter:
     - assets/icons/
     - assets/logos/
     - assets/images/
+    - assets/ui/icons/
+    - assets/ui/point/
+    - assets/ui/wiki/
     - supabase/functions/order-summary/contract/v1/
   fonts:
     - family: Paperlogy
@@ -55,4 +60,24 @@ flutter:
         - asset: assets/fonts/Paperlogy-8ExtraBold.ttf
           weight: 800
         - asset: assets/fonts/Paperlogy-9Black.ttf
+          weight: 900
+    - family: Toss Product Sans
+      fonts:
+        - asset: assets/ui/fonts/TossProductSans-300.ttf
+          weight: 300
+        - asset: assets/ui/fonts/TossProductSans-400.ttf
+          weight: 400
+        - asset: assets/ui/fonts/TossProductSans-500.ttf
+          weight: 500
+        - asset: assets/ui/fonts/TossProductSans-600.ttf
+          weight: 600
+        - asset: assets/ui/fonts/TossProductSans-700.ttf
+          weight: 700
+        - asset: assets/ui/fonts/TossProductSans-800.ttf
+          weight: 800
+        - asset: assets/ui/fonts/TossProductSans-900.ttf
+          weight: 900
+    - family: Toss Product Sans Black
+      fonts:
+        - asset: assets/ui/fonts/TossProductSans-950.ttf
           weight: 900

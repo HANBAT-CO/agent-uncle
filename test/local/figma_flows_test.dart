@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 import 'package:agent_uncle/app.dart';
 import 'package:agent_uncle/local/app_services.dart';
 import 'package:agent_uncle/local/presentation/common.dart';

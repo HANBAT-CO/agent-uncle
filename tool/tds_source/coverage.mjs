@@ -4,7 +4,12 @@ import { readFile, writeFile, access } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const base = resolve(root, 'packages/tds_mobile_flutter');
+const base = resolve(root, 'tool/tds_source');
+const relocated = file => file.startsWith('lib/')
+  ? resolve(root, 'lib/core/ui', file.slice(4).replace(/^tds_mobile_flutter\.dart$/, 'app_ui.dart'))
+  : file.startsWith('test/')
+    ? resolve(root, 'test/ui_components', file.slice(5))
+    : resolve(base, file);
 const inventory = JSON.parse(await readFile(resolve(base, 'reference/api-inventory.json')));
 const map = JSON.parse(await readFile(resolve(base, 'reference/native-mapping.json')));
 // Audited families keep related constructor/compound prop adaptations together.
@@ -31,14 +36,14 @@ const exports = inventory.exports.map(e => entry(e, e.name, e.subcomponents));
 const flat = exports.flatMap(function flatten(e) { return [e, ...e.members.flatMap(flatten)]; });
 for (const key of Object.keys(map)) if (!seen.has(key)) throw new Error(`Mapping not present in source inventory: ${key}`);
 for (const e of flat) {
-  for (const file of e.files) await access(resolve(base, file));
-  const nativeSource = (await Promise.all(e.files.map(f => readFile(resolve(base, f), 'utf8')))).join('\n');
+  for (const file of e.files) await access(relocated(file));
+  const nativeSource = (await Promise.all(e.files.map(f => readFile(relocated(f), 'utf8')))).join('\n');
   for (const dart of e.dart) {
     const symbol = dart.split('.')[0];
     if (!new RegExp(`\\b${symbol}\\b`).test(nativeSource)) throw new Error(`Mapped Dart symbol missing: ${e.source} -> ${dart}`);
   }
   for (const evidence of e.verified) {
-    if (evidence.startsWith('test/')) await access(resolve(base, evidence.split(':')[0]));
+    if (evidence.startsWith('test/')) await access(relocated(evidence.split(':')[0]));
   }
   if (e.status === 'verified' && (!e.verified.length || e.remaining.length)) throw new Error(`Unsubstantiated verified status: ${e.source}`);
 }

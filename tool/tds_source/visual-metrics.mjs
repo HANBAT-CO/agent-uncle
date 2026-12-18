@@ -62,5 +62,5 @@ const record = {source:'@toss/tds-mobile@2.5.1',renderer:'Chromium, DPR 1, Andro
 const formatted = JSON.stringify(record,null,2).replace(
   /"typography": \[[\s\S]*?\n  \],\n  "footer"/,
   `"typography": [\n${typography.map(row=>'    '+JSON.stringify(row)).join(',\n')}\n  ],\n  "footer"`);
-fs.writeFileSync('packages/tds_mobile_flutter/reference/visual-geometry.json',formatted+'\n');
+fs.writeFileSync('tool/tds_source/reference/visual-geometry.json',formatted+'\n');
 console.log(`Recorded ${typography.length} text specimens, ${footer.length} Footer baselines, ${shadow.length} shadow bounds`);

@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/src/foundation/line_box.dart';
-import 'package:tds_mobile_flutter/src/foundation/text_underline.dart';
+import 'package:agent_uncle/core/ui/src/foundation/line_box.dart';
+import 'package:agent_uncle/core/ui/src/foundation/text_underline.dart';
 
 // Run with: flutter test --platform chrome test/tds_line_box_web_test.dart
 // The package's VM matrix reads the original metrics JSON from disk. Keep this

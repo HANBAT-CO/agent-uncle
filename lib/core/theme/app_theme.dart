@@ -1,9 +1,8 @@
 import 'package:flutter/services.dart' show SystemChrome, SystemUiOverlayStyle;
 import 'package:flutter/widgets.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
-/// Keeps the package's layout, colors and AIT accessibility settings intact.
-/// Fonts live in the application bundle, not in the reusable TDS package.
+/// Keeps the shared UI layout and accessibility settings with the app font.
 class PaperlogyTheme extends TdsThemeData {
   const PaperlogyTheme({super.colorScheme, super.primary, super.platform});
 
@@ -18,8 +17,6 @@ class PaperlogyTheme extends TdsThemeData {
       fontWeight: fontWeight,
       color: color,
     );
-    // TextStyle.copyWith retains the source package, which would resolve to
-    // packages/tds_mobile_flutter/Paperlogy instead of the app's font asset.
     return TextStyle(
       fontFamily: 'Paperlogy',
       fontSize: metrics.fontSize,
@@ -333,12 +330,14 @@ class AppLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => compact
-      ? Image(
-          image: const AssetImage('assets/images/summary_brand.png'),
-          width: width,
-          height: width * .64,
-          fit: BoxFit.contain,
-          semanticLabel: '사입삼춘 로고',
+      ? TdsAssetImage(
+          src: 'assets/images/summary_brand.png',
+          alt: '사입삼춘 로고',
+          frameShape: TdsAssetFrameShape(
+            width: width,
+            height: width * .64,
+            transparent: true,
+          ),
         )
       : TdsAssetImage(
           src: asset,

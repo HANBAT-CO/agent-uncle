@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const reference = resolve(here, '../../packages/tds_mobile_flutter/reference');
+const reference = resolve(here, '../../tool/tds_source/reference');
 const inventory = JSON.parse(await readFile(resolve(reference, 'api-inventory.json')));
 const entry = resolve(here, 'node_modules/@toss/tds-mobile/dist/esm/index.js');
 const hash = createHash('sha256').update(await readFile(entry)).digest('hex');

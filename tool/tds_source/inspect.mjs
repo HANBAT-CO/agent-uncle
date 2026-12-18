@@ -5,7 +5,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { format } from 'prettier';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const inventory = JSON.parse(await readFile(resolve(root, 'packages/tds_mobile_flutter/reference/api-inventory.json'), 'utf8'));
+const inventory = JSON.parse(await readFile(resolve(root, 'tool/tds_source/reference/api-inventory.json'), 'utf8'));
 const source = await format(await readFile(resolve(root, 'tool/tds_source/node_modules/@toss/tds-mobile/dist/esm/index.js'), 'utf8'), {parser: 'babel'});
 const file = ts.createSourceFile('source.js', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
 const nodes = new Map();

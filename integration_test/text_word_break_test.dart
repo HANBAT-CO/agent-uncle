@@ -7,8 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
-import 'package:tds_mobile_flutter/src/foundation/word_break.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
+import 'package:agent_uncle/core/ui/src/foundation/word_break.dart';
 
 List<String> _lines(RenderParagraph paragraph) {
   final raw = paragraph.text.toPlainText(includeSemanticsLabels: false);

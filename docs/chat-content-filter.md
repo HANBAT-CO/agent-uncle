@@ -69,7 +69,6 @@ flutter test --no-pub test/local/chat_content_policy_test.dart \
   test/local/chat_content_repository_test.dart \
   test/remote/chat_content_repository_test.dart \
   test/local/chat_content_widget_test.dart
-dart tool/tds_guard/tds_guard.dart check
 ```
 
 SQL 테스트는 최신 로컬 마이그레이션이 적용된 테스트 DB에서 실행한다.

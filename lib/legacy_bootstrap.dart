@@ -4,7 +4,7 @@ import 'core/theme/app_theme.dart';
 import 'core/presentation/app_splash.dart';
 import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 import 'app.dart';
 import 'local/app_services.dart';
 import 'local/data/open_database.dart';

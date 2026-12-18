@@ -33,8 +33,7 @@
 ## 검증
 
 ```sh
-dart tool/tds_guard/tds_guard.dart check
-flutter test --no-pub test/local/chat_message_actions_test.dart test/local/chat_message_actions_widget_test.dart test/remote/chat_message_actions_test.dart test/tds_guard/
+flutter test --no-pub test/local/chat_message_actions_test.dart test/local/chat_message_actions_widget_test.dart test/remote/chat_message_actions_test.dart
 npx supabase@2.120.0 test db supabase/tests/chat_message_actions_test.sql
 ```
 

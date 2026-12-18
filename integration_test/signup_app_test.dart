@@ -15,7 +15,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sembast/sembast_memory.dart' show databaseFactoryMemory;
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import '../test/local/app_flow_test.dart' show PickableAttachment;
 import '../test/support/profile_time_picker.dart';

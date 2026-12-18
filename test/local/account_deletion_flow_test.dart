@@ -4,7 +4,7 @@ import 'package:agent_uncle/local/presentation/account_deletion.dart';
 import 'package:agent_uncle/local/presentation/entry.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import 'app_flow_test.dart' show drainClose, settle, tapButton;
 import 'workspace_test.dart' show Fixture;

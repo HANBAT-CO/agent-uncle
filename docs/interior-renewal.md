@@ -21,7 +21,6 @@
 검증 명령:
 
 ```sh
-dart tool/tds_guard/tds_guard.dart check
 flutter analyze --no-pub
 flutter test --no-pub
 flutter drive --no-pub -d <simulator-id> --driver=test_driver/local_app_driver.dart --target=integration_test/local_app_test.dart

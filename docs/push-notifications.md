@@ -191,7 +191,6 @@ Android debug 빌드, iOS 서명 없는 release 빌드로 수행했습니다. �
 실행하지 않았습니다. 빌드 성공은 APNs 서명·운영 자격증명·단말 도착 검증을 대신하지 않습니다.
 
 ```sh
-dart tool/tds_guard/tds_guard.dart check
 flutter analyze --no-pub
 flutter test --no-pub test/remote/push_notifications_test.dart test/local/push_destination_test.dart
 npm --prefix server/push-worker test

@@ -7,7 +7,7 @@ import 'package:agent_uncle/local/presentation/billing_summary.dart';
 import 'package:agent_uncle/local/presentation/common.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart';
 
 import 'app_flow_test.dart'
     show drainClose, drainWork, enter, settle, tapButton;

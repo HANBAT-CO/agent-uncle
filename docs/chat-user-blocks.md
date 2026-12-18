@@ -29,7 +29,6 @@
 포함해 순서대로 적용해야 앱의 차단 명령을 사용할 수 있다.
 
 ```sh
-dart tool/tds_guard/tds_guard.dart check
 flutter analyze --no-pub
 flutter test --no-pub test/local/chat_user_blocks_test.dart test/local/chat_user_blocks_widget_test.dart test/remote/chat_user_blocks_test.dart
 supabase test db supabase/tests/chat_user_blocks_test.sql

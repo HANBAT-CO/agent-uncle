@@ -65,7 +65,7 @@ dart+=`const tdsBadgeMetrics = <int, (double, double, double, double)>{\n${Objec
 dart+=`const tdsLinkMetrics = <int, (double, double, double, double, double)>{\n${Object.entries(link).map(([n,v])=>`  ${n}: (${v.verticalPadding}, ${v.horizontalPadding}, ${v.borderRadius}, ${v.lightThickness}, ${v.boldThickness}),`).join('\n')}\n};\n`;
 dart+=`const tdsIosFontSizes = <String, List<double>>{\n${Object.entries(value(nodes.get('nb'))).map(([n,v])=>`  '${n}': [${v.join(', ')}],`).join('\n')}\n};\n`;
 dart+=`const tdsIosFontScales = <String, double>{\n${Object.entries(value(nodes.get('Hf'))).map(([n,v])=>`  '${n}': ${v},`).join('\n')}\n};\n`;
-const out = resolve(root, 'packages/tds_mobile_flutter/lib/src/foundation');
+const out = resolve(root, 'lib/core/ui/src/foundation');
 dart+=`const tdsWebIosFontSizes = <String, List<double>>{\n${Object.entries(value(nodes.get('mI'))).map(([n,v])=>`  '${n}': [${v.join(', ')}],`).join('\n')}\n};\n`;
 dart+=`const tdsWebFontSizeCaps = <double>[${value(nodes.get('TT')).join(', ')}];\n`;
 dart+=`const tdsWebLineHeights = <int, double>{\n${Object.entries(value(nodes.get('CK'))).map(([n,v])=>`  ${n}: ${v},`).join('\n')}\n};\n`;
@@ -96,14 +96,14 @@ motionSources += '// (normal light, normal dark, pressed light, pressed dark).\n
 motionSources += `const tdsAdaptiveMotionDependencies = <String, (String, String, String?, String?)>{\n${motionDependencies.map(([name, values]) => `  '${name}': (${values.map(sourceString).join(', ')}),`).join('\n')}\n};\n`;
 motionSources += `const tdsStaticMotionDependencies = <String, String>{\n${pressColors.map(([normal, pressed]) => `  ${sourceString(normal)}: ${sourceString(pressed)},`).join('\n')}\n};\n`;
 await writeFile(resolve(out, 'color_motion_dependencies.g.dart'), motionSources);
-await writeFile(resolve(root,'packages/tds_mobile_flutter/reference/tokens.json'),JSON.stringify({colors,adaptive,semantic,text,icon,badge,link,iosFontSizes:value(nodes.get('nb')),iosFontScales:value(nodes.get('Hf')),motion:value(nodes.get('N'))},null,2)+'\n');
+await writeFile(resolve(root,'tool/tds_source/reference/tokens.json'),JSON.stringify({colors,adaptive,semantic,text,icon,badge,link,iosFontSizes:value(nodes.get('nb')),iosFontScales:value(nodes.get('Hf')),motion:value(nodes.get('N'))},null,2)+'\n');
 const touchInsets = Object.fromEntries(nodes.get('Bt').properties.map(level => [level.name.text,
   Object.fromEntries(level.initializer.properties.map(type => {
     const call = type.initializer;
     if (!ts.isCallExpression(call) || call.expression.getText(file) !== 'hr') throw new Error('Unknown text-button geometry');
     return [type.name.text, value(call.arguments[0])];
   }))]));
-await writeFile(resolve(root,'packages/tds_mobile_flutter/reference/compound-constants.json'),JSON.stringify({paragraphVariables:value(nodes.get('he')),listRowTypography:value(nodes.get('NQe')),assetAccessoryPositions:value(nodes.get('t$')),assetCleanFrames:value(nodes.get('G4e')),textButtonTouchInsets:touchInsets,tooltipArrows:value(nodes.get('qat')),hostToastOffsets:{bottom:value(nodes.get('PW')),ctaHeight:value(nodes.get('VMe')),ctaGap:value(nodes.get('FMe'))}},null,2)+'\n');
+await writeFile(resolve(root,'tool/tds_source/reference/compound-constants.json'),JSON.stringify({paragraphVariables:value(nodes.get('he')),listRowTypography:value(nodes.get('NQe')),assetAccessoryPositions:value(nodes.get('t$')),assetCleanFrames:value(nodes.get('G4e')),textButtonTouchInsets:touchInsets,tooltipArrows:value(nodes.get('qat')),hostToastOffsets:{bottom:value(nodes.get('PW')),ctaHeight:value(nodes.get('VMe')),ctaGap:value(nodes.get('FMe'))}},null,2)+'\n');
 console.log(`Generated ${Object.keys(colors).length} colors and 32 typography metric sets`);
 const frames = value(nodes.get('Vt'));
 const clean = value(nodes.get('G4e'));
@@ -116,8 +116,8 @@ for (const [name, s] of Object.entries(frames)) {
   shapes += ');\n';
 }
 shapes += `  static const values = <String, TdsAssetFrameShape>{\n${Object.keys(frames).map(n => `    '${n}': ${n[0].toLowerCase() + n.slice(1)},`).join('\n')}\n  };\n}\n`;
-await writeFile(resolve(root, 'packages/tds_mobile_flutter/lib/src/components/asset_frames.g.dart'), shapes);
-await writeFile(resolve(root, 'packages/tds_mobile_flutter/reference/asset-frames.json'), JSON.stringify(frames, null, 2)+'\n');
+await writeFile(resolve(root, 'lib/core/ui/src/components/asset_frames.g.dart'), shapes);
+await writeFile(resolve(root, 'tool/tds_source/reference/asset-frames.json'), JSON.stringify(frames, null, 2)+'\n');
 // Audited field-by-field by asset_frames_test.dart. Explicit descendants, never
 // inherited status: a newly introduced source member still fails the inventory
 // or geometry tests rather than silently appearing implemented.
@@ -137,5 +137,5 @@ const frameMappings = Object.entries(frames).map(([name, shape]) => ({
   differences: ['Size/Offset replace nested acc/overlap objects; 100% maps to available native width.'],
   remaining: ['44 original literal tables and 176 frame/position layouts are checked. CSS overflow under undersized parents, mask antialiasing, shadow pixels and arbitrary content sizing remain.'],
 }));
-await writeFile(resolve(root, 'packages/tds_mobile_flutter/reference/native-constants.json'), JSON.stringify(frameMappings, null, 2)+'\n');
+await writeFile(resolve(root, 'tool/tds_source/reference/native-constants.json'), JSON.stringify(frameMappings, null, 2)+'\n');
 console.log(`Generated ${Object.keys(frames).length} named asset frames`);

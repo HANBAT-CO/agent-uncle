@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tds_mobile_flutter/src/foundation/word_break.dart';
+import 'package:agent_uncle/core/ui/src/foundation/word_break.dart';
 
 // Narrow foundation imports avoid Flutter's browser test-server host.dart.js
 // collision. Ahem is sufficient for copy/offset contracts, not glyph geometry.

@@ -21,7 +21,7 @@ from fontTools.pens.recordingPen import DecomposingRecordingPen
 
 ROOT = Path(__file__).resolve().parents[2]
 CACHE = ROOT / ".context/tds-fonts"
-OUTPUT = ROOT / "packages/tds_mobile_flutter/assets/fonts"
+OUTPUT = ROOT / "assets/ui/fonts"
 CACHE.mkdir(parents=True, exist_ok=True)
 OUTPUT.mkdir(parents=True, exist_ok=True)
 

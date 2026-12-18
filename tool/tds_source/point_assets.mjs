@@ -3,7 +3,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const directory = resolve(root, 'packages/tds_mobile_flutter/assets/point');
+const directory = resolve(root, 'assets/ui/point');
 await mkdir(directory, { recursive: true });
 const manifest = [];
 for (const path of ['3d-common/point-spot.json', 'lotties/point-blue2.png', 'lotties/point-green2.png', 'lotties/point-purple2.png', 'icons/svg/icon-point-circle-mono.svg']) {

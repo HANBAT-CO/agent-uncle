@@ -346,7 +346,16 @@ void main() {
           'notes': ['합성 검토'],
         },
       ],
-      'rows': [],
+      'rows': [
+        {
+          'source_id': '0',
+          'location': '말풍선 1행',
+          'market': '누존',
+          'vendor': '드루와',
+          'address': '4층 614',
+          'review': [],
+        },
+      ],
     };
     final checked = await tester.runAsync(
       () => OrderSummary.parse(order, ['0']),
@@ -420,7 +429,9 @@ void main() {
       'transformer',
       'terra',
     ]);
-    expect(find.text('Terra 검토 0건 · 주문 확정 없음'), findsOneWidget);
+    expect(find.text('Terra 검토 1건 · 주문 확정 없음'), findsOneWidget);
+    expect(find.text('누존 · 드루와 · 4층 614'), findsOneWidget);
+    expect(find.textContaining('품목 미확인'), findsNothing);
     expect(terra, findsNothing);
   });
 
@@ -450,6 +461,7 @@ void main() {
           expect(request.headers['x-transformer-review-receipt'], receipt);
           expect(request.headers['authorization'], 'Bearer test-session');
           expect(request.body, isNot(contains(photo.name)));
+          expect(jsonDecode(request.body)['version'], 'order-summary.v2');
           return http.Response(
             jsonEncode(
               marked
@@ -505,6 +517,7 @@ void main() {
         expect(request.headers['x-transformer-terra-confirm'], 'yes');
         expect(request.headers['x-transformer-terra-mode'], 'live');
         expect(request.body, isNot(contains(photo.name)));
+        expect(jsonDecode(request.body)['version'], 'order-summary.v2');
         return http.Response(
           jsonEncode(
             wrapped

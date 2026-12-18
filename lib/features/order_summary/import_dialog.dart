@@ -1,7 +1,8 @@
-import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:agent_uncle/core/ui/app_ui.dart' show TdsCheckbox;
 import '../../local/domain/models.dart' show AppFailure;
+import 'summary_batch.dart';
 import 'summary_service.dart';
 import 'summary_style.dart';
 
@@ -21,13 +22,16 @@ class ImportDialog extends StatefulWidget {
 
 class _ImportDialogState extends State<ImportDialog> {
   final files = <OrderFile>[];
-  int nextFile = 0, generation = 0;
+  int nextFile = 0;
+  bool together = false;
+  SummaryBatch? running;
+  int get groupCount =>
+      SummaryBatch.groupCount(files.length, together: together);
   bool picking = false, loading = false, confirming = false;
   String? notice, failedSource;
   @override
   void dispose() {
-    generation++;
-    widget.service.cancel();
+    running?.stop();
     super.dispose();
   }
 
@@ -114,13 +118,16 @@ class _ImportDialogState extends State<ImportDialog> {
     }
     if (widget.service is ProjectSummaryTransport) {
       confirming = true;
+      final splitNotice = groupCount == 1
+          ? ''
+          : '\n\n선택한 순서대로 $groupCount개 묶음으로 나눠 보내요. 분석 횟수는 $groupCount회 사용하고, 먼저 끝난 결과부터 볼 수 있어요.';
       final allowed = await showDialog<bool>(
         context: context,
         useRootNavigator: false,
         builder: (inner) => AlertDialog(
           title: const Text('주문서를 분석할까요?'),
-          content: const Text(
-            '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
+          content: Text(
+            '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.$splitNotice',
           ),
           actions: [
             TextButton(
@@ -137,43 +144,30 @@ class _ImportDialogState extends State<ImportDialog> {
       confirming = false;
       if (!mounted || allowed != true) return;
     }
-    final attempt = ++generation;
+    final batch = SummaryBatch(widget.service, files, together: together);
     setState(() {
+      running = batch;
       loading = true;
       notice = null;
       failedSource = null;
     });
-    try {
-      final result = await widget.service
-          .extract(List.unmodifiable(files))
-          .timeout(summaryRequestTimeout);
-      final summary = await OrderSummary.parse(result, [
-        for (final file in files) file.id,
-      ]);
-      summary.filenames.addEntries(files.map((f) => MapEntry(f.id, f.name)));
-      if (mounted && generation == attempt) Navigator.pop(context, summary);
-    } on TimeoutException {
-      if (mounted && generation == attempt) {
-        widget.service.cancel();
-        setState(() {
-          loading = false;
-          notice = '2분 넘게 응답하지 않았어요. 다시 시도해 주세요.';
-        });
-      }
-    } catch (e) {
-      if (mounted && generation == attempt) {
-        setState(() {
-          loading = false;
-          notice = e is SummaryFailure ? e.message : '주문서를 정리하지 못했어요.';
-          failedSource = e is SummaryFailure ? e.source : null;
-        });
-      }
+    await batch.next();
+    if (!mounted || batch.stopped) return;
+    running = null;
+    if (batch.error != null) {
+      setState(() {
+        loading = false;
+        notice = batch.error!.message;
+        failedSource = batch.error!.source;
+      });
+      return;
     }
+    // 나머지 묶음은 결과 화면이 소유한다. 이 창을 닫을 때 취소하지 않는다.
+    Navigator.pop(context, batch);
   }
 
   void close() {
-    generation++;
-    widget.service.cancel();
+    running?.stop();
     Navigator.pop(context);
   }
 
@@ -216,7 +210,9 @@ class _ImportDialogState extends State<ImportDialog> {
                 Text('잠시만 기다려주세요', style: type(20, bold: true, height: 1.2)),
                 const SizedBox(height: 2),
                 Text(
-                  '사입삼춘이 장끼를 정리중이에요.\n(최대 2분 소요)',
+                  groupCount == 1
+                      ? '도매처와 주소를 정리하고 있어요.'
+                      : '첫 번째 묶음을 분석하고 있어요.\n끝나는 대로 먼저 보여드릴게요. (1/$groupCount)',
                   style: type(14, color: muted),
                   textAlign: TextAlign.center,
                 ),
@@ -294,6 +290,15 @@ class _ImportDialogState extends State<ImportDialog> {
           ),
         ),
       ),
+      if (files.length > 1)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: TdsCheckbox(
+            checked: together,
+            onChanged: (value) => setState(() => together = value),
+            child: Text('이어지는 자료라 한 번에 분석', style: type(13)),
+          ),
+        ),
       if (notice != null)
         Semantics(
           liveRegion: true,

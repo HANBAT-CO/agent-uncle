@@ -167,29 +167,39 @@ export async function visibleCells(bytes: Uint8Array) {
     });
   }
   if (!cells.length) throw Error("no visible cells");
-  // 연락처 열과 계좌 등 부가 메모는 모델의 주문 항목 입력에서 제외한다.
   const privateLabel =
     /^(?:연락처|전화번호|휴대폰|이메일|전자우편|계좌번호|예금주|사업자등록번호|담당자명)$/;
-  const privateColumns = new Map<string, Set<string>>();
+  const detailLabel =
+    /^(?:상품명|품명|색상|사이즈|수량|단가|금액|구분|거래구분)$/;
+  const storeLabel =
+    /^(?:시장명?|상가명?|도매처명?|상호명?|거래처명?|주소|도매처주소|위치|층|호수)$/;
+  const excludedColumns = new Map<string, Set<string>>();
   const redacted: [string, string, string][] = [];
   let row: [string, string, string][] = [];
   function emit() {
     if (!row.length) return;
     const sheet = row[0][0];
     const column = (address: string) => address.replace(/[0-9]/g, "");
-    if (row.some((c) => ["상품명", "품명", "수량"].includes(c[2].trim()))) {
-      privateColumns.set(
-        sheet,
-        new Set(
-          row.filter((c) => privateLabel.test(c[2].trim())).map((c) =>
-            column(c[1])
-          ),
-        ),
-      );
-    } else if (row.some((c) => privateLabel.test(c[2].trim()))) return;
+    // 상호 한 개가 ‘수량’처럼 보여도 열 전체를 지우거나 연락처 차단을 해제하지 않는다.
+    const labels = row.map((c) => c[2].replace(/\s/g, ""));
+    const known = new Set(
+      labels.filter((s) =>
+        storeLabel.test(s) || detailLabel.test(s) || privateLabel.test(s)
+      ),
+    );
+    if (known.size >= 2) {
+      const excluded = excludedColumns.get(sheet) ?? new Set<string>();
+      for (const [i, label] of labels.entries()) {
+        const col = column(row[i][1]);
+        if (privateLabel.test(label) || detailLabel.test(label)) {
+          excluded.add(col);
+        } else if (storeLabel.test(label)) excluded.delete(col);
+      }
+      excludedColumns.set(sheet, excluded);
+    } else if (labels.some((s) => privateLabel.test(s))) return;
     for (const [sheet, address, raw] of row) {
       if (
-        privateColumns.get(sheet)?.has(column(address)) ||
+        excludedColumns.get(sheet)?.has(column(address)) ||
         /^(?:연락처|계좌번호|전화번호|예금주|이메일)\s*[:：]/.test(raw)
       ) continue;
       const value = raw.replace(

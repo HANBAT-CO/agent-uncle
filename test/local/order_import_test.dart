@@ -1,6 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:agent_uncle/features/order_summary/order_candidate.dart';
 import 'package:agent_uncle/features/order_summary/summary_service.dart';
 import 'package:agent_uncle/local/app_services.dart';
 import 'package:agent_uncle/local/domain/models.dart';
@@ -16,11 +16,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:agent_uncle/core/ui/app_ui.dart';
 
-import '../support/request_workflow.dart' show shareResult;
 import 'app_flow_test.dart' show drainClose, enter, settle, tapButton;
 import 'workspace_test.dart' show Fixture;
 
 class Launch {
+  Launch({this.secondFile});
+  final Completer<void>? secondFile;
   final data = Fixture();
   late final AppServices services;
   int calls = 0;
@@ -49,7 +50,11 @@ class Launch {
         expect(count, maxFiles);
         expect(remaining, maxBatchBytes);
         picks++;
-        return [XFile.fromData(bytes, name: 'sample.png', path: 'sample.png')];
+        return [
+          XFile.fromData(bytes, name: 'sample.png', path: 'sample.png'),
+          if (secondFile != null)
+            XFile.fromData(bytes, name: 'second.png', path: 'second.png'),
+        ];
       },
       summaryFor: (owner) => ProjectSummaryTransport(
         project: Uri.https('project.invalid'),
@@ -65,8 +70,9 @@ class Launch {
           final body = jsonDecode(request.body);
           expect(body['version'], contractVersion);
           final file = body['files'].single;
+          final sourceId = 'b1-$calls';
           expect(file, {
-            'id': 'b1-1',
+            'id': sourceId,
             'mime': 'image/png',
             'data': base64Encode(bytes),
           });
@@ -77,18 +83,18 @@ class Launch {
                     ).readAsStringSync(),
                   )
                   as Json;
+          if (calls == 2) await secondFile!.future;
           final rows = (result['rows'] as List).cast<Json>();
+          result['sources'][0]['id'] = sourceId;
+          for (final row in rows) {
+            row['source_id'] = sourceId;
+          }
           rows.first.addAll({
             'address': null,
-            'unit_price': 3000,
-            'amount': 6000,
             'review': [
               {'field': 'address', 'reason': '원본에 위치가 없음'},
             ],
           });
-          rows[1]['kind'] = 'cancel';
-          rows[2]['kind'] = null;
-          (rows[2]['review'] as List).add({'field': 'kind', 'reason': '미확인'});
           return http.Response.bytes(utf8.encode(jsonEncode(result)), 200);
         }),
       ),
@@ -111,13 +117,15 @@ class Launch {
     await settle(t);
     expect(calls, 0);
     await t.tap(find.text('분석 요청'));
-    final next = data.session.current!.role == AppRole.retailer
+    final next = secondFile != null
+        ? find.text('완료된 주문 먼저 검토')
+        : data.session.current!.role == AppRole.retailer
         ? find.text('주문서 검토')
         : find.text('추가하기');
     for (var i = 0; i < 12 && next.evaluate().isEmpty; i++) {
       await settle(t);
     }
-    expect(calls, 1);
+    expect(calls, secondFile == null ? 1 : 2);
     expect(next, findsOneWidget);
     await settle(t);
     noWrites();
@@ -162,106 +170,98 @@ void main() {
   setUpAll(() async {
     // 각 위젯 테스트의 가상 시계 밖에서 공유 스키마를 미리 읽는다.
     await rootBundle.loadString(
-      'supabase/functions/order-summary/contract/v1/result.schema.json',
+      'supabase/functions/order-summary/contract/v2/result.schema.json',
     );
   });
-  test('단가·금액은 0과 미확인을 구분하고 잘못된 숫자는 저장하지 않는다', () {
-    expect(orderNote('기존 메모', '', ''), '기존 메모');
-    expect(orderNote('', '0', ''), '주문서 참고 금액 · 단가 0원');
-    expect(orderNote('', '', '3500'), '주문서 참고 금액 · 금액 3500원');
-    for (final number in ['-1', '1.5', '1e3', '0xff', '1000000000001']) {
-      expect(() => orderNote('', number, ''), throwsA(isA<AppFailure>()));
-    }
-    for (final number in ['', '0', '2.5', '2147483648']) {
-      expect(
-        () => orderInteger(number, '수량', quantity: true),
-        throwsA(isA<AppFailure>()),
-      );
-    }
-  });
-
-  testWidgets('앱 시작 → 캡처 → 주소 보완·옵션/수량/금액 수정 → 취소 후 확인한 한 행만 요청', (t) async {
+  testWidgets('AI 결과는 시장·도매처·위치만 보완하고 최종 확인한 한 행만 요청한다', (t) async {
     final launch = Launch();
     await launch.start(t);
     await launch.capture(t);
-    expect(find.text('주문서 검토'), findsOneWidget);
     final first = find.byKey(const ValueKey('order-row-1'));
-    expect(
-      t.widget<Item>(find.byKey(const ValueKey('order-row-2'))).onTap,
-      isNull,
-    );
+    expect(t.widget<Item>(first).title, '1. 합성 도매처');
     await t.tap(first);
     await settle(t);
     expect(find.text('주소 확인 필요 · 원본에 위치가 없음'), findsOneWidget);
-    expect(find.text('파랑 / 작음'), findsOneWidget);
+    expect(
+      t.widgetList<Field>(find.byType(Field)).map((field) => field.label),
+      ['시장', '도매처 이름', '위치'],
+    );
+    expect(find.text('거래 구분 확인'), findsNothing);
     await tapButton(t, '요청 내용 확인');
     expect(find.text('도매처 위치를 입력해 주세요.'), findsOneWidget);
     launch.noWrites();
-    await enter(t, '상품명', '검토한 합성 상품');
-    await enter(t, '옵션', '초록 / 중간');
-    await enter(t, '요청 수량', '4');
-    await enter(t, '금액 (원)', '12000');
-    await enter(t, '위치', '가상 2층');
+    await enter(t, '시장', '누존');
+    await enter(t, '도매처 이름', '드루와');
+    await enter(t, '위치', '지하1층 306');
     await payment(t);
     await tapButton(t, '요청 내용 확인');
-    expect(find.textContaining('검토한 합성 상품 · 초록 / 중간 · 4개'), findsOneWidget);
+    expect(find.textContaining('드루와 · 누존 지하1층 306'), findsOneWidget);
     launch.noWrites();
     await t.tap(find.text('취소').last);
     await settle(t);
     launch.noWrites();
     await confirmRequest(t);
     final record = launch.data.workspace.records('requests').single;
-    expect(record.s('requestType'), 'product');
-    expect(record.s('product'), '검토한 합성 상품');
-    expect(record.s('option'), '초록 / 중간');
-    expect(record.n('quantity'), 4);
-    expect(record.s('wholesaler'), '합성 도매처');
-    expect(record.s('location'), '합성 상가 가상 2층');
+    expect(isWholesalerOnlyRequest(record.data), isTrue);
+    expect(record.s('wholesaler'), '드루와');
+    expect(record.s('location'), '누존 지하1층 306');
     expect(record.s('address'), launch.data.session.current!.s('address'));
-    expect(record.s('note'), contains('단가 3000원 · 금액 12000원'));
-    expect(record.s('note'), isNot(contains('sample.png')));
+    expect(record.s('note'), launch.data.session.current!.s('deliveryNote'));
     expect(record.s('status'), 'pending');
-    expect(find.text('검토한 합성 상품'), findsOneWidget);
-    expect(find.text('초록 / 중간 · 4개'), findsOneWidget);
     expect(record.list('photos'), isEmpty);
     expect(launch.data.workspace.records('drafts'), isEmpty);
     await t.tap(find.byType(TdsTopNavigationBackButton).first);
     await settle(t);
+    expect(t.widget<Item>(first).title, '1. 드루와 · 요청 완료');
     await t.tap(first);
     await settle(t);
     expect(find.byType(RequestDetailPage), findsOneWidget);
     expect(launch.data.workspace.records('requests'), hasLength(1));
-    await t.pumpWidget(const SizedBox());
-    final f = launch.data;
-    await t.runAsync(() async {
-      await f.accept(record.id);
-      await shareResult(f, record.id, acquired: 4, backorder: 0);
-      final delivery = await f.deliver(record.id, 4);
-      await f.receive(delivery, 4);
-    });
-    final received = f.workspace.request(record.id)!;
-    expect(received.received, 4);
-    expect(received.s('option'), '초록 / 중간');
-    expect(received.s('note'), contains('금액 12000원'));
     await launch.close(t);
   });
 
-  testWidgets('구분·수량이 없는 행은 추정하지 않고 검토 화면을 닫아도 저장하지 않는다', (t) async {
-    final launch = Launch();
+  testWidgets('먼저 검토하는 도중 겹치는 행이 오면 수정은 유지하고 재확인 후 전송한다', (t) async {
+    final secondFile = Completer<void>();
+    final launch = Launch(secondFile: secondFile);
     await launch.start(t);
     await launch.capture(t);
-    await t.tap(find.byKey(const ValueKey('order-row-3')));
+    final history = launch.services.summaryHistory;
+    final batch = history.results.values.single;
+    final row = history.candidates(batch)[1];
+    await t.tap(find.text('완료된 주문 먼저 검토'));
     await settle(t);
-    final quantity = t.widget<Field>(
-      find.byWidgetPredicate((w) => w is Field && w.label == '요청 수량'),
-    );
-    expect(quantity.controller.text, isEmpty);
+    expect(find.textContaining('사진 1/2장 완료'), findsOneWidget);
+    final second = find.byKey(const ValueKey('order-row-2'));
+    await t.tap(second);
+    await settle(t);
+    await enter(t, '도매처 이름', '드루와');
+    await enter(t, '위치', '지하1층 306');
+    await payment(t);
     await tapButton(t, '요청 내용 확인');
-    expect(find.text('원본에서 새 주문인지 확인해 주세요.'), findsOneWidget);
-    await enter(t, '상품명', '취소할 합성 상품');
+    expect(find.text('요청을 보낼까요?'), findsOneWidget);
+    secondFile.complete();
+    await settle(t);
+    expect(history.candidates(batch)[1], same(row));
+    expect(row.row['vendor'], '합성 도매처');
+    expect(history.candidates(batch)[4].id, isNot(row.id));
+    await t.tap(find.text('확인').last);
+    await settle(t);
+    expect(find.textContaining('확인 중에 겹치는 도매처'), findsOneWidget);
+    expect(find.text('드루와'), findsOneWidget);
     await tapButton(t, '닫기');
-    expect(find.text('주문서 검토'), findsOneWidget);
+    expect(find.textContaining('사진 1/2장 완료'), findsNothing);
+    expect(t.widget<Item>(second).title, '2. 드루와');
+    final fifth = t.widget<Item>(find.byKey(const ValueKey('order-row-5')));
+    expect(fifth.title, '5. 합성 도매처');
+    expect(fifth.subtitle, contains('중복 확인 필요'));
     launch.noWrites();
+    await t.tap(second);
+    await settle(t);
+    expect(find.text('드루와'), findsOneWidget);
+    await confirmRequest(t);
+    final record = launch.data.workspace.records('requests').single;
+    expect(record.s('location'), '합성 상가 지하1층 306');
+    expect(record.id, row.id);
     await launch.close(t);
   });
 

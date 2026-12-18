@@ -12,12 +12,12 @@ verify_jwt = false
 [functions.order-summary]
 verify_jwt = false
 import_map = "./functions/order-summary/deno.json"
-static_files = ["./functions/order-summary/contract/v1/*"]
+static_files = ["./functions/order-summary/contract/v2/*"]
 # Separate staged review; fail closed unless the backend operator opts in.
 [functions.transformer-terra-review]
 verify_jwt = false
 import_map = "./functions/order-summary/deno.json"
-static_files = ["./functions/order-summary/contract/v1/*"]
+static_files = ["./functions/order-summary/contract/v2/*"]
 
 [api]
 enabled = true

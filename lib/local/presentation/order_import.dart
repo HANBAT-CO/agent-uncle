@@ -17,8 +17,9 @@ class OrderImport extends StatelessWidget {
     final history = app.summaryHistory;
     void review(List<OrderSummary> summaries) {
       if (!context.mounted || history != app.summaryHistory) return;
-      final items = history.candidates(summaries);
-      if (items.isNotEmpty) openPage(context, _ReviewList(items));
+      if (summaries.any((summary) => summary.rows.isNotEmpty)) {
+        openPage(context, _ReviewList(history, summaries));
+      }
     }
 
     await openPage(
@@ -60,42 +61,61 @@ class OrderImport extends StatelessWidget {
 }
 
 class _ReviewList extends StatelessWidget {
-  const _ReviewList(this.items);
-  final List<OrderCandidate> items;
+  const _ReviewList(this.history, this.summaries);
+  final SummaryHistory history;
+  final List<OrderSummary> summaries;
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    if (history != app.summaryHistory) return const SizedBox.shrink();
     return PageFrame(
       title: '주문서 검토',
-      body: ListView.builder(
-        itemCount: items.length + 1,
-        itemBuilder: (context, index) {
-          if (index == 0) {
-            return const Info(
-              '원본과 대조해 한 품목씩 수정하고 요청하세요. 취소·반품 등은 새 주문으로 전송되지 않아요.',
-            );
-          }
-          final candidate = items[index - 1];
-          final row = candidate.row;
-          final sent =
-              candidate.sent || app.workspace.request(candidate.id) != null;
-          final canOrder = row['kind'] == 'order' || row['kind'] == null;
-          return Item(
-            "$index. ${row['product'] ?? '품명 미확인'} · ${sent ? '요청 완료' : candidate.kind}",
-            key: ValueKey('order-row-$index'),
-            subtitle: [
-              row['vendor'] ?? '도매처 미확인',
-              if (candidate.option.isNotEmpty) candidate.option,
-              row['quantity'] == null ? '수량 확인 필요' : "${row['quantity']}개",
-              if (row['address'] == null) '주소 확인 필요',
-              candidate.evidence,
-            ].join(' · '),
-            onTap: sent
-                ? () => openPage(context, RequestDetailPage(candidate.id))
-                : canOrder
-                ? () => openPage(context, RequestEditor(candidate: candidate))
-                : null,
+      body: ListenableBuilder(
+        listenable: history,
+        builder: (context, _) {
+          final items = history.candidates(summaries);
+          return ListView.builder(
+            itemCount: items.length + 1,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (history.progressLabel case final label?)
+                      Semantics(liveRegion: true, child: Info(label)),
+                    Info('도매처 ${items.length}건을 원본과 대조해 한 곳씩 요청하세요.'),
+                  ],
+                );
+              }
+              final candidate = items[index - 1];
+              final sent =
+                  candidate.sent || app.workspace.request(candidate.id) != null;
+              final vendor = textOf(candidate.pickup, 'wholesaler');
+              final market = textOf(candidate.pickup, 'market');
+              final location = textOf(candidate.pickup, 'location');
+              return Item(
+                "$index. ${vendor.isEmpty ? '도매처 미확인' : vendor}${sent ? ' · 요청 완료' : ''}",
+                key: ValueKey('order-row-$index'),
+                subtitle: [
+                  if (candidate.overlaps) '중복 확인 필요',
+                  market.isEmpty ? '시장 미확인' : market,
+                  location.isEmpty ? '주소 확인 필요' : location,
+                  candidate.evidence,
+                ].join(' · '),
+                onTap: sent
+                    ? () => openPage(context, RequestDetailPage(candidate.id))
+                    : () async {
+                        await openPage(
+                          context,
+                          RequestEditor(candidate: candidate),
+                        );
+                        if (context.mounted && history == app.summaryHistory) {
+                          history.refreshReview();
+                        }
+                      },
+              );
+            },
           );
         },
       ),

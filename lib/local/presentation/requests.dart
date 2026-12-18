@@ -302,6 +302,15 @@ List<Widget> _wholesalerDetailItems(
   return items;
 }
 
+// 과거에 저장한 상품별 요청을 다시 열 때만 사용한다.
+int _productQuantity(String input) {
+  final value = int.tryParse(input.trim(), radix: 10);
+  if (value == null || value < 1 || value > 2147483647) {
+    throw const AppFailure('수량은 1개 이상 2,147,483,647개 이하의 정수로 입력해 주세요.');
+  }
+  return value;
+}
+
 class RequestEditor extends StatefulWidget {
   const RequestEditor({
     this.draftId,
@@ -329,11 +338,12 @@ class _RequestEditorState extends State<RequestEditor> {
   bool ready = false, leaving = false, savingToLeave = false;
   bool draftExists = false;
   bool get editing => widget.requestId != null;
-  bool get itemized => initialData['requestType'] == 'product';
-  bool get autoSave => !editing && !itemized;
+  bool get imported => widget.candidate != null;
+  bool get itemized => !imported && initialData['requestType'] == 'product';
+  bool get manualWholesalers => !imported && !itemized;
+  bool get autoSave => !editing && manualWholesalers;
   late final String owner;
   bool sending = false;
-  String orderChoice = '';
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -351,12 +361,8 @@ class _RequestEditorState extends State<RequestEditor> {
               .where((r) => r.id == id)
               .firstOrNull
               ?.data;
-    initialData = data == null
-        ? (candidate?.seed(app.session.current!) ?? <String, Object?>{})
-        : {...data};
-    if (candidate == null || candidate.row['kind'] == 'order') {
-      orderChoice = '새 주문';
-    }
+    // AI 검토는 원본이나 서버 초안으로 진행 중인 수정을 덮어쓰지 않는다.
+    initialData = {...?(candidate?.pickup ?? data)};
     draftExists = !editing && data != null;
     peer = textOf(initialData, 'uncleId', widget.peerId ?? '');
     if (peer.isEmpty && app.workspace.partners.length == 1) {
@@ -365,17 +371,13 @@ class _RequestEditorState extends State<RequestEditor> {
     photos = stringsOf(initialData, 'photos');
     version = numberOf(initialData, 'version');
     for (final e in {
-      'product': '',
-      'option': '',
-      'quantity': itemized ? '' : '1',
-      if (itemized) ...{
-        'market': '',
-        'unit_price': '',
-        'amount': '',
-        'address': '',
-        'addressDetail': '',
-        'note': '',
+      if (imported) 'market': '',
+      if (!imported) ...{
+        'product': '',
+        'option': '',
+        'quantity': itemized ? '' : '1',
       },
+      if (itemized) ...{'address': '', 'addressDetail': '', 'note': ''},
     }.entries) {
       fields[e.key] = TextEditingController(
         text: initialData.containsKey(e.key)
@@ -525,7 +527,7 @@ class _RequestEditorState extends State<RequestEditor> {
     );
     final first = wholesalers.firstOrNull ?? <String, Object?>{};
     String input(String key) => fields[key]!.text.trim();
-    if (itemized && input('market').isNotEmpty) {
+    if (imported && input('market').isNotEmpty) {
       final location = textOf(first, 'location');
       if (!location.startsWith(input('market'))) {
         first['location'] = "${input('market')} $location";
@@ -536,11 +538,13 @@ class _RequestEditorState extends State<RequestEditor> {
       'wholesalers': wholesalers,
       'wholesaler': textOf(first, 'wholesaler').trim(),
       'location': textOf(first, 'location').trim(),
-      'product': fields['product']!.text.trim(),
-      'option': fields['option']!.text.trim(),
-      'quantity': itemized
-          ? orderInteger(input('quantity'), '수량', quantity: true)
-          : int.tryParse(fields['quantity']!.text) ?? 1,
+      if (!imported) ...{
+        'product': fields['product']!.text.trim(),
+        'option': fields['option']!.text.trim(),
+        'quantity': itemized
+            ? _productQuantity(input('quantity'))
+            : int.tryParse(fields['quantity']!.text) ?? 1,
+      },
       'uncleId': peer,
       'photos': photos,
       'address': itemized
@@ -553,9 +557,7 @@ class _RequestEditorState extends State<RequestEditor> {
           : destinationOverride
           ? textOf(initialData, 'addressDetail', current.s('addressDetail'))
           : current.s('addressDetail'),
-      'note': itemized
-          ? orderNote(input('note'), input('unit_price'), input('amount'))
-          : current.s('deliveryNote'),
+      'note': itemized ? input('note') : current.s('deliveryNote'),
     };
     for (final key in const [
       'receivingShop',
@@ -577,7 +579,15 @@ class _RequestEditorState extends State<RequestEditor> {
   }
 
   void changed() {
-    if (autoSave) {
+    // AI 주문서는 확인 전까지 초안으로 저장하지 않는다. 목록을 다시 열어도
+    // 같은 원본 행의 입력 내용과 담당자 선택만 세션 안에서 복원한다.
+    if (widget.candidate case final candidate?) {
+      candidate.pickup.addAll({
+        ...wholesalerFields.first.toData(),
+        'market': fields['market']!.text.trim(),
+        'uncleId': peer,
+      });
+    } else if (autoSave) {
       saver!.change(values());
     }
     setState(() {});
@@ -648,6 +658,9 @@ class _RequestEditorState extends State<RequestEditor> {
         '도매처 ${i + 1}: ${_wholesalerLabel(wholesalers[i], fallback: '미입력')} (${_summaryPaymentModeLabel(textOf(wholesalers[i], 'paymentMode'))})',
       );
     }
+    if (widget.candidate?.overlaps == true) {
+      lines.add('다른 행과 겹칠 수 있어요. 이미 요청한 도매처인지 확인해 주세요.');
+    }
     if (itemized) {
       lines.addAll([
         "${payload['product']} · ${payload['option']} · ${payload['quantity']}개",
@@ -677,9 +690,6 @@ class _RequestEditorState extends State<RequestEditor> {
   Future<void> submit(AppServices app, Account? selected) async {
     if (sending || leaving) return;
     if (itemized) {
-      if (orderChoice != '새 주문') {
-        throw const AppFailure('원본에서 새 주문인지 확인해 주세요.');
-      }
       for (final entry in const {
         'product': '상품명',
         'option': '옵션',
@@ -701,12 +711,16 @@ class _RequestEditorState extends State<RequestEditor> {
     }
     if (!mounted) return;
     final payload = values(preserveEmptyWholesalers: false);
+    final warnedOverlap = widget.candidate?.overlaps == true;
     final confirmed = await confirm(
       context,
       editing ? '이 내용으로 수정할까요?' : '요청을 보낼까요?',
       requestSummary(selected, payload),
     );
     if (!confirmed || !mounted) return;
+    if (!warnedOverlap && widget.candidate?.overlaps == true) {
+      throw const AppFailure('확인 중에 겹치는 도매처가 발견됐어요. 원본을 다시 확인해 주세요.');
+    }
     void checkOwner() {
       final current = app.session.current;
       if (current == null ||
@@ -724,8 +738,8 @@ class _RequestEditorState extends State<RequestEditor> {
       if (editing) {
         await app.workspace.updateRequest(id, payload, version, operation);
       } else {
-        if (itemized) {
-          // 검토 중에는 쓰지 않는다. 확인한 스냅샷만 기존 상품 요청으로 전송한다.
+        if (imported || itemized) {
+          // AI 검토와 과거 상품 요청은 최종 확인한 내용만 저장한다.
           await app.workspace.saveDraft(id, payload);
         } else {
           saver!.change(payload);
@@ -780,6 +794,8 @@ class _RequestEditorState extends State<RequestEditor> {
       child: PageFrame(
         title: editing
             ? '요청 내용 수정'
+            : imported
+            ? '도매처 요청 검토'
             : itemized
             ? '상품 요청 검토'
             : '새 사입 요청',
@@ -809,19 +825,20 @@ class _RequestEditorState extends State<RequestEditor> {
           ],
         ),
         children: [
+          if (widget.candidate case final candidate?) ...[
+            Info(candidate.evidence),
+            ListenableBuilder(
+              listenable: app.summaryHistory,
+              builder: (context, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final reason in candidate.reasons)
+                    Info(reason, error: true),
+                ],
+              ),
+            ),
+          ],
           if (itemized) ...[
-            if (widget.candidate case final candidate?) ...[
-              Info(candidate.evidence),
-              for (final reason in candidate.reasons) Info(reason, error: true),
-              if (candidate.row['kind'] == null) ...[
-                const Section('거래 구분 확인'),
-                Choices(
-                  options: const ['새 주문', '주문 아님'],
-                  value: orderChoice,
-                  onChanged: (next) => setState(() => orderChoice = next),
-                ),
-              ],
-            ],
             const Section('상품 정보'),
             Field('상품명', controller: fields['product']!),
             Field(
@@ -830,11 +847,6 @@ class _RequestEditorState extends State<RequestEditor> {
               placeholder: '색상 / 사이즈 또는 옵션 없음',
             ),
             Field('요청 수량', controller: fields['quantity']!, numeric: true),
-            if (widget.candidate != null && !draftExists) ...[
-              const Info('확인한 단가와 금액만 메모에 남겨요. 청구나 결제에는 반영되지 않아요.'),
-              Field('단가 (원)', controller: fields['unit_price']!, numeric: true),
-              Field('금액 (원)', controller: fields['amount']!, numeric: true),
-            ],
             const Section('수령 정보'),
             Field('수령지', controller: fields['address']!),
             Field('상세주소', controller: fields['addressDetail']!),
@@ -866,9 +878,13 @@ class _RequestEditorState extends State<RequestEditor> {
               ),
             ),
           const Section('도매처'),
-          if (itemized && widget.candidate != null && !draftExists)
-            Field('시장', controller: fields['market']!),
-          if (!itemized)
+          if (imported)
+            Field(
+              '시장',
+              controller: fields['market']!,
+              onChanged: (_) => changed(),
+            ),
+          if (manualWholesalers)
             ProfileInputTheme(
               child: FigmaSurface(
                 padding: const EdgeInsets.symmetric(vertical: 8),
@@ -922,7 +938,9 @@ class _RequestEditorState extends State<RequestEditor> {
                             key: ValueKey(wholesalerFields[i].location),
                             controller: wholesalerFields[i].location,
                             verticalPadding: 4,
-                            placeholder: '예: 디오트 2층 A-18',
+                            placeholder: imported
+                                ? '예: 2층 A-18'
+                                : '예: 디오트 2층 A-18',
                             onChanged: (_) {
                               wholesalerFields[i].clearFavorite();
                               changed();
@@ -950,7 +968,7 @@ class _RequestEditorState extends State<RequestEditor> {
                             },
                             padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
                           ),
-                          if (!itemized)
+                          if (manualWholesalers)
                             ActionButton(
                               favorite == null ? '이 도매처 즐겨찾기 저장' : '즐겨찾기에서 삭제',
                               key: ValueKey(wholesalerFields[i]),
@@ -980,14 +998,15 @@ class _RequestEditorState extends State<RequestEditor> {
               ],
             ),
           ),
-          if (!itemized && wholesalerFields.length < maxRequestWholesalers)
+          if (manualWholesalers &&
+              wholesalerFields.length < maxRequestWholesalers)
             ActionButton(
               '도매처 추가 (${wholesalerFields.length}/$maxRequestWholesalers)',
               icon: 'plus',
               weak: true,
               onPressed: addWholesaler,
             )
-          else if (!itemized)
+          else if (manualWholesalers)
             const Info('도매처는 최대 10곳까지 입력할 수 있어요.'),
           if (autoSave && draftStatus != null)
             Info(draftStatus, error: saver!.error != null),

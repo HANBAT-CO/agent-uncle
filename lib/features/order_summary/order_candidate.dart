@@ -1,12 +1,18 @@
+import 'package:flutter/foundation.dart';
+
 import '../../local/domain/models.dart';
 import 'summary_service.dart';
 
 /// 한 로그인 세션의 분석 결과만 메모리에 보관한다. 같은 값의 다른 행은 합치지 않는다.
-class SummaryHistory {
+class SummaryHistory extends ChangeNotifier {
   final results = <DateTime, List<OrderSummary>>{};
   final updatedAt = <DateTime, DateTime>{};
   int batch = 0;
+  String? progressLabel;
   final _candidates = Map<Json, OrderCandidate>.identity();
+
+  /// 검토 중에도 새로 판독된 도매처를 같은 목록에 반영한다.
+  void refreshReview() => notifyListeners();
 
   List<OrderCandidate> candidates(List<OrderSummary> summaries) {
     final items = <OrderCandidate>[];
@@ -41,80 +47,28 @@ class OrderCandidate {
   final operation = newId();
   bool sent = false;
 
-  static const kinds = {
-    'order': '주문',
-    'return': '반품',
-    'pending': '미송',
-    'cancel': '취소',
-    'sample': '샘플',
-    'change': '변경',
+  /// 원본과 별도로 이 로그인 세션에만 수정한 도매처와 요청 설정을 보관한다.
+  late final Data pickup = {
+    'requestType': 'wholesaler',
+    'wholesaler': row['vendor'] ?? '',
+    'market': row['market'] ?? '',
+    'location': row['address'] ?? '',
   };
+
   static const labels = {
     'market': '시장',
     'vendor': '도매처',
     'address': '주소',
-    'product': '품명',
-    'color': '색상',
-    'size': '사이즈',
-    'quantity': '수량',
-    'unit_price': '단가',
-    'amount': '금액',
-    'kind': '거래 구분',
     'source': '원본',
     'overlap': '겹치는 행',
   };
-  String get kind => kinds[row['kind']] ?? '구분 미확인';
   String get evidence => "$source · ${row['location']}";
-  String get option => [
-    row['color'],
-    row['size'],
-  ].whereType<String>().map((s) => s.trim()).join(' / ');
+  bool get overlaps =>
+      (row['review'] as List).any((issue) => issue['field'] == 'overlap');
   Iterable<String> get reasons sync* {
     yield* notes;
     for (final issue in row['review'] as List) {
       yield "${labels[issue['field']]} 확인 필요 · ${issue['reason']}";
     }
   }
-
-  Data seed(Account user) => {
-    'requestType': 'product',
-    'wholesaler': row['vendor'] ?? '',
-    'market': row['market'] ?? '',
-    'location': row['address'] ?? '',
-    'product': row['product'] ?? '',
-    'option': option,
-    'quantity': row['quantity'] ?? '',
-    'unit_price': row['unit_price'] ?? '',
-    'amount': row['amount'] ?? '',
-    'address': user.s('address'),
-    'addressDetail': user.s('addressDetail'),
-    'note': user.s('deliveryNote'),
-  };
-}
-
-int orderInteger(String text, String label, {bool quantity = false}) {
-  final value = int.tryParse(text.trim(), radix: 10);
-  if (value == null ||
-      value < (quantity ? 1 : 0) ||
-      value > (quantity ? 2147483647 : 1000000000000)) {
-    throw AppFailure(
-      quantity
-          ? '수량은 1개 이상 2,147,483,647개 이하의 정수로 입력해 주세요.'
-          : '$label 항목은 0원 이상 1조 원 이하의 정수로 입력하거나 비워 주세요.',
-    );
-  }
-  return value;
-}
-
-/// 사입 요청의 기존 서버 허용 필드 중 note만 참고 금액을 보존할 수 있다.
-/// 단가와 합계는 서로 추론하지 않으며 실지급·청구 필드에 쓰지 않는다.
-String orderNote(String note, String unitPrice, String amount) {
-  final prices = [
-    if (unitPrice.trim().isNotEmpty) "단가 ${orderInteger(unitPrice, '단가')}원",
-    if (amount.trim().isNotEmpty) "금액 ${orderInteger(amount, '금액')}원",
-  ];
-  return [
-    if (note.trim().isNotEmpty) note.trim(),
-    if (prices.isNotEmpty) '주문서 참고 금액 · ${prices.join(' · ')}',
-  ].join('\n');
 }

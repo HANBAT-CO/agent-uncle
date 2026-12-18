@@ -278,7 +278,9 @@ class _TransformerReviewPanelState extends State<TransformerReviewPanel> {
           ),
           for (final row in terra.rows.take(_shown))
             TdsText(
-              '${row['product'] ?? '품목 미확인'} · ${row['vendor'] ?? '도매처 미확인'}',
+              '${row['market'] ?? '시장 미확인'} · '
+              '${row['vendor'] ?? '도매처 미확인'} · '
+              '${row['address'] ?? '주소 미확인'}',
               ellipsisAfterLines: 2,
             ),
           if (terra.rows.length > _shown)

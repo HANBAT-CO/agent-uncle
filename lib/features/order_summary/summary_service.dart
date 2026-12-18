@@ -116,7 +116,7 @@ abstract interface class SummaryTransport {
   void cancel();
 }
 
-const contractVersion = 'order-summary.v1';
+const contractVersion = 'order-summary.v2';
 
 /// 서버 함수는 120초 안에 결과나 504(timeout)를 돌려준다. 앱은 그 응답을 받을
 /// 수 있도록 조금 더 기다린 뒤 요청을 취소한다.
@@ -299,11 +299,14 @@ class OrderSummary {
   final filenames = <String, String>{};
   String sourceLabel(String id) => filenames[id] ?? id;
 
+  // 여러 묶음이 같은 앱 자산을 공유한다. 사용자 응답은 캐시하지 않는다.
+  static Json? _schema;
+
   static Future<OrderSummary> parse(Object? result, List<String> inputs) async {
-    final schema =
+    final schema = _schema ??=
         jsonDecode(
               await rootBundle.loadString(
-                'supabase/functions/order-summary/contract/v1/result.schema.json',
+                'supabase/functions/order-summary/contract/v2/result.schema.json',
               ),
             )
             as Json;
@@ -316,35 +319,40 @@ class OrderSummary {
         rows.length > 1000) {
       _bad();
     }
+    // 모델이 다른 사진의 행을 먼저 썼어도 사용자가 선택한 파일 순서로
+    // 복원한다. 한 파일 안의 행 순서와 동일한 도매처의 반복은 유지한다.
+    final bySource = {for (final id in inputs) id: <Json>[]};
     for (final row in rows) {
-      if (!inputs.contains(row['source_id'])) _bad();
+      final matches = bySource[row['source_id']];
+      if (matches == null) _bad();
+      matches.add(row);
       for (final field in row.keys) {
         if (row[field] == null &&
             !(row['review'] as List).any((issue) => issue['field'] == field)) {
           _bad();
         }
       }
-      if ([
-        'quantity',
-        'unit_price',
-        'amount',
-      ].any((k) => row[k] != null && (row[k] < 0 || row[k] > 1000000000000))) {
+      if (row['market'] == null &&
+          row['vendor'] == null &&
+          row['address'] == null) {
         _bad();
       }
     }
     for (final source in sources) {
       if ((source['notes'] as List).isEmpty &&
-          !rows.any((row) => row['source_id'] == source['id'])) {
+          bySource[source['id']]!.isEmpty) {
         _bad();
       }
     }
-    return OrderSummary._(rows, sources);
+    return OrderSummary._([
+      for (final group in bySource.values) ...group,
+    ], sources);
   }
 
   static Never _bad() =>
       throw const SummaryFailure('요약 결과의 형식이나 원본 근거를 확인할 수 없어요.');
 
-  /// v1이 사용하는 JSON Schema 키워드를 파일에서 직접 해석한다.
+  /// v2가 사용하는 JSON Schema 키워드를 파일에서 직접 해석한다.
   static void _validateShape(Json schema, Object? value) {
     if (schema.keys.any(
       (k) => !{

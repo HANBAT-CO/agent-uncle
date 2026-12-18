@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'account_settings.dart';
 import 'import_dialog.dart';
 import 'order_candidate.dart';
+import 'summary_batch.dart';
 import 'summary_service.dart';
 import 'summary_style.dart';
 import 'transformer_photo_transport.dart';
@@ -115,6 +116,17 @@ class _SummaryHomeState extends State<_SummaryHome> {
   final closedMarkets = <String>{};
   final expandedVendors = <({String market, String vendor, String address})>{};
   bool showing = false;
+  SummaryBatch? latest;
+  DateTime? batchDay;
+  bool get processing => latest?.pending ?? false;
+
+  @override
+  void dispose() {
+    latest?.stop();
+    history.progressLabel = null;
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -124,26 +136,63 @@ class _SummaryHomeState extends State<_SummaryHome> {
   }
 
   Future<void> open() async {
-    if (showing) return;
+    if (showing || processing) return;
     showing = true;
     final submittedDay = day;
     final id = ++history.batch;
-    final summary = await showDialog<OrderSummary>(
+    final batch = await showDialog<SummaryBatch>(
       context: context,
       useRootNavigator: false,
       barrierDismissible: false,
       builder: (_) =>
           ImportDialog(service: service, pick: widget.picker, batch: id),
     );
-    if (!mounted) return;
-    showing = false;
-    if (summary != null) {
-      setState(() {
-        (history.results[submittedDay] ??= []).add(summary);
-        history.updatedAt[submittedDay] = DateTime.now();
-      });
-      if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
+    if (!mounted) {
+      batch?.stop();
+      return;
     }
+    showing = false;
+    if (batch == null) return;
+    latest = batch;
+    batchDay = submittedDay;
+    _publish(batch, addResult: true);
+    if (batch.pending) {
+      await _continue(batch);
+    } else if (batch.rows > 0) {
+      // 단일 요청은 기존처럼 바로 검토한다. 분할 요청은 화면을 강제로 옮기지 않는다.
+      widget.onReview?.call(batch.results);
+    }
+  }
+
+  void _publish(SummaryBatch batch, {bool addResult = false}) {
+    setState(() {
+      if (addResult) {
+        (history.results[batchDay!] ??= []).add(batch.results.last);
+        history.updatedAt[batchDay!] = DateTime.now();
+      }
+      history.progressLabel = batch.error != null
+          ? '${batch.status} · 요약 화면에서 다시 시도할 수 있어요.'
+          : batch.pending
+          ? batch.status
+          : null;
+    });
+    history.refreshReview();
+  }
+
+  Future<void> _continue(SummaryBatch batch) async {
+    while (mounted && batch == latest && batch.pending) {
+      final next = batch.next();
+      if (history.progressLabel != batch.status) _publish(batch);
+      await next;
+      if (!mounted || batch != latest || batch.stopped) return;
+      _publish(batch, addResult: batch.error == null);
+      if (batch.error != null) return;
+    }
+  }
+
+  void _stop(SummaryBatch batch) {
+    batch.stop();
+    _publish(batch);
   }
 
   void changeDay(DateTime next) => setState(() {
@@ -154,6 +203,11 @@ class _SummaryHomeState extends State<_SummaryHome> {
   @override
   Widget build(BuildContext context) {
     final daily = history.results[day] ?? [];
+    final batch = latest;
+    final here = batchDay == day;
+    final showProgress =
+        batch != null && batch.total > 1 && (here || processing);
+
     final groups =
         <
           String,
@@ -311,12 +365,31 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 28),
+                  if (showProgress)
+                    _BatchProgress(
+                      batch: batch,
+                      onRetry: () {
+                        if (batch.error != null) _continue(batch);
+                      },
+                      onStop: () => _stop(batch),
+                      onReview:
+                          here &&
+                              widget.onReview != null &&
+                              (processing ? batch.rows > 0 : groups.isNotEmpty)
+                          ? () => widget.onReview!(
+                              processing ? batch.results : daily,
+                            )
+                          : null,
+                      onReturn: here ? null : () => changeDay(batchDay!),
+                    )
+                  else
+                    const SizedBox(height: 28),
                   SizedBox(
-                    height: (MediaQuery.sizeOf(context).height - 381).clamp(
-                      110.0,
-                      399.0,
-                    ),
+                    height:
+                        (MediaQuery.sizeOf(context).height -
+                                381 -
+                                (showProgress ? 76 : 0))
+                            .clamp(110.0, 399.0),
                     child: ListView(
                       padding: EdgeInsets.zero,
                       children: [
@@ -335,7 +408,10 @@ class _SummaryHomeState extends State<_SummaryHome> {
                               child: Row(
                                 children: [
                                   Flexible(
-                                    child: Text(entry.key, style: type(16)),
+                                    child: Text(
+                                      '${entry.key}  ${entry.value.values.fold<int>(0, (n, items) => n + items.length)}건',
+                                      style: type(16),
+                                    ),
                                   ),
                                   const SizedBox(width: 4),
                                   artwork(
@@ -373,7 +449,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                           children: [
                                             Expanded(
                                               child: Text(
-                                                '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
+                                                '${v.key.vendor}${v.key.address.isEmpty ? '' : ' · ${v.key.address}'} (${v.value.length})',
                                                 style: type(16, bold: true),
                                               ),
                                             ),
@@ -404,8 +480,10 @@ class _SummaryHomeState extends State<_SummaryHome> {
                             ],
                           const SizedBox(height: 10),
                         ],
-                        if (daily.isNotEmpty && groups.isEmpty)
-                          Text('확인된 주문 항목이 없어요.', style: type(16)),
+                        if (daily.isNotEmpty &&
+                            groups.isEmpty &&
+                            !(here && processing))
+                          Text('확인된 도매처가 없어요.', style: type(16)),
                         for (final note in notes)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 8),
@@ -444,12 +522,14 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       pickPhotos: widget.picker,
                       terraPreview: terraPreview,
                     ),
-                  if (widget.onReview != null && groups.isNotEmpty)
+                  if (widget.onReview != null &&
+                      groups.isNotEmpty &&
+                      !showProgress)
                     ActionButton(
                       '사입 요청 검토',
                       onPressed: () => widget.onReview!(daily),
                     ),
-                  if (!releasePilot)
+                  if (!releasePilot && !processing)
                     SummaryButton(
                       daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
                       icon: artwork('result_add'),
@@ -490,58 +570,100 @@ class _ResultLine extends StatelessWidget {
   final String source;
   @override
   Widget build(BuildContext context) {
-    final variants = [
-      row['color'],
-      row['size'],
-    ].whereType<String>().join(' · ');
-    const kinds = {
-      'order': '주문',
-      'return': '반품',
-      'pending': '미송',
-      'cancel': '취소',
-      'sample': '샘플',
-      'change': '변경',
-    };
-    const fields = {
-      'market': '시장',
-      'vendor': '도매처',
-      'address': '위치',
-      'product': '품명',
-      'color': '색상',
-      'size': '사이즈',
-      'quantity': '수량',
-      'unit_price': '단가',
-      'amount': '금액',
-      'kind': '거래 구분',
-      'source': '원본',
-      'overlap': '겹치는 행',
-    };
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${row['product'] ?? '품명 미확인'}${variants.isEmpty ? '' : ' · $variants'}',
-            style: type(16, bold: true),
-          ),
-          Text(
-            '${row['vendor'] ?? '도매처 미확인'} · ${kinds[row['kind']] ?? '구분 미확인'} · 수량 ${row['quantity'] ?? '미확인'}',
-            style: type(14),
-          ),
-          Text(
-            '단가 ${row['unit_price'] ?? '미확인'} · 금액 ${row['amount'] ?? '미확인'}',
-            style: type(14),
-          ),
-          Text(
             '$source · ${row['location']} · 원본 대조 전',
             style: type(12, color: muted),
           ),
           for (final issue in row['review'])
             Text(
-              '${fields[issue['field']]} 확인 필요 · ${issue['reason']}',
+              '${OrderCandidate.labels[issue['field']]} 확인 필요 · ${issue['reason']}',
               style: type(12, color: failureRed),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BatchProgress extends StatelessWidget {
+  const _BatchProgress({
+    required this.batch,
+    required this.onRetry,
+    required this.onStop,
+    this.onReview,
+    this.onReturn,
+  });
+  final SummaryBatch batch;
+  final VoidCallback onRetry, onStop;
+  final VoidCallback? onReview, onReturn;
+
+  @override
+  Widget build(BuildContext context) {
+    final error = batch.error;
+    return Container(
+      margin: const EdgeInsets.only(top: 14, bottom: 18),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              batch.status,
+              style: type(
+                14,
+                bold: true,
+                color: error == null ? green : failureRed,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TdsProgressBar(
+            progress: batch.completed / batch.total,
+            color: error == null ? green : failureRed,
+            semanticLabel: '파일 분석 진행률',
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 10),
+            Text(
+              batch.failedNames,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: type(13, bold: true),
+            ),
+            Text(error.message, style: type(13, color: failureRed)),
+            Text('다시 시도하면 완료한 파일은 빼고 이어서 분석해요.', style: type(12, color: muted)),
+          ],
+          if (onReturn != null || onReview != null) const SizedBox(height: 12),
+          if (onReturn != null)
+            SummaryButton('분석 중인 날짜로 돌아가기', onTap: onReturn)
+          else if (onReview != null)
+            SummaryButton(
+              batch.pending ? '완료된 주문 먼저 검토' : '사입 요청 검토',
+              fill: true,
+              onTap: onReview,
+            ),
+          if (batch.pending)
+            Row(
+              children: [
+                if (error != null)
+                  Expanded(child: SummaryButton('다시 시도', onTap: onRetry)),
+                Expanded(child: SummaryButton('남은 분석 중단', onTap: onStop)),
+              ],
+            ),
+          if (batch.stopped) ...[
+            const SizedBox(height: 8),
+            Text('완료된 결과는 그대로 남아 있어요.', style: type(13, color: muted)),
+          ],
         ],
       ),
     );

@@ -53,14 +53,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('분석 요청'));
       final deadline = DateTime.now().add(const Duration(seconds: 30));
-      while (find.text('가상 위치 가 (3)').evaluate().isEmpty &&
+      while (find.text('합성 도매처 · 가상 위치 가 (3)').evaluate().isEmpty &&
           DateTime.now().isBefore(deadline)) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(find.text('가상 위치 가 (3)'), findsOneWidget);
-      await tester.tap(find.text('가상 위치 가 (3)'));
+      expect(find.text('합성 도매처 · 가상 위치 가 (3)'), findsOneWidget);
+      await tester.tap(find.text('합성 도매처 · 가상 위치 가 (3)'));
       await tester.pumpAndSettle();
-      expect(find.text('시험용 물품 · 파랑 · 작음'), findsNWidgets(2));
+      expect(find.textContaining('주소의 마지막 글자 확인 필요'), findsOneWidget);
     }, skip: input.value.isEmpty || port <= 0);
   }
 }

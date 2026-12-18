@@ -265,7 +265,7 @@ export function summaryHandler(
           text: {
             format: {
               type: "json_schema",
-              name: "order_summary_v1",
+              name: "order_summary_v2",
               strict: true,
               schema,
             },

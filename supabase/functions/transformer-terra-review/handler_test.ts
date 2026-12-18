@@ -11,7 +11,7 @@ const summary = JSON.parse(
   await Deno.readTextFile(new URL("order_summary_response.json", fixtures)),
 );
 const photo = { id: "b1-1", mime: "image/png", data: png.toString("base64") };
-const payload = { version: "order-summary.v1", files: [photo] };
+const payload = { version: "order-summary.v2", files: [photo] };
 const key = "3".repeat(64);
 const now = 1_800_000_000;
 const config = {
@@ -95,6 +95,15 @@ function scenario(
     assert.equal(b.model, "gpt-6.1-terra");
     assert.deepEqual(b.reasoning, { effort: "low" });
     assert.equal(b.store, false);
+    assert.equal(b.text.format.name, "order_summary_v2");
+    assert.deepEqual(b.text.format.schema.properties.rows.items.required, [
+      "source_id",
+      "location",
+      "market",
+      "vendor",
+      "address",
+      "review",
+    ]);
     assert.equal(
       b.input[0].content[1].image_url,
       "data:image/png;base64," + photo.data,

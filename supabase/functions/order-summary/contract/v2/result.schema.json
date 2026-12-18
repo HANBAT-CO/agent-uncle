@@ -4,7 +4,7 @@
     "version": {
       "type": "string",
       "enum": [
-        "order-summary.v1"
+        "order-summary.v2"
       ]
     },
     "sources": {
@@ -58,57 +58,6 @@
               "null"
             ]
           },
-          "product": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "color": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "size": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "quantity": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "unit_price": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "amount": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "kind": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "enum": [
-              "order",
-              "return",
-              "pending",
-              "cancel",
-              "sample",
-              "change",
-              null
-            ]
-          },
           "review": {
             "type": "array",
             "items": {
@@ -120,13 +69,6 @@
                     "market",
                     "vendor",
                     "address",
-                    "product",
-                    "color",
-                    "size",
-                    "quantity",
-                    "unit_price",
-                    "amount",
-                    "kind",
                     "source",
                     "overlap"
                   ]
@@ -149,13 +91,6 @@
           "market",
           "vendor",
           "address",
-          "product",
-          "color",
-          "size",
-          "quantity",
-          "unit_price",
-          "amount",
-          "kind",
           "review"
         ],
         "additionalProperties": false

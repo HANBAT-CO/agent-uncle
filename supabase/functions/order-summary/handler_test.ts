@@ -5,8 +5,10 @@ import { model, summaryHandler } from "./handler.ts";
 import {
   emptySourceNote,
   instructions,
+  InvalidResult,
   missingValueReason,
   schema,
+  validated,
   version,
 } from "./contract.ts";
 import { visibleCells } from "./workbook.ts";
@@ -108,10 +110,28 @@ Deno.test("인증, 원자적 할당량, 서버 키와 실제 Responses HTTP 계�
   assert.equal(b.instructions, instructions);
   assert.deepEqual(b.text.format, {
     type: "json_schema",
-    name: "order_summary_v1",
+    name: "order_summary_v2",
     strict: true,
     schema,
   });
+  const row = b.text.format.schema.properties.rows.items;
+  const keys = [
+    "source_id",
+    "location",
+    "market",
+    "vendor",
+    "address",
+    "review",
+  ];
+  assert.deepEqual(Object.keys(row.properties), keys);
+  assert.deepEqual(row.required, keys);
+  assert.deepEqual(row.properties.review.items.properties.field.enum, [
+    "market",
+    "vendor",
+    "address",
+    "source",
+    "overlap",
+  ]);
   assert.equal(b.input[0].content[1].type, "input_image");
   assert.match(b.input[0].content[1].image_url, /^data:image\/png;base64,/);
   assert(!b.tools && !b.previous_response_id && !b.messages);
@@ -134,7 +154,8 @@ Deno.test("미인증, 익명 세션, 잘못된 설정, 분산 제한 및 원본 
   }
   const s = scenario([ok(user), ok(true)]);
   assert.equal(
-    (await s.handler(request({ ...packet, version: "old" }))).status,
+    (await s.handler(request({ ...packet, version: "order-summary.v1" })))
+      .status,
     409,
   );
   assert.equal(s.count(), 2);
@@ -143,14 +164,14 @@ Deno.test("미인증, 익명 세션, 잘못된 설정, 분산 제한 및 원본 
   });
   assert.equal((await missing(request())).status, 503);
 });
-Deno.test("거절·불완전·버전·잘못된 응답·잘못된 출처·null 사유·429를 성공 처리하지 않는다", async () => {
+Deno.test("거절·불완전·버전·잘못된 응답·잘못된 출처·필수 키 누락·429를 성공 처리하지 않는다", async () => {
   const refused = message();
   refused.output[0].content = [{
     type: "refusal",
     text: "secret provider text",
   }];
   const altered = structuredClone(result);
-  altered.rows[0].quantity = null;
+  delete altered.rows[0].vendor;
   const foreign = structuredClone(result);
   foreign.rows[0].source_id = "not-input";
   for (
@@ -171,6 +192,72 @@ Deno.test("거절·불완전·버전·잘못된 응답·잘못된 출처·null �
     assert.deepEqual(await reply.json(), { error: code });
   }
 });
+Deno.test("엑셀의 일곱 상세 열은 제목과 값 모두 제외하고 원래 점포 셀 주소를 보낸다", async () => {
+  const input = await modelInput([file(book, mime)]);
+  const item = input.content[1];
+  assert(item.type === "input_text");
+  assert.deepEqual(JSON.parse(item.text).cells, [
+    ["합성표", "A1", "시장"],
+    ["합성표", "B1", "도매처"],
+    ["합성표", "C1", "주소"],
+    ["합성표", "A2", "합성상가"],
+    ["합성표", "B2", "시험상점"],
+    ["합성표", "C2", "가상1층"],
+  ]);
+});
+
+Deno.test("점포 표에서 개인 열은 숨기고 제목과 같은 상호 및 비정형 위치를 보존한다", async () => {
+  const zip = await JSZip.loadAsync(book);
+  const path = "xl/worksheets/sheet1.xml";
+  const sheet = await zip.file(path)!.async("string");
+  const cells = [
+    ["뉴", "수량", "지하1층 306"],
+    ["시장", "연락처", "도매처", "계좌 번호", "주소", "메모"],
+    ["뉴", "PRIVATE_PHONE", "상품명", "PRIVATE_ACCOUNT", "3층 D09", "정문"],
+    [
+      "디오트",
+      "PRIVATE_PHONE",
+      "드루와",
+      "PRIVATE_ACCOUNT",
+      "1층 가48",
+      "후문",
+    ],
+  ].map((row, i) =>
+    '<row r="' + (i + 1) + '">' +
+    row.map((s, j) =>
+      '<c r="' + String.fromCharCode(65 + j) + (i + 1) +
+      '" t="inlineStr"><is><t>' + s + "</t></is></c>"
+    ).join("") + "</row>"
+  ).join("");
+  zip.file(
+    path,
+    sheet.replace(
+      /<sheetData>.*<\/sheetData>/s,
+      "<sheetData>" + cells + "</sheetData>",
+    ),
+  );
+  const filtered = await visibleCells(
+    await zip.generateAsync({ type: "nodebuffer" }),
+  );
+  assert.deepEqual(filtered.map(([, ref, value]) => [ref, value]), [
+    ["A1", "뉴"],
+    ["B1", "수량"],
+    ["C1", "지하1층 306"],
+    ["A2", "시장"],
+    ["C2", "도매처"],
+    ["E2", "주소"],
+    ["F2", "메모"],
+    ["A3", "뉴"],
+    ["C3", "상품명"],
+    ["E3", "3층 D09"],
+    ["F3", "정문"],
+    ["A4", "디오트"],
+    ["C4", "드루와"],
+    ["E4", "1층 가48"],
+    ["F4", "후문"],
+  ]);
+});
+
 Deno.test("표와 이미지 혼합, 원본 순서 보존, 숨긴 셀·파일명·사진 메타데이터 제거", async () => {
   const zip = await JSZip.loadAsync(book);
   const path = "xl/worksheets/sheet1.xml",
@@ -179,7 +266,7 @@ Deno.test("표와 이미지 혼합, 원본 순서 보존, 숨긴 셀·파일명�
     path,
     sheet.replace(
       "<sheetData>",
-      '<cols><col min="7" max="7" hidden="1"/></cols><sheetData>',
+      '<cols><col min="3" max="3" hidden="1"/></cols><sheetData>',
     ).replace(
       "</sheetData>",
       '<row r="3" hidden="1"><c r="A3" t="inlineStr"><is><t>HIDDEN_VALUE</t></is></c></row></sheetData>',
@@ -205,13 +292,13 @@ Deno.test("표와 이미지 혼합, 원본 순서 보존, 숨긴 셀·파일명�
   assert.equal(input.content.length, 4);
   const serialized = JSON.stringify(input.content);
   assert(!serialized.includes("HIDDEN_VALUE"));
-  assert(serialized.includes("합성셔츠"));
+  assert(serialized.includes("시험상점"));
   const cellItem = input.content[1];
   assert(cellItem.type === "input_text");
   const { cells } = JSON.parse(cellItem.text) as {
     cells: [string, string, string][];
   };
-  assert(!cells.some(([, address]) => address === "G1" || address === "G2"));
+  assert(!cells.some(([, address]) => address === "C1" || address === "C2"));
   const img = input.content[3];
   assert(img.type === "input_image");
   assert(!Buffer.from(img.image_url.split(",")[1], "base64").includes(note));
@@ -328,14 +415,19 @@ Deno.test("진단은 규격 경로·원인·상태·생성한 ID만 기록하며
   for (
     const [patch, stage, category, path] of [
       [{ [marker]: marker }, "schema", "unexpected_property", "$.rows[]"],
-      [{ quantity: marker }, "schema", "type", "$.rows[].quantity"],
+      [{ vendor: 0 }, "schema", "type", "$.rows[].vendor"],
       [
-        { quantity: null, review: [] },
+        { market: null, vendor: null, address: null },
         "domain",
-        "missing_null_review",
-        "$.rows[].quantity",
+        "empty_vendor_row",
+        "$.rows[]",
       ],
-      [{ quantity: -1 }, "domain", "number_bounds", "$.rows[].quantity"],
+      [
+        { review: [{ field: marker, reason: marker }] },
+        "schema",
+        "enum",
+        "$.rows[].review[].field",
+      ],
       [{ source_id: marker }, "domain", "unknown_source", "$.rows[].source_id"],
     ] as [Record<string, unknown>, string, string, string][]
   ) {
@@ -364,17 +456,21 @@ Deno.test("진단은 규격 경로·원인·상태·생성한 ID만 기록하며
   }
 });
 
-Deno.test("숫자 0과 사유가 있는 null을 구분하고, 메모 없는 미판독 원본에는 기본 메모를 붙인다", async () => {
-  const zero = structuredClone(result);
-  zero.rows[0].quantity = 0;
-  const unknown = structuredClone(result);
-  unknown.rows[0].quantity = null;
-  unknown.rows[0].review.push({
-    field: "quantity",
-    reason: "합성 표에서 수량을 구분할 수 없음",
+Deno.test("상호·호수 원문과 검토 사유를 보존하고 미판독 원본에는 메모를 붙인다", async () => {
+  const store = structuredClone(result);
+  Object.assign(store.rows[0], {
+    market: "뉴",
+    vendor: "드루와",
+    address: "3층 D09",
   });
+  const unknown = structuredClone(result);
+  unknown.rows[0].address = null;
+  unknown.rows[0].review = [{
+    field: "address",
+    reason: "호수 뒷부분이 잘림",
+  }];
   for (
-    const value of [zero, unknown, {
+    const value of [store, unknown, {
       ...result,
       rows: [],
       sources: [{ id: "b1-1", notes: ["합성 원본에 행 없음"] }],
@@ -424,18 +520,7 @@ Deno.test("여러 원본 중 일부만 비어도 나머지 결과를 버리지 �
 });
 
 Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 검토 사유를 붙여 돌려준다", async () => {
-  for (
-    const field of [
-      "market",
-      "vendor",
-      "address",
-      "color",
-      "size",
-      "unit_price",
-      "amount",
-      "kind",
-    ]
-  ) {
+  for (const field of ["market", "vendor", "address"]) {
     const changed = structuredClone(result);
     changed.rows[0][field] = null;
     changed.rows[0].review = changed.rows[0].review.filter((
@@ -458,22 +543,45 @@ Deno.test("원본에 없을 수 있는 칸의 null 사유가 빠지면 기본 �
   }
 });
 
-Deno.test("모델이 적은 null 사유는 그대로 두고 중복 사유를 만들지 않는다", async () => {
-  const s = scenario([ok(user), ok(true), ok(message())]);
-  const response = await s.handler(request());
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), result);
+Deno.test("제외된 일곱 항목은 값이 비어 있거나 검토 사유에만 있어도 거부한다", () => {
+  for (
+    const field of [
+      "product",
+      "color",
+      "size",
+      "quantity",
+      "unit_price",
+      "amount",
+      "kind",
+    ]
+  ) {
+    for (
+      const patch of [{ [field]: null }, {
+        review: [{ field, reason: "미기재" }],
+      }]
+    ) {
+      const changed = structuredClone(result);
+      Object.assign(changed.rows[0], patch);
+      assert.throws(() => validated(changed, ["b1-1"]), InvalidResult, field);
+    }
+  }
 });
 
-Deno.test("품명·수량 null의 사유 누락은 계속 계약 위반으로 거부한다", async () => {
-  for (const field of ["product", "quantity"]) {
-    const changed = structuredClone(result);
-    changed.rows[0][field] = null;
-    const s = scenario([ok(user), ok(true), ok(message(changed))]);
-    const response = await s.handler(request());
-    assert.equal(response.status, 502, field);
-    assert.deepEqual(await response.json(), { error: "invalid_result" });
-  }
+Deno.test("같은 도매처가 여러 원본에 반복되어도 각 행과 겹침 근거를 유지한다", async () => {
+  const files = ["b1-1", "b1-2"].map((id) => file(png, "image/png", id));
+  const expected = {
+    version,
+    sources: files.map(({ id }) => ({ id, notes: [] })),
+    rows: files.map(({ id }) => ({
+      ...result.rows[0],
+      source_id: id,
+      review: [{ field: "overlap", reason: "같은 화면의 반복 가능성" }],
+    })),
+  };
+  const s = scenario([ok(user), ok(true), ok(message(expected))]);
+  const response = await s.handler(request({ version, files }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), expected);
 });
 
 Deno.test("기본 제한 시간은 Edge 요청 유휴 한도 150초 안에서 여유 있게 길다", () => {

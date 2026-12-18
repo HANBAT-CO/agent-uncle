@@ -39,7 +39,7 @@ flutter:
     - assets/ui/icons/
     - assets/ui/point/
     - assets/ui/wiki/
-    - supabase/functions/order-summary/contract/v1/
+    - supabase/functions/order-summary/contract/v2/
   fonts:
     - family: Paperlogy
       fonts:

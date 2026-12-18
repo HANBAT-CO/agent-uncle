@@ -1,4 +1,4 @@
-export const version = "order-summary.v1";
+export const version = "order-summary.v2";
 export class SummaryError extends Error {
   constructor(
     readonly status: number,
@@ -13,7 +13,7 @@ export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const base = new URL("./contract/v1/", import.meta.url);
+const base = new URL("./contract/v2/", import.meta.url);
 export const instructions = await Deno.readTextFile(
   new URL("extraction.md", base),
 );
@@ -92,21 +92,10 @@ type Row = Record<string, unknown> & {
   source_id: string;
   review: { field: string; reason: string }[];
 };
-// 시장·도매처·주소·옵션·가격·구분은 원본에 원래 없는 경우가 흔하다. 모델이
-// 사유만 빠뜨렸다고 요청 전체를 버리지 않고 원본 대조가 필요하다는 표시를 붙인다.
-// 품명·수량은 주문의 핵심 값이므로 사유 누락을 계속 계약 위반으로 본다.
+// 단순 누락은 모델이 반복해 설명할 필요가 없다. 모호한 내용에 대한 개별 사유는 보존한다.
 export const missingValueReason = "원본에서 확인되지 않음";
-export const emptySourceNote = "읽을 수 있는 주문 품목을 찾지 못함";
-const optionalFields = new Set([
-  "market",
-  "vendor",
-  "address",
-  "color",
-  "size",
-  "unit_price",
-  "amount",
-  "kind",
-]);
+export const emptySourceNote = "읽을 수 있는 도매처 정보를 찾지 못함";
+const vendorFields = ["market", "vendor", "address"] as const;
 export function validated(value: unknown, ids: string[]) {
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
   validateShape(schema, value, "$");
@@ -122,25 +111,16 @@ export function validated(value: unknown, ids: string[]) {
     if (!ids.includes(row.source_id)) {
       throw new InvalidResult("domain", "unknown_source", "$.rows[].source_id");
     }
-    // validateShape above rejects unknown keys before any key can enter a diagnostic.
-    for (const [key, v] of Object.entries(row)) {
-      if (v === null && !row.review.some((r) => r.field === key)) {
-        if (optionalFields.has(key)) {
-          row.review.push({ field: key, reason: missingValueReason });
-          continue;
-        }
-        throw new InvalidResult(
-          "domain",
-          "missing_null_review",
-          "$.rows[]." + key,
-        );
-      }
-      if (typeof v === "number" && (v < 0 || v > 1e12)) {
-        throw new InvalidResult("domain", "number_bounds", "$.rows[]." + key);
+    if (vendorFields.every((field) => row[field] === null)) {
+      throw new InvalidResult("domain", "empty_vendor_row", "$.rows[]");
+    }
+    for (const field of vendorFields) {
+      if (row[field] === null && !row.review.some((r) => r.field === field)) {
+        row.review.push({ field, reason: missingValueReason });
       }
     }
   }
-  // 품목을 못 찾은 원본에 메모가 없다고 다른 원본의 결과까지 버리지 않는다.
+  // 한 원본에 도매처가 없어도 나머지 원본의 결과는 유지한다.
   for (const source of sources) {
     if (!source.notes.length && !rows.some((r) => r.source_id === source.id)) {
       source.notes.push(emptySourceNote);

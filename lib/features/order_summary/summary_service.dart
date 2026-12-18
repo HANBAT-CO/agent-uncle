@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show kDebugMode, kIsWeb, defaultTargetPlatform, TargetPlatform;
 import '../../core/media/native_gallery_batch.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
@@ -145,7 +145,43 @@ class ProjectSummaryTransport implements SummaryTransport {
   }
 
   @override
-  Future<Object?> extract(List<OrderFile> files) async {
+  Future<Object?> extract(List<OrderFile> files) => _extract(files);
+
+  Future<OrderSummary> extractTerraReview(
+    List<OrderFile> files,
+    String receipt,
+  ) async {
+    if (!kDebugMode ||
+        !const bool.fromEnvironment('AGENT_UNCLE_TRANSFORMER_TERRA_REVIEW') ||
+        files.isEmpty ||
+        files.length > 2 ||
+        files.any(
+          (file) =>
+              file.bytes == null ||
+              (file.mime != 'image/png' && file.mime != 'image/jpeg'),
+        ) ||
+        !RegExp(r'^[A-Za-z0-9_-]{1,768}\.[0-9a-f]{64}$').hasMatch(receipt)) {
+      throw const SummaryFailure('사용 가능한 Terra 개발 검토가 없어요.');
+    }
+    try {
+      final result = await _extract(
+        files,
+        terraReceipt: receipt,
+      ).timeout(summaryRequestTimeout);
+      return await OrderSummary.parse(
+        result,
+        files.map((file) => file.id).toList(),
+      );
+    } on TimeoutException {
+      cancel();
+      throw const SummaryFailure('Terra 검토 시간이 초과됐어요. 자동으로 다시 보내지 않아요.');
+    }
+  }
+
+  Future<Object?> _extract(
+    List<OrderFile> files, {
+    String? terraReceipt,
+  }) async {
     cancel();
     final attempt = _generation;
     if (project.scheme != 'https' ||
@@ -163,12 +199,20 @@ class ProjectSummaryTransport implements SummaryTransport {
     _client = client;
     try {
       final request =
-          http.Request('POST', project.resolve('/functions/v1/order-summary'))
+          http.Request(
+              'POST',
+              project.resolve(
+                terraReceipt == null
+                    ? '/functions/v1/order-summary'
+                    : '/functions/v1/transformer-terra-review',
+              ),
+            )
             ..followRedirects = false
             ..headers.addAll({
               'content-type': 'application/json',
               'apikey': publishableKey,
               'authorization': 'Bearer $token',
+              'x-transformer-review-receipt': ?terraReceipt,
             })
             ..body = jsonEncode({
               'version': contractVersion,
@@ -198,6 +242,11 @@ class ProjectSummaryTransport implements SummaryTransport {
         }
         final code = body is Map ? body['error'] ?? body['code'] : null;
         final message = switch ((response.statusCode, code)) {
+          (403, 'review_forbidden') ||
+          (403, 'review_receipt') => '이 계정 또는 사진은 Terra 검토 대상으로 승인되지 않았어요.',
+          (429, 'review_budget_exhausted') =>
+            '이 Terra 검토는 이미 실행했거나 한도 2회에 도달했어요.',
+          (503, 'review_disabled') => 'Terra 개발 검토 서버가 켜져 있지 않아요.',
           (401, _) || (403, _) => '로그인 세션이 만료됐어요. 다시 로그인해 주세요.',
           (404, 'NOT_FOUND') => '서버에서 주문서 분석 기능을 찾을 수 없어요. 관리자에게 문의해 주세요.',
           (429, _) => '요청이 많아요. 잠시 후 다시 시도해 주세요.',
@@ -218,6 +267,16 @@ class ProjectSummaryTransport implements SummaryTransport {
               ? body['source']
               : null,
         );
+      }
+      if (terraReceipt != null) {
+        if (body is! Map ||
+            body.length != 3 ||
+            body['version'] != 'transformer-terra-review.v1' ||
+            body['review_only'] != true ||
+            body['summary'] is! Map) {
+          throw const SummaryFailure('Terra 검토 응답의 안전 표시를 확인할 수 없어요.');
+        }
+        body = body['summary'];
       }
       if (body is! Map || body['version'] != contractVersion) {
         throw const SummaryFailure('서버 응답의 주문서 규격을 확인할 수 없어요.');

@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:agent_uncle/core/ui/app_ui.dart';
 import '../../local/presentation/common.dart' show ActionButton;
 import '../auth/data/summary_account.dart';
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'account_settings.dart';
 import 'import_dialog.dart';
 import 'order_candidate.dart';
 import 'summary_service.dart';
 import 'summary_style.dart';
+import 'transformer_photo_transport.dart';
+import 'transformer_review_panel.dart';
 
 class OrderSummaryApp extends StatelessWidget {
   const OrderSummaryApp({
@@ -91,6 +94,22 @@ class _SummaryHome extends StatefulWidget {
 
 class _SummaryHomeState extends State<_SummaryHome> {
   late final service = widget.transport;
+  bool get releasePilot =>
+      !kIsWeb &&
+      TransformerPhotoTransport.releasePilot &&
+      service is ProjectSummaryTransport;
+  Future<OrderSummary> Function(List<OrderFile>, String)? get terraPreview {
+    if (const bool.fromEnvironment('AGENT_UNCLE_TRANSFORMER_TERRA_REVIEW') &&
+        TransformerPhotoTransport.usesPrivateServer) {
+      return TransformerPhotoTransport.reviewInPrivateTerra;
+    }
+    final transport = service;
+    return const bool.fromEnvironment('AGENT_UNCLE_TRANSFORMER_TERRA_REVIEW') &&
+            transport is ProjectSummaryTransport
+        ? transport.extractTerraReview
+        : null;
+  }
+
   late final history = widget.history ?? SummaryHistory();
   DateTime day = DateUtils.dateOnly(DateTime.now());
   final closedMarkets = <String>{};
@@ -100,7 +119,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) open();
+      if (mounted && !releasePilot) open();
     });
   }
 
@@ -399,17 +418,44 @@ class _SummaryHomeState extends State<_SummaryHome> {
                     ),
                   ),
                   const SizedBox(height: 4),
+                  if (releasePilot)
+                    TransformerReviewPanel(
+                      pickPhotos: widget.picker,
+                      privateServer: true,
+                      automaticTerra: true,
+                      analyze: (photos) =>
+                          TransformerPhotoTransport.analyzeReleasePilot(
+                            photos,
+                            (service as ProjectSummaryTransport).accessToken,
+                          ),
+                      terraPreview: (photos, receipt) =>
+                          TransformerPhotoTransport.reviewReleasePilot(
+                            photos,
+                            receipt,
+                            (service as ProjectSummaryTransport).accessToken,
+                          ),
+                    )
+                  else if (kDebugMode &&
+                      !kIsWeb &&
+                      const bool.fromEnvironment(
+                        'AGENT_UNCLE_TRANSFORMER_REVIEW',
+                      ))
+                    TransformerReviewPanel(
+                      pickPhotos: widget.picker,
+                      terraPreview: terraPreview,
+                    ),
                   if (widget.onReview != null && groups.isNotEmpty)
                     ActionButton(
                       '사입 요청 검토',
                       onPressed: () => widget.onReview!(daily),
                     ),
-                  SummaryButton(
-                    daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
-                    icon: artwork('result_add'),
-                    fill: true,
-                    onTap: open,
-                  ),
+                  if (!releasePilot)
+                    SummaryButton(
+                      daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
+                      icon: artwork('result_add'),
+                      fill: true,
+                      onTap: open,
+                    ),
                 ],
               ),
             ),

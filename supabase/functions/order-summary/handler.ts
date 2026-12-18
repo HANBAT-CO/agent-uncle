@@ -11,6 +11,16 @@ import {
 } from "./contract.ts";
 
 type Config = { projectUrl: string; publicKey: string; openaiKey: string };
+// Model selection is fixed by the server entrypoint, never by the HTTP body.
+export const terraReviewModel = "gpt-6.1-terra";
+type TerraReviewStage = {
+  operatorId: string;
+  beforeProvider: (
+    request: Request,
+    files: unknown,
+    signal: AbortSignal,
+  ) => Promise<void>;
+};
 export const model = "gpt-5.4-mini-2026-03-17";
 // 사진 여러 장과 긴 구조화 출력은 25초를 넘겨 504가 났다 (2026-12-04 운영).
 // Supabase Edge 요청 유휴 한도 150초 안에서 오류 응답을 보낼 여유를 남긴다.
@@ -146,6 +156,7 @@ export function summaryHandler(
   deadlineMs = defaultDeadlineMs,
   reportInvalid: (entry: ResultDiagnostic) => void = (entry) =>
     console.warn(JSON.stringify(entry)),
+  terraReview?: TerraReviewStage,
 ) {
   return async (request: Request): Promise<Response> => {
     if (request.method === "OPTIONS") {
@@ -183,6 +194,9 @@ export function summaryHandler(
         !/^[0-9a-f-]{36}$/i.test(user.id) ||
         user.role !== "authenticated" || user.is_anonymous === true
       ) throw new SummaryError(401, "auth");
+      if (terraReview && user.id !== terraReview.operatorId) {
+        throw new SummaryError(403, "review_forbidden");
+      }
 
       if (
         request.headers.get("content-type")?.split(";")[0].trim() !==
@@ -194,20 +208,22 @@ export function summaryHandler(
       if (Number(request.headers.get("content-length")) > max) {
         throw new SummaryError(413, "too_large");
       }
-      const quota = await send(
-        new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
-        {
-          method: "POST",
-          headers: { ...authHeaders, "content-type": "application/json" },
-          body: "{}",
-          redirect: "error",
-          signal,
-        },
-      );
-      if (!quota.ok) throw new SummaryError(503, "unavailable");
-      const allowed = await jsonOf(quota, 64);
-      if (allowed === false) throw new SummaryError(429, "rate_limited");
-      if (allowed !== true) throw new SummaryError(503, "unavailable");
+      if (!terraReview) {
+        const quota = await send(
+          new URL("/rest/v1/rpc/order_summary_take_slot_v1", config.projectUrl),
+          {
+            method: "POST",
+            headers: { ...authHeaders, "content-type": "application/json" },
+            body: "{}",
+            redirect: "error",
+            signal,
+          },
+        );
+        if (!quota.ok) throw new SummaryError(503, "unavailable");
+        const allowed = await jsonOf(quota, 64);
+        if (allowed === false) throw new SummaryError(429, "rate_limited");
+        if (allowed !== true) throw new SummaryError(503, "unavailable");
+      }
 
       let packet: unknown;
       try {
@@ -227,6 +243,9 @@ export function summaryHandler(
         throw new SummaryError(400, "input");
       }
       const { ids, content } = await modelInput(packet.files);
+      if (terraReview) {
+        await terraReview.beforeProvider(request, packet.files, signal);
+      }
       signal.throwIfAborted();
       const upstream = await send("https://api.openai.com/v1/responses", {
         method: "POST",
@@ -237,7 +256,8 @@ export function summaryHandler(
           authorization: "Bearer " + config.openaiKey,
         },
         body: JSON.stringify({
-          model,
+          model: terraReview ? terraReviewModel : model,
+          ...(terraReview ? { reasoning: { effort: "low" } } : {}),
           store: false,
           instructions,
           input: [{ role: "user", content }],
@@ -297,7 +317,17 @@ export function summaryHandler(
       if (record(result) && result.version !== version) {
         throw new SummaryError(502, "version_mismatch");
       }
-      return reply(200, validated(result, ids));
+      const summary = validated(result, ids);
+      return reply(
+        200,
+        terraReview
+          ? {
+            version: "transformer-terra-review.v1",
+            review_only: true,
+            summary,
+          }
+          : summary,
+      );
     } catch (e) {
       if (signal.aborted) return reply(504, { error: "timeout" });
       const diagnosed = (

@@ -1,0 +1,63 @@
+{
+  "approval": false,
+  "confirmation": false,
+  "execution": "deny",
+  "manual_reviews": [
+    {
+      "approval": false,
+      "box": [
+        11,
+        165,
+        200,
+        190
+      ],
+      "columns": [
+        11,
+        100,
+        200,
+        134
+      ],
+      "confirmation": false,
+      "execution": "deny",
+      "header": [
+        11,
+        10,
+        200,
+        30
+      ],
+      "page": 1,
+      "positive": false,
+      "purpose": "structured_manual_review",
+      "request": "unconfirmed",
+      "source": "synthetic_transport_only",
+      "task": "P",
+      "title": [
+        11,
+        50,
+        200,
+        78
+      ]
+    }
+  ],
+  "positions": [
+    {
+      "approval": false,
+      "boxes": [
+        [
+          11,
+          165,
+          200,
+          190
+        ]
+      ],
+      "confirmation": false,
+      "execution": "deny",
+      "page": 0,
+      "positive": false,
+      "purpose": "position_only",
+      "request": "unverified"
+    }
+  ],
+  "positive": false,
+  "version": 1
+}

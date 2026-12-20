@@ -9,6 +9,7 @@ import 'package:agent_uncle/features/order_summary/summary_service.dart';
 import 'package:agent_uncle/features/order_summary/summary_terms.dart';
 import 'package:agent_uncle/local/app_services.dart';
 import 'package:agent_uncle/local/presentation/capture_review.dart';
+import 'package:agent_uncle/local/presentation/common.dart' show Choices, Field;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
@@ -213,6 +214,124 @@ void main() {
       await drainClose(t, data.store.close());
     }
   });
+
+  for (final (scenario, expected) in [
+    ('기존 호수 유지', '1-10'),
+    ('후보 선택 후 취소하고 다시 선택', 'i-10'),
+    ('기존 값 복원 후 직접 수정', 'B-12'),
+  ]) {
+    testWidgets('호수 재판독 · $scenario · 확인한 값만 복사한다', (t) async {
+      final data = Fixture();
+      await t.runAsync(() => data.start());
+      final app = AppServices(
+        session: data.session,
+        workspace: data.workspace,
+        attachments: data.attachments,
+      );
+      final bytes = File('test/fixtures/synthetic-order.png').readAsBytesSync();
+      const channel = MethodChannel('agent_uncle/order_photo_ocr');
+      const alternative = ['디오트 3층 i-10 드루와'];
+      final messenger = t.binding.defaultBinaryMessenger;
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(channel, (method) async {
+        calls.add(method.method);
+        if (method.method == 'screenText') {
+          return jsonEncode(page('디오트 3층 1-10 드루와'));
+        }
+        return jsonEncode([
+          [alternative, alternative],
+        ]);
+      });
+      String? clipboard;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      Future<void> tap(Finder finder) async {
+        await t.ensureVisible(finder);
+        await t.tap(finder);
+        await settle(t);
+      }
+
+      String unit() => t
+          .widget<Field>(
+            find.byWidgetPredicate((w) => w is Field && w.label == '호수'),
+          )
+          .controller
+          .text;
+
+      try {
+        await t.pumpWidget(
+          AppScope(
+            services: app,
+            child: branded(
+              CaptureReview(
+                session: app.summaryHistory,
+                store: app.personalTerms,
+                picker: (_, count, remaining) async => [
+                  XFile.fromData(bytes, name: 'order.png', path: 'order.png'),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tapButton(t, '캡처 선택');
+        expect(calls, ['screenText', 'rereadUnits']);
+        expect(find.textContaining('1-10 · 수정 후보 i-10'), findsOneWidget);
+        final row = find.byKey(const ValueKey('capture-row-0'));
+        final candidate = find.text('수정 후보 i-10 (소문자 아이)');
+        final original = find.text('기존 호수 1-10 (숫자 1)');
+        await tap(row);
+        expect(unit(), '1-10');
+        expect(candidate, findsOneWidget);
+        expect(original, findsOneWidget);
+        if (expected != '1-10') {
+          await tap(candidate);
+          expect(unit(), 'i-10');
+          if (expected == 'i-10') {
+            expect(await t.binding.handlePopRoute(), isTrue);
+            await settle(t);
+            expect(find.text('확인한 1건 복사'), findsNothing);
+            await tap(row);
+            expect(unit(), '1-10');
+            await tap(candidate);
+          } else {
+            await tap(original);
+            expect(unit(), '1-10');
+            await enter(t, '호수', expected);
+            expect(t.widget<Choices>(find.byType(Choices)).value, isEmpty);
+          }
+        }
+        await tapButton(t, '이번 주문만 확인');
+        expect(find.textContaining('드루와 · 확인함'), findsOneWidget);
+        expect(find.textContaining('수정 후보'), findsNothing);
+        expect(clipboard, isNull);
+        await tapButton(t, '확인한 1건 복사');
+        expect(clipboard, '디오트 3층 $expected 드루와');
+        await tap(row);
+        expect(unit(), expected);
+        expect(candidate, findsNothing);
+        expect(original, findsNothing);
+        expect(
+          await t.runAsync(
+            () async => (await app.personalTerms!.load()).entries.isEmpty,
+          ),
+          isTrue,
+        );
+      } finally {
+        await t.pumpWidget(const SizedBox.shrink());
+        app.dispose();
+        await drainClose(t, data.store.close());
+      }
+    });
+  }
 
   testWidgets('서버 없이 첫 사진부터 수정하고 후속 결과가 오더라도 보존한다', (t) async {
     final data = Fixture();

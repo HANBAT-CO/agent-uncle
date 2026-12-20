@@ -8,6 +8,16 @@
 
 로컬 경로는 원본과 텍스트를 서버로 보내지 않습니다. 판독 실패 시에도 같은 원칙을 유지합니다. 초안은 화면을 닫을 때 없어지며 주문을 자동으로 전송하지 않습니다. 기존 서버 요약의 사진 결과에도 검증 후 주소가 있는 칸에 한해 기기의 사전을 적용합니다. 서버에 전달하지 않은 개인 규칙으로 서버가 이미 생략한 글자를 복구할 수는 없습니다. 실제 엑셀 파일의 입력 계약은 유지합니다.
 
+## 호수 수정 후보
+
+캡처 목록에서 **호수 확인**이 보이면 주문을 열어 기존 호수와 수정 후보를 비교합니다. 예를 들어 `1-10`을 `i-10`으로 다시 읽었을 때 후보를 눌러 호수 칸에 넣을 수 있습니다. 원래 호수를 유지하거나 직접 입력해도 됩니다. **이번 주문만 확인**을 눌러야 목록에 반영되고 뒤로 가면 선택을 취소합니다. 사전에 자동으로 저장하지 않습니다.
+
+[호수 검토](../../lib/features/order_summary/capture/unit_review.dart)는 상가·도매처명·층·호수가 채워지고 호수의 첫 글자가 `1`, `I`, `i`, `l` 중 하나이며 뒤가 하이픈과 숫자인 경우만 대상으로 합니다. 카톡은 해당 주문의 한 줄, 엑셀 캡처는 해당 호수 셀을 사용합니다. 한 영역이 여러 주문에 연결되면 건너뜁니다.
+
+- 한 장에서 최대 12곳을 기기 안에서 모아 요청합니다. 원래 줄 높이의 20%, 40%만큼 위아래로 범위를 늘려 두 번 읽습니다. 나머지 행은 검토 표시를 유지합니다.
+- 두 결과에 같은 후보가 하나씩 있고 숫자 부분이 앞자리 0까지 동일해야 합니다. 대소문자만 바뀌면 제안하지 않습니다. 호수만 바꾼 사본을 같은 사전으로 다시 해석해 다른 필드, 행 수와 순서가 유지되는지도 확인합니다.
+- 결과가 모호하거나 5초 안에 응답이 오지 않으면 기존 검토 화면을 유지합니다. 별도 서버 호출이나 자동 치환은 없습니다.
+
 ## 판독 순서와 회귀 검사
 
 기기에서 [글자와 위치](../../ios/Runner/OrderTextReader.swift)를 읽고 [캡처 해석기](../../lib/features/order_summary/capture/screens.dart)가 카톡과 표를 분리합니다. 카톡은 주소·상호의 경계와 말풍선 안의 줄을, 표는 열 제목과 같은 줄의 셀을 사용합니다. 11호는 호수로 읽고 11.은 확인 대상으로 남깁니다. 숫자 1과 영문 I가 헷갈릴 때도 추측으로 바꾸지 않습니다.
@@ -15,7 +25,10 @@
 기본 경로는 사전과 규칙으로 동작합니다. [후보 검토 인터페이스](../../lib/features/order_summary/capture/review_advisor.dart)는 실험에서만 명시적으로 주입합니다. 같은 행·같은 주소에서 얻은 2~8개 후보의 이진 특징만 전달하고 응답은 후보 번호 또는 보류만 받습니다. 이름이나 주소를 덮어쓰지 않으며 시간 초과, 범위 밖 번호, 잘못된 응답은 무시합니다. Python 실행 파일과 학습 모델은 앱에 포함하지 않습니다.
 
 ```sh
-flutter test --no-pub test/capture_context_test.dart test/capture_fields_test.dart test/market_catalog_test.dart test/personal_terms_test.dart
+flutter test --no-pub test/capture_context_test.dart test/capture_fields_test.dart test/capture_unit_review_test.dart test/market_catalog_test.dart test/personal_terms_test.dart
+# 한국어 Vision이 지원되는 macOS 13 이상에서 합성 이미지로 검사
+swiftc ios/Runner/OrderTextReader.swift tool/order_ocr/check_unit_regions.swift -o "$TMPDIR/check-unit-regions"
+"$TMPDIR/check-unit-regions"
 deno test --config=supabase/functions/order-summary/deno.json --allow-read=. supabase/functions/order-summary
 dart tool/tds_guard/tds_guard.dart check
 ```

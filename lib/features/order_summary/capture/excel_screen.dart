@@ -40,9 +40,11 @@ final _payment = RegExp(
 
 class _Cell {
   final String text;
+  final int? scanIndex;
   final double x, y, h;
   _Cell(Map<String, dynamic> line)
-    : text = (line['text'] ?? '').toString().trim(),
+    : scanIndex = line['scanIndex'] as int?,
+      text = (line['text'] ?? '').toString().trim(),
       x = _num(line['x']) + _num(line['w']) / 2,
       h = _num(line['h']),
       y = _num(line['y']) + _num(line['h']) / 2;
@@ -157,6 +159,7 @@ bool isExcelScreen(List<Map<String, dynamic>> lines) {
     for (final (j, block) in blocks.indexed) {
       final review = <Map<String, String>>[];
       final result = <String, dynamic>{};
+      int? unitScanIndex;
       bool summary = false;
       for (final k in _labels.keys) {
         final values = cells[block[k]] ?? const <_Cell>[];
@@ -178,6 +181,7 @@ bool isExcelScreen(List<Map<String, dynamic>> lines) {
           });
         } else {
           result[k] = value.text;
+          if (k == 'unit') unitScanIndex = value.scanIndex;
         }
       }
       if (summary ||
@@ -190,6 +194,7 @@ bool isExcelScreen(List<Map<String, dynamic>> lines) {
       }
       rows.add({
         ...result,
+        'unitScanIndex': ?unitScanIndex,
         'source_id': source,
         'review': review,
         'location':

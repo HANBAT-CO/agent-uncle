@@ -5,7 +5,7 @@ import CoreGraphics
 
 @available(iOS 16.0, macOS 13.0, *)
 enum OrderTextReader {
-    enum Failure: Error { case invalidImage, unsupportedLanguage }
+    enum Failure: Error { case invalidImage, invalidRegions, unsupportedLanguage }
     struct Line: Encodable {
         let x, y, w, h: Double
         let text: String
@@ -18,13 +18,15 @@ enum OrderTextReader {
         let scans: [[Line]]
     }
 
-    static func recognize(_ image: CGImage, _ orientation: CGImagePropertyOrientation) throws -> [Line] {
+    static func recognize(_ image: CGImage, _ orientation: CGImagePropertyOrientation,
+                          region: CGRect? = nil) throws -> [Line] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         let languages = try request.supportedRecognitionLanguages()
         guard let korean = languages.first(where: { $0.hasPrefix("ko") }) else { throw Failure.unsupportedLanguage }
         request.recognitionLanguages = [korean] + languages.filter { $0 == "en-US" }
         request.usesLanguageCorrection = false
+        if let region { request.regionOfInterest = region }
         try VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:]).perform([request])
         let lines = (request.results ?? []).compactMap { item -> Line? in
             guard let top = item.topCandidates(1).first else { return nil }
@@ -88,7 +90,7 @@ enum OrderTextReader {
         }
         return chat
     }
-    static func read(_ input: Data) throws -> Page {
+    private static func decode(_ input: Data) throws -> (CGImage, CGImagePropertyOrientation) {
         guard !input.isEmpty, input.count <= 10 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(input as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
@@ -102,6 +104,37 @@ enum OrderTextReader {
         else { throw Failure.invalidImage }
         let orientation = CGImagePropertyOrientation(rawValue:
             (properties[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1) ?? .up
+        return (original, orientation)
+    }
+
+    // 한 줄씩만 다시 읽는다. 실패한 자리도 보존해 다른 주문의 결과가 붙지 않게 한다.
+    static func rereadUnits(_ input: Data, regions: [[String: Double]]) throws -> [[[String]]] {
+        guard regions.count <= 12 else { throw Failure.invalidRegions }
+        guard !regions.isEmpty else { return [] }
+        let (image, orientation) = try decode(input)
+        let bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+        return regions.map { box -> [[String]] in
+            guard let x = box["x"], let y = box["y"], let w = box["w"], let h = box["h"],
+                  x >= 0, y >= 0, w > 0, h > 0, h <= 0.10, x + w <= 1, y + h <= 1
+            else { return [[], []] }
+            // 앱의 왼쪽 위 기준 좌표를 Vision의 왼쪽 아래 기준으로 변환한다.
+            let line = CGRect(x: x, y: 1 - y - h, width: w, height: h)
+            do {
+                return try [0.2, 0.4].map { pad in
+                    let region = line.insetBy(dx: -0.012, dy: -pad * h).intersection(bounds)
+                    return try autoreleasepool {
+                        try recognize(image, orientation, region: region).map(\.text)
+                    }
+                }
+            } catch {
+                return [[], []]
+            }
+        }
+    }
+
+    static func read(_ input: Data) throws -> Page {
+        let (original, orientation) = try decode(input)
+        let width = original.width, height = original.height
         var primary = try recognize(original,orientation)
         guard primary.count <= 2500 else { throw Failure.invalidImage }
         let bubble = try hasBubble(original,&primary,orientation == .up)

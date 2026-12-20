@@ -27,7 +27,9 @@ import ImageIO
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OrderPhotoOCR") {
       let channel = FlutterMethodChannel(name: "agent_uncle/order_photo_ocr", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { [weak self] call, result in
-        guard call.method == "addresses" || call.method == "screenText" else {
+        let reread = call.method == "rereadUnits"
+        let local = call.method == "screenText" || reread
+        guard call.method == "addresses" || local else {
           result(FlutterMethodNotImplemented)
           return
         }
@@ -35,19 +37,25 @@ import ImageIO
         guard let self, #available(iOS 16.0, *),
               let data = (args?["bytes"] as? FlutterStandardTypedData)?.data,
               data.count <= 10 * 1024 * 1024 else {
-          if call.method == "screenText" {
+          if local {
             result(FlutterError(code: "unsupported", message: nil, details: nil))
           } else {
             result([])
           }
           return
         }
-        if call.method == "screenText" {
+        if local {
           // 사용자가 선택한 로컬 검토 전용이다. 서버 힌트와 섞지 않는다.
+          let regions = args?["regions"] as? [[String: Double]] ?? []
           self.orderOCRQueue.async {
             autoreleasepool {
               do {
-                let payload = try JSONEncoder().encode(OrderTextReader.read(data))
+                let payload: Data
+                if reread {
+                  payload = try JSONEncoder().encode(OrderTextReader.rereadUnits(data, regions: regions))
+                } else {
+                  payload = try JSONEncoder().encode(OrderTextReader.read(data))
+                }
                 let text = String(decoding: payload, as: UTF8.self)
                 DispatchQueue.main.async { result(text) }
               } catch {

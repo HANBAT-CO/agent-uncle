@@ -195,6 +195,9 @@ Json _finish(Json row, PersonalTerms terms, {String? heading}) {
       row['unit'] = null;
     } else {
       if (!_legitUnit.hasMatch(unit)) _flag(row, 'address', '호수 표기를 확인해 주세요.');
+      if (RegExp(r'^[1Iil]-\d+').hasMatch(unit)) {
+        _flag(row, 'address', '원문 $unit. 숫자 1과 영문 I, 소문자 l을 확인해 주세요.');
+      }
       row['unit'] = _nonBlank(unit);
     }
   }
@@ -324,8 +327,12 @@ Json parseScreen(
     throw const FormatException('판독 줄 수를 확인해 주세요.');
   }
   final base = scans.first;
-  final lines = base.map((a) => _vote(a, scans.skip(1).toList())).toList()
-    ..sort((a, b) => _cy(a).compareTo(_cy(b)));
+  // 세로 정렬과 표 묶음 처리 후에도 호수를 읽은 원본 영역을 찾을 수 있게 한다.
+  final rest = scans.skip(1).toList();
+  final lines = <Json>[
+    for (final (index, line) in base.indexed)
+      {..._vote(line, rest), 'scanIndex': index},
+  ]..sort((a, b) => _cy(a).compareTo(_cy(b)));
   final notes = <String>{};
   final rows = <Json>[];
   Json result(String kind) {
@@ -383,8 +390,12 @@ Json parseScreen(
     final parts = (raw['address'] as String).split(' ');
     final unit = parts.removeLast();
     final floor = parts.isEmpty ? null : parts.removeLast();
-    final r = <String, dynamic>{...raw, 'floor': floor, 'unit': unit}
-      ..remove('address');
+    final r = <String, dynamic>{
+      ...raw,
+      'floor': floor,
+      'unit': unit,
+      'unitScanIndex': original['scanIndex'],
+    }..remove('address');
     if (r.remove('holdUnit') == true) r['unit'] = null;
     if (parts.isNotEmpty) {
       _flag(r, 'address', '원문의 ${parts.join(" ")} 표기와 호수를 함께 확인해 주세요.');

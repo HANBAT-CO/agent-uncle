@@ -157,8 +157,11 @@ class _CaptureReviewState extends State<CaptureReview> {
         itemBuilder: (_, i) {
           if (i < items.length) return items[i];
           final index = i - items.length, row = rows[index];
+          final suggested = row['suggestedUnit'] as String?;
           final state = row['confirmed'] == true
               ? '확인함'
+              : suggested != null
+              ? '호수 확인'
               : (row['review'] as List).isEmpty
               ? '검토 전'
               : '보완 필요';
@@ -172,6 +175,7 @@ class _CaptureReviewState extends State<CaptureReview> {
               row['building'],
               row['floor'] ?? '층수 미확인',
               row['unit'] ?? '호수 미확인',
+              if (suggested != null) '· 수정 후보 $suggested',
             ].whereType<String>().join(' '),
             onTap: () => edit(index),
           );
@@ -216,14 +220,44 @@ class _CorrectState extends State<_Correct> {
       setState(() => warning = '호수를 다시 확인해 주세요.');
       return;
     }
-    Navigator.of(
-      context,
-    ).pop(<String, dynamic>{...widget.row, ...values, 'confirmed': true});
+    Navigator.of(context).pop(
+      <String, dynamic>{...widget.row, ...values, 'confirmed': true}
+        ..remove('suggestedUnit'),
+    );
+  }
+
+  Widget unitChoices(String original, String suggested) {
+    String describe(String unit) => switch (unit.split('-').first) {
+      '1' => '$unit (숫자 1)',
+      'i' => '$unit (소문자 아이)',
+      'I' => '$unit (대문자 아이)',
+      'l' => '$unit (소문자 엘)',
+      _ => unit,
+    };
+    final labels = {
+      original: '기존 호수 ${describe(original)}',
+      suggested: '수정 후보 ${describe(suggested)}',
+    };
+    final controller = fields['unit']!;
+    return ValueListenableBuilder(
+      valueListenable: controller,
+      builder: (_, value, _) => Choices(
+        stacked: true,
+        options: labels.values.toList(),
+        value: labels[value.text] ?? '',
+        onChanged: (choice) {
+          controller.text = choice == labels[suggested] ? suggested : original;
+          if (warning != null) setState(() => warning = null);
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final r = widget.row;
+    final original = r['unit'] as String?;
+    final suggested = r['suggestedUnit'] as String?;
     final choices =
         (r['marketChoices'] as List?)?.cast<String>() ?? const <String>[];
     return PageFrame(
@@ -250,6 +284,8 @@ class _CorrectState extends State<_Correct> {
               stacked: true,
               onChanged: (value) => setState(() => entry.value.text = value),
             ),
+          if (entry.key == 'unit' && original != null && suggested != null)
+            unitChoices(original, suggested),
         ],
         if (warning != null) Info(warning!, error: true),
         ActionButton('이번 주문만 확인', onPressed: confirmRow),

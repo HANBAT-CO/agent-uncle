@@ -247,8 +247,6 @@ class AddressReader {
             final proposed = unit[0] + unit.substring(1).replaceAll('O', '0');
             flag('address', '원문 $unit, 제안 $proposed. 영문 O와 숫자 0을 확인해 주세요.');
             unit = proposed;
-          } else if (RegExp(r'^[1Iil]-\d+').hasMatch(unit)) {
-            flag('address', '원문 $unit. 숫자 1과 영문 I를 확인해 주세요.');
           }
           if (_cut.hasMatch(tail) || RegExp(r'입고|내일|재주문|는낼').hasMatch(tail)) {
             flag('source', '오늘 방문할 곳인지 원문을 확인해 주세요.');

@@ -33,7 +33,7 @@ Future<void> _choosePaymentMode(
 }
 
 void main() {
-  testWidgets('작은 화면의 업무 제목 옆 사입하기 버튼으로 주문 작성을 연다', (tester) async {
+  testWidgets('작은 화면의 업무 검색 아래 직접 사입 입력으로 주문 작성을 연다', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(320, 844);
     addTearDown(tester.view.reset);
@@ -65,9 +65,14 @@ void main() {
     );
     await settle(tester);
     expect(find.text('삼촌한테 사입하기'), findsNothing);
-    final purchase = find.widgetWithText(TdsButton, '사입하기');
+    final purchase = find.widgetWithText(TdsButton, '직접 사입 입력');
     expect(purchase, findsOneWidget);
-    expect(tester.getTopLeft(purchase).dy, lessThan(100));
+    final search = find.byType(AppSearchField);
+    expect(search, findsOneWidget);
+    final gap =
+        tester.getTopLeft(purchase).dy - tester.getBottomLeft(search).dy;
+    expect(gap, inInclusiveRange(0, 100));
+    expect(tester.getBottomLeft(purchase).dy, lessThan(844));
     expect(find.byType(RetailerOrdersSection), findsOneWidget);
     expect(find.text('사입 내역'), findsNothing);
     expect(find.text('새로 작성'), findsNothing);

@@ -11,6 +11,9 @@ import 'account_settings.dart';
 import 'import_dialog.dart';
 import 'order_candidate.dart';
 import 'summary_service.dart';
+import 'personal_term_store.dart';
+import 'personal_terms.dart';
+import 'summary_terms.dart';
 import 'summary_style.dart';
 
 class OrderSummaryApp extends StatelessWidget {
@@ -20,6 +23,7 @@ class OrderSummaryApp extends StatelessWidget {
     this.signOut,
     this.account,
     this.history,
+    this.terms,
     this.onClose,
     this.initialSource,
     this.autoOpen = true,
@@ -28,6 +32,7 @@ class OrderSummaryApp extends StatelessWidget {
     super.key,
   });
   final SummaryHistory? history;
+  final PersonalTermStore? terms;
   final VoidCallback? onClose;
   final OrderInputSource? initialSource;
   final bool autoOpen;
@@ -45,6 +50,7 @@ class OrderSummaryApp extends StatelessWidget {
       signOut: signOut,
       account: account,
       history: history,
+      terms: terms,
       onClose: onClose,
       initialSource: initialSource,
       autoOpen: autoOpen,
@@ -84,6 +90,7 @@ class _SummaryHome extends StatefulWidget {
     this.signOut,
     this.account,
     this.history,
+    this.terms,
     this.onClose,
     this.initialSource,
     required this.autoOpen,
@@ -91,6 +98,7 @@ class _SummaryHome extends StatefulWidget {
     this.onReview,
   });
   final SummaryHistory? history;
+  final PersonalTermStore? terms;
   final VoidCallback? onClose;
   final OrderInputSource? initialSource;
   final bool autoOpen;
@@ -157,11 +165,19 @@ class _SummaryHomeState extends State<_SummaryHome> {
       ),
     );
     if (!mounted) return;
-    showing = false;
     if (summary != null && !history.containsJob(summary)) {
+      var terms = const PersonalTerms();
+      try {
+        terms = await widget.terms?.load() ?? terms;
+      } catch (_) {
+        // 사전이 잠기면 개인 규칙을 적용하지 않는다. 다른 계정의 규칙을 재사용하지 않는다.
+      }
+      if (!mounted) return;
+      applySummaryTerms(summary, terms);
       setState(() => history.record(submittedDay, summary, DateTime.now()));
       if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
     }
+    showing = false;
   }
 
   void changeDay(DateTime next) => setState(() {

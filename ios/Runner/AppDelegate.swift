@@ -27,13 +27,45 @@ import ImageIO
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OrderPhotoOCR") {
       let channel = FlutterMethodChannel(name: "agent_uncle/order_photo_ocr", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { [weak self] call, result in
-        guard call.method == "addresses" else { result(FlutterMethodNotImplemented); return }
+        guard call.method == "addresses" || call.method == "screenText" else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        let args = call.arguments as? [String: Any]
         guard let self, #available(iOS 16.0, *),
-              let data = (call.arguments as? FlutterStandardTypedData)?.data,
-              data.count <= 10 * 1024 * 1024 else { result([]); return }
+              let data = (args?["bytes"] as? FlutterStandardTypedData)?.data,
+              data.count <= 10 * 1024 * 1024 else {
+          if call.method == "screenText" {
+            result(FlutterError(code: "unsupported", message: nil, details: nil))
+          } else {
+            result([])
+          }
+          return
+        }
+        if call.method == "screenText" {
+          // 사용자가 선택한 로컬 검토 전용이다. 서버 힌트와 섞지 않는다.
+          self.orderOCRQueue.async {
+            autoreleasepool {
+              do {
+                let payload = try JSONEncoder().encode(OrderTextReader.read(data))
+                let text = String(decoding: payload, as: UTF8.self)
+                DispatchQueue.main.async { result(text) }
+              } catch {
+                DispatchQueue.main.async {
+                  result(FlutterError(code: "image", message: nil, details: nil))
+                }
+              }
+            }
+          }
+          return
+        }
+        guard let catalog = args?["catalog"] as? [String], !catalog.isEmpty else {
+          result([])
+          return
+        }
         let expires = DispatchTime.now() + .milliseconds(1800)
         self.orderOCRQueue.async {
-          let hints = DispatchTime.now() < expires ? Self.orderPhotoAddresses(data) : []
+          let hints = DispatchTime.now() < expires ? Self.orderPhotoAddresses(data, catalog) : []
           DispatchQueue.main.async { result(hints) }
         }
       }
@@ -97,7 +129,7 @@ import ImageIO
   // Keep raw OCR entirely on-device. Only high-confidence address tokens and
   // quantized positions leave the native layer; no file identity is consumed.
   @available(iOS 16.0, *)
-  private static func orderPhotoAddresses(_ data: Data) -> [[String: Any]] {
+  private static func orderPhotoAddresses(_ data: Data, _ catalog: [String]) -> [[String: Any]] {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
           (props[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
@@ -120,15 +152,13 @@ import ImageIO
     request.usesLanguageCorrection = false
     do { try VNImageRequestHandler(cgImage: image, options: [:]).perform([request]) }
     catch { return [] }
-    let catalog = ["APM", "누죤", "뉴존", "청평화", "남평화", "동평화", "제평",
-                   "제일평화", "광희", "디오트", "벨포스트", "테크노", "아트프라자",
-                   "디자이너클럽", "스튜디오W"]
     var output: [[String: Any]] = []
     for line in (request.results ?? []).sorted(by: { $0.boundingBox.midY > $1.boundingBox.midY }) {
       guard output.count < 32, line.boundingBox.minY > 0.04, line.boundingBox.maxY < 0.97,
             let candidate = line.topCandidates(1).first, candidate.confidence >= 0.86 else { continue }
       let text = candidate.string.precomposedStringWithCompatibilityMapping.uppercased()
-      guard catalog.contains(where: { text.contains($0) }),
+      let compact = text.filter { !$0.isWhitespace }
+      guard catalog.contains(where: { compact.contains($0) }),
             ["대납", "픽업", "반품", "교환", "취소", "방문", "추가"].contains(where: { text.contains($0) }) else { continue }
       // Multi-address lines are left to the existing image model path.
       let hits = pattern.matches(in: text, range: NSRange(text.startIndex..., in: text))

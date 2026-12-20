@@ -1,38 +1,19 @@
-// 기존 시장 표기에 대한 별칭만 정규화한다. 점포나 팀 구역을 생성하지 않는다.
-const groups = {
-  "누죤": ["뉴", "누존", "뉴존", "누죤패션몰", "누존패션몰", "NUZZON"],
-  "청평화": ["청", "CPH", "CPH(청평화)", "청평화시장"],
-  "남평화": ["남평", "NPH", "NPH(남평화)", "남평화시장"],
-  "동평화": ["동평", "동평화시장"],
-  "제일평화": ["제", "제평", "재평", "제일평화시장"],
-  "광희": ["광", "광희시장"],
-  "아트프라자": ["아", "아트", "아트플라자"],
-  "스튜디오W": ["스튜디오", "STUDIO W", "더블유(W)상가"],
-  "디오트": ["디오뜨", "THE OT"],
-  "디자이너클럽": ["디자이너크럽", "DESIGNER CLUB"],
-  "APM": [],
-  "APM LUXE": ["APM 럭스", "APM LUX"],
-  "APM PLACE": ["APM 플레이스"],
-  "벨포스트": [],
-  "테크노": ["테크노상가"],
-  "동대문신발상가": ["신발상가", "동대문 신발상가"],
-} as const;
-const key = (text: string) =>
-  text.normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
-const aliases = new Map<string, string>();
-for (const [canonical, variants] of Object.entries(groups)) {
-  for (const name of [canonical, ...variants]) {
-    aliases.set(key(name), canonical);
-  }
-}
-export const marketVocabulary = Object.entries(groups)
+import {
+  orderMarketAliases,
+  orderMarketKey,
+  orderReviewAliases,
+  resolveOrderMarket,
+  retailMarkets,
+} from "./market_catalog.ts";
+
+export const marketVocabulary = Object.entries(orderMarketAliases)
   .map(([canonical, names]) =>
     names.length ? canonical + " = " + names.join(", ") : canonical
   ).join("\n");
 
 // 전체 주소 형태에만 적용한다. 하이픈이 없어 한 덩이로 붙은 숫자는 분리하지 않는다.
 const shopAddress =
-  /^(?:(?<building>신관|본관|[A-Z]동)\s*)?(?:(?<basement>B|지하|지)\s*(?<below>[0-9]+)(?![0-9])\s*층?|(?<floor>[0-9]+)(?![0-9])\s*층?)\s*[- ]?\s*(?:(?<annex>신관|본관)\s*)?(?<unit>[A-Z가-힣]?\s*-?\s*[0-9]+)\s*호?$/iu;
+  /^(?:(?<building>신관|본관|[A-Z]동)\s*)?(?:(?<basement>B|지하|지)\s*(?<below>[0-9]+)(?![0-9])\s*(?:층|F(?=\s))?|(?<floor>[0-9]+)(?![0-9])\s*(?:층|F(?=\s))?)\s*[- ]?\s*(?:(?<annex>신관|본관)\s*)?(?<unit>[A-Z가-힣]?\s*-?\s*[0-9]+)\s*호?$/iu;
 const normalizedSpaces = (value: string) =>
   value.normalize("NFKC").replace(/[–—−‐‑]/gu, "-").trim();
 function parsedAddress(address: string) {
@@ -65,19 +46,24 @@ function parsedAddress(address: string) {
 }
 
 export function resolvePhotoMarket(market: string, address: unknown) {
-  const token = key(market);
-  if (["디", "평", "w", "ddp", "테"].includes(token)) return null;
-  const canonical = aliases.get(token);
+  if (typeof address !== "string") return null;
+  const hasBooth = !!parsedAddress(address);
+  if (!hasBooth && !/^[A-Z가-힣]?[0-9]{1,5}호$/iu.test(address.trim())) {
+    return null;
+  }
+  return resolveOrderMarket(market, hasBooth);
+}
+
+export function reviewRetailMarket(
+  market: unknown,
+  review: { field: string; reason: string }[],
+) {
   if (
-    !canonical || typeof address !== "string" ||
-    (!parsedAddress(address) &&
-      !/^[A-Z가-힣]?[0-9]{1,5}호$/iu.test(address.trim()))
-  ) return null;
-  if (
-    token.length === 1 &&
-    (typeof address !== "string" || !parsedAddress(address))
-  ) return null;
-  return canonical;
+    retailMarkets.some((name) => name === market) &&
+    !review.some((issue) => issue.field === "market")
+  ) {
+    review.push({ field: "market", reason: "소매 시설 방문 대상 확인 필요" });
+  }
 }
 
 export function normalizePhotoShopAddress(address: string) {
@@ -90,7 +76,7 @@ export function splitCompactPhotoAddress(address: string) {
   for (let i = text.length - 1; i > 0; i--) {
     const token = text.slice(0, i).trim();
     const rest = text.slice(i).trim();
-    if (!aliases.has(key(token))) continue;
+    if (!resolveOrderMarket(token, true)) continue;
     const normalized = parsedAddress(rest);
     if (normalized) return { token, address: normalized };
   }
@@ -174,10 +160,11 @@ export function photoBoothEvidence(value: string): string[] {
 }
 
 export function isCatalogAlias(value: string) {
-  return aliases.has(key(value));
+  return !!resolveOrderMarket(value, true) ||
+    Object.hasOwn(orderReviewAliases, orderMarketKey(value));
 }
 
 /** Canonical market for context envelopes: catalogue only, verified booth. */
 export function isCatalogPhotoMarket(market: string, address: string) {
-  return parsedAddress(address) ? aliases.get(key(market)) ?? null : null;
+  return parsedAddress(address) ? resolveOrderMarket(market, true) : null;
 }

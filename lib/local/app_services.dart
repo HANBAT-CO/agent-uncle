@@ -7,7 +7,9 @@ import 'data/local_workspace.dart';
 import 'domain/models.dart';
 import 'domain/payments.dart';
 import '../remote/push_notifications.dart';
+import '../remote/remote_session.dart';
 import '../features/order_summary/order_candidate.dart';
+import '../features/order_summary/personal_term_store.dart';
 import '../features/order_summary/summary_service.dart';
 
 class AppServices extends ChangeNotifier {
@@ -40,6 +42,34 @@ class AppServices extends ChangeNotifier {
   String? _owner;
   SummaryHistory _history = SummaryHistory();
   SummaryHistory get summaryHistory => _history;
+
+  PersonalTermStore? get personalTerms {
+    final user = session.current;
+    if (user == null || user.b('deletionPending')) return null;
+    Database? activeDatabase() => switch (session) {
+      LocalSessionRepository(:final store) => store.database,
+      RemoteSessionRepository(:final store)
+          when store.canAccessPersonalTerms(user.id) =>
+        store.device,
+      _ => null,
+    };
+    final db = activeDatabase();
+    if (db == null) return null;
+    final history = _history;
+    return PersonalTermStore(
+      db,
+      owner: user.id,
+      remote: session.isRemote,
+      isCurrent: () {
+        final current = session.current;
+        return identical(history, _history) &&
+            identical(activeDatabase(), db) &&
+            current != null &&
+            current.id == user.id &&
+            !current.b('deletionPending');
+      },
+    );
+  }
 
   void _sessionChanged() {
     final current = session.current;

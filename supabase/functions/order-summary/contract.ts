@@ -1,6 +1,7 @@
 import { extraction, resultSchema } from "./contract_assets.ts";
 import {
   businessLabel,
+  isOrderProse,
   photoMessagesShape,
   resolveMessages,
   type TargetLineDetail,
@@ -11,6 +12,7 @@ import {
   normalizePhotoShopAddress,
   photoBoothEvidence,
   resolvePhotoMarket,
+  reviewRetailMarket,
   splitCompactPhotoAddress,
   splitExplicitPhotoOperations,
   splitPhotoStalls,
@@ -32,7 +34,11 @@ export function record(value: unknown): value is Record<string, unknown> {
 }
 
 export const instructions = extraction +
-  "\n\n## 동대문 상가 기준 표기 (왼쪽만 반환)\n" + marketVocabulary;
+  "\n\n## 동대문 상가 기준 표기\n" +
+  "rows.market은 왼쪽 기준명, 대화의 market_alias는 사진에 보이는 원문 그대로 둔다. " +
+  "상가를 추측하지 않는다. 도매처 자리의 짧은 이름은 말투만 보고 빼지 않는다. " +
+  "주소 뒤 조사와 부탁말이나 인사말을 상호로 넣지 않는다.\n" +
+  marketVocabulary;
 export const schema = resultSchema;
 
 const legacySource = schema.properties.sources.items;
@@ -817,6 +823,10 @@ export function validated(
       }
       if (row.market !== null && typeof row.address === "string") {
         row.address = normalizePhotoShopAddress(row.address);
+      }
+      reviewRetailMarket(row.market, row.review);
+      if (typeof row.vendor === "string" && isOrderProse(row.vendor)) {
+        row.vendor = null;
       }
       if (
         hadMarket && row.market === null &&

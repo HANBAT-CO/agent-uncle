@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:sembast/sembast.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../features/order_summary/personal_term_store.dart';
 import '../local/domain/models.dart';
 import '../local/domain/workflow_payload.dart';
 
@@ -200,6 +201,12 @@ class RemoteStore extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _poll;
   Timer? _debounce;
   String? get userId => client.auth.currentUser?.id;
+  // 탈퇴 처리가 끝나고 로그아웃이 완료되기 전에도 기기 데이터를 다시 쓰지 않는다.
+  bool canAccessPersonalTerms(String id) =>
+      !_closed &&
+      !_deletedAccounts.contains(id) &&
+      userId == id &&
+      client.auth.currentUser?.isAnonymous == false;
   String? _loadedUser;
   Future<void>? _changingUser;
   String? _changingUserId;
@@ -221,6 +228,7 @@ class RemoteStore extends ChangeNotifier with WidgetsBindingObserver {
     _savedWorkflowInputs.removeWhere((key, _) => key.startsWith('$id:'));
     Data? nextSettings;
     await device.transaction((txn) async {
+      await PersonalTermStore.clearFor(txn, owner: id, remote: true);
       await outbox.delete(
         txn,
         finder: Finder(filter: Filter.equals('senderId', id)),

@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/navigation/app_page_route.dart';
 import '../../core/presentation/app_splash.dart';
 import '../../features/auth/presentation/social_login_buttons.dart';
+import '../../features/order_summary/personal_term_editor.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import '../domain/profile_validation.dart';
@@ -1990,6 +1991,13 @@ class MyPage extends StatelessWidget {
         const Section('설정'),
         FigmaSurface(
           children: [
+            if (app.personalTerms case final terms?)
+              Item(
+                '내 주문서 사전',
+                leading: const FigmaIcon('document'),
+                subtitle: '상가·도매처 별칭과 인사말 관리',
+                onTap: () => openPage(context, PersonalTermsPage(terms)),
+              ),
             Item(
               '사업자 서류',
               leading: const FigmaIcon('document'),

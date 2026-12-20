@@ -8,6 +8,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import '../../core/media/native_gallery_batch.dart';
+import 'market_catalog.dart';
 import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:http/http.dart' as http;
 
@@ -210,7 +211,16 @@ typedef PhotoScanner = Future<List<Json>> Function(Uint8List bytes);
 Future<List<Json>> _nativePhotoScan(Uint8List bytes) async {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return [];
   const channel = MethodChannel('agent_uncle/order_photo_ocr');
-  final result = await channel.invokeListMethod<Object?>('addresses', bytes);
+  final result = await channel.invokeListMethod<Object?>('addresses', {
+    'bytes': bytes,
+    // 한 글자 약칭은 부분 일치만으로 주소 힌트를 만들지 않는다.
+    'catalog': [
+      for (final market in orderMarketAliases.entries)
+        if (!isReviewOnlyMarket(market.key))
+          for (final token in [market.key, ...market.value])
+            if (orderMarketKey(token).length > 1) orderMarketKey(token),
+    ],
+  });
   return [
     for (final item in result ?? const [])
       if (item is Map) Map<String, dynamic>.from(item),
@@ -917,7 +927,7 @@ class OrderSummary {
         _bad();
       }
     }
-    return OrderSummary._(rows, sources);
+    return OrderSummary._([for (final row in rows) Json.of(row)], sources);
   }
 
   static Never _bad() =>

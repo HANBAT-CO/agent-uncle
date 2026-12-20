@@ -225,7 +225,7 @@ void main() {
       await settle(tester);
       await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
       await settle(tester);
-      await tester.tap(find.widgetWithText(TdsButton, '사입하기'));
+      await tester.tap(find.widgetWithText(TdsButton, '직접 사입 입력'));
       await settle(tester);
       await enter(tester, '도매처 이름', '자동 저장 셔츠');
       await tapButton(tester, '초안 저장 후 닫기');
@@ -473,7 +473,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.widgetWithText(TdsTextButton, '업무'));
     await settle(tester);
-    await tester.tap(find.widgetWithText(TdsButton, '사입하기'));
+    await tester.tap(find.widgetWithText(TdsButton, '직접 사입 입력'));
     await settle(tester);
     f.store.failNextWrite = true;
     await enter(tester, '도매처 이름', '저장 실패 후 복원');

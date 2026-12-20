@@ -2,6 +2,7 @@ import {
   isCatalogAlias,
   isCatalogPhotoMarket,
   photoBoothEvidence,
+  reviewRetailMarket,
   splitCompactPhotoAddress,
 } from "./dongdaemun.ts";
 
@@ -106,6 +107,59 @@ const safeName = (value: string | null) =>
   value && /^[\p{L}][\p{L}\p{N} .&()_-]{1,39}$/u.test(value.trim())
     ? value.trim()
     : null;
+
+// 명칭의 일부가 일치해도 지우지 않는다. 문장 전체가 인사·요청인 경우만 제외한다.
+const greeting =
+  /^(?:안녕하세요|고맙습니다|감사합니다|감사드립니다|감사해요|고마워요|수고하세요|고생하세요|좋은(?:하루|밤)(?:되세요)?|(?:오늘)?(?:이렇게)?(?:잘)?부탁(?:드립니다|드릴게요|드려요|합니다)?|픽업|수거|방문|대납)+[.!~♡♥]*$/u;
+
+export function isOrderProse(value: string) {
+  return greeting.test(fold(value));
+}
+
+function trimClosing(value: string) {
+  const parts = value.trim().split(/\s+/u);
+  const first = parts.findIndex((_, i) =>
+    isOrderProse(parts.slice(i).join(""))
+  );
+  return first === -1
+    ? value
+    : parts.slice(0, first).join(" ").replace(/[,，]$/u, "");
+}
+
+// 확인된 한 주소 뒤 단독으로 보이는 이름만 복구한다. 원문 그대로 검토 표시한다.
+// 주소·상품·구분을 새로 만들거나 다른 행에서 이름을 가져오지 않는다.
+function visibleVendorCandidate(event: Event, tail: string): string | null {
+  if (
+    (event.wholesaler && !isOrderProse(event.wholesaler)) ||
+    event.product || event.color || event.size ||
+    event.qty !== null || event.amount !== null || event.price !== null
+  ) return null;
+  const match = /^\s+([가-힣A-Za-z]{2,16})(?:[,，]?\s+(.+))?$/u.exec(tail);
+  if (!match || (match[2] && !isOrderProse(match[2]))) return null;
+  const name = match[1];
+  if (
+    isOrderProse(name) || isCatalogAlias(name) ||
+    /^(?:에서|으로|부터|까지|오늘|내일|지금|없음|미정|완료|상호미상|사장님|삼촌|주문|요청|확인|부탁|미송|장끼|픽업|방문|수거|계좌|연락|배송|결제|감사)$|(?:주세요|입니다|해요|하세요|드려요|드릴게요|합니다|할게요)$/u
+      .test(name)
+  ) return null;
+  return name;
+}
+
+function photoVendor(event: Event, line: string, tail?: string) {
+  if (!event.wholesaler || event.wholesaler.length > line.length) return null;
+  const name = safeName(trimClosing(event.wholesaler));
+  // 모델이 '감사합니다'에서 '감사'만 떼어 낼 수도 있다. 원문에서도 인사를 먼저 분리한다.
+  if (!name || !hasLiteral(trimClosing(tail ?? line), name)) {
+    return null;
+  }
+  // 조사와 상호를 구분한다. '에서온'처럼 단어에 포함된 경우를 보존한다.
+  if (
+    tail && /^(?:에서|으로|부터|까지)$/u.test(name) &&
+    /^(?:에서|으로|부터|까지)\s*(?:픽업|수거|방문|대납|부탁|찾아|들러|챙겨|받아|전달|보내|다녀|가\s*주세요)/u
+      .test(tail.trim())
+  ) return null;
+  return name;
+}
 // Keep the v1 wire range the installed Flutter client accepts. A full
 // supported business label is preserved; never truncate it into a new name.
 export function businessLabel(raw: string | null | undefined) {
@@ -370,16 +424,26 @@ export function resolveMessages(
       const booth = event.booth ? photoBoothEvidence(event.booth) : [];
       if (booth.length > 1) return invalid("grouped_booths", message.source_id);
       const compactLine = fold(evidence.text);
-      const escaped = (str: string) =>
-        str.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
       const boothLiteral = event.booth && fold(event.booth);
+      const at = event.booth ? evidence.text.indexOf(event.booth) : -1;
+      const prefix = at >= 0 ? evidence.text.slice(0, at).trim() : "";
+      const tail = at >= 0
+        ? evidence.text.slice(at + event.booth!.length).replace(
+          /^호(?=\s|$)/u,
+          "",
+        )
+        : "";
+      // '팀204 3층 D09'처럼 이름이 숫자로 끝나더라도 원문 경계를 보존한다.
+      const listed = booth.length === 1 && prefix && !/^\d/u.test(tail)
+        ? isCatalogPhotoMarket(prefix, booth[0])
+        : null;
       const ownBooth = booth.length === 1 && boothLiteral &&
         new RegExp(
           "(?<![0-9])" + escapePattern(boothLiteral) + "(?![0-9])",
           "u",
         )
           .test(compactLine);
-      const address = ownBooth && event.booth ? booth[0] : null;
+      const address = ownBooth || listed ? booth[0] : null;
       const alias = event.market_alias ? fold(event.market_alias) : null;
       // Direct line: alias immediately before the booth, not merely anywhere
       // in the text. Inherited: only a dedicated standalone market header.
@@ -392,17 +456,36 @@ export function resolveMessages(
       const inheritedMarket = marketLine && marketLine.i < evidence.i &&
         !headerIds.has(event.market_line ?? "") &&
         event.market_line !== message.retailer_line && alias &&
+        (!prefix || !isCatalogAlias(prefix)) &&
+        !message.lines.slice(marketLine.i + 1, evidence.i).some(({ text }) =>
+          isCatalogAlias(text.trim().replace(/^\[|\]$|[:：]$/gu, ""))
+        ) &&
         [alias, alias + ":", "[" + alias + "]"].includes(fold(marketLine.text));
-      const canonical = address && (directMarket || inheritedMarket) &&
-          !/[\/;+]/u.test(event.market_alias ?? "")
-        ? isCatalogPhotoMarket(event.market_alias!, address)
+      const declared = address && event.market_alias
+        ? isCatalogPhotoMarket(event.market_alias, address)
+        : null;
+      // 모델이 '뉴'를 '누죤'으로 바꿔 반환한 경우에도 보이는 주소 바로 앞
+      // 표기가 같은 상가일 때만 인정한다. 서로 다른 상가는 보류한다.
+      const canonical = listed
+        ? ((!marketLine || marketLine === evidence) &&
+            (!event.market_alias || listed === declared)
+          ? listed
+          : null)
+        : (directMarket || inheritedMarket)
+        ? declared
         : null;
       // Do not lift a retailer header into the wholesaler column. When the
       // same name genuinely appears on a separate target line it may fill both.
-      const vendor = !headerIds.has(event.line) &&
-          event.line !== message.retailer_line &&
-          hasLiteral(evidence.text, event.wholesaler)
-        ? safeName(event.wholesaler)
+      const canReadVendor = !headerIds.has(event.line) &&
+        event.line !== message.retailer_line;
+      const ownTail = at >= 0 && (listed || !prefix) &&
+        lineCounts.get(event.line) === 1;
+      const recovered = canReadVendor && canonical && ownTail
+        ? visibleVendorCandidate(event, tail)
+        : null;
+      const vendor = canReadVendor
+        ? recovered ??
+          photoVendor(event, evidence.text, ownTail ? tail : undefined)
         : null;
       const interpreted = event.effect !== "instruction" || !intentEvidence ||
           event.intent === "order" &&
@@ -412,6 +495,10 @@ export function resolveMessages(
         : event.intent;
       const [kind, label] = intents[interpreted];
       const review: PublicRow["review"] = [];
+      reviewRetailMarket(canonical, review);
+      if (recovered) {
+        review.push({ field: "vendor", reason: "주소 뒤 도매처명 확인 필요" });
+      }
       review.push({
         field: "source",
         reason: retailer ? "소매처: " + retailer : "소매처 원본 근거 확인 필요",

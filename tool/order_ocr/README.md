@@ -1,5 +1,46 @@
 # 주문서 OCR 독립 검증
 
+## 기기에서 캡처 검토하기
+
+1. 한국어 인식이 가능한 iOS 16 이상에서 **이 기기에서 캡처 읽기**를 누릅니다. 카톡 대화나 열 제목이 보이는 엑셀 화면의 PNG, JPEG를 선택합니다. 기존 선택기의 한도는 한 번에 10장, 파일당 10MB, 합계 20MB입니다.
+2. 완성되는 사진부터 검토합니다. 같은 주소가 두 번 나와도 자동으로 합치지 않습니다. **전체보기**로 접힌 메시지는 보이는 행만 표시합니다. 알맞은 상가와 도매처명, 층수, 호수를 확인한 다음 **이번 주문만 확인**을 누릅니다. 복사 버튼은 직접 확인한 주문에만 적용됩니다.
+3. 여러 번 쓰는 별칭은 검토 중 별도로 저장하거나 마이페이지의 **내 주문서 사전**에서 관리합니다. 이 기기의 같은 계정에서 모든 거래처에 적용되므로, 거래처마다 뜻이 달라지는 표현은 이번에만 수정합니다. 이미 읽은 행은 다시 쓰지 않습니다.
+
+로컬 경로는 원본과 텍스트를 서버로 보내지 않습니다. 판독 실패 시에도 같은 원칙을 유지합니다. 초안은 화면을 닫을 때 없어지며 주문을 자동으로 전송하지 않습니다. 기존 서버 요약의 사진 결과에도 검증 후 주소가 있는 칸에 한해 기기의 사전을 적용합니다. 서버에 전달하지 않은 개인 규칙으로 서버가 이미 생략한 글자를 복구할 수는 없습니다. 실제 엑셀 파일의 입력 계약은 유지합니다.
+
+## 판독 순서와 회귀 검사
+
+기기에서 [글자와 위치](../../ios/Runner/OrderTextReader.swift)를 읽고 [캡처 해석기](../../lib/features/order_summary/capture/screens.dart)가 카톡과 표를 분리합니다. 카톡은 주소·상호의 경계와 말풍선 안의 줄을, 표는 열 제목과 같은 줄의 셀을 사용합니다. 11호는 호수로 읽고 11.은 확인 대상으로 남깁니다. 숫자 1과 영문 I가 헷갈릴 때도 추측으로 바꾸지 않습니다.
+
+기본 경로는 사전과 규칙으로 동작합니다. [후보 검토 인터페이스](../../lib/features/order_summary/capture/review_advisor.dart)는 실험에서만 명시적으로 주입합니다. 같은 행·같은 주소에서 얻은 2~8개 후보의 이진 특징만 전달하고 응답은 후보 번호 또는 보류만 받습니다. 이름이나 주소를 덮어쓰지 않으며 시간 초과, 범위 밖 번호, 잘못된 응답은 무시합니다. Python 실행 파일과 학습 모델은 앱에 포함하지 않습니다.
+
+```sh
+flutter test --no-pub test/capture_context_test.dart test/capture_fields_test.dart test/market_catalog_test.dart test/personal_terms_test.dart
+deno test --config=supabase/functions/order-summary/deno.json --allow-read=. supabase/functions/order-summary
+dart tool/tds_guard/tds_guard.dart check
+```
+
+공통 사전의 모든 표기와 가상 도매처명 5개를 카톡·표로 조합해 네 칸을 한 번에 검사합니다. 화면 테스트는 다음 사진을 기다리는 동안 먼저 수정한 행이 유지되는지 확인합니다. 실험 프로그램이 따로 준비된 경우에만 `dart tool/order_ocr/check_context_advisor.dart` 뒤에 로컬 실행 파일과 인수를 붙여 합성 7건을 시험할 수 있습니다. 실제 고객 사진과 개인 사전은 테스트에 사용하지 않습니다.
+
+## 캡처 상가 사전 동기화
+
+서버와 Flutter 앱이 공유하는 상가 표기는 [market_catalog.ts](../../supabase/functions/order-summary/market_catalog.ts)에서 수정합니다. 기존 표시명을 유지하고 동대문 상가 36곳과 기존 캡처 호환용 시즌상가를 포함합니다. 같은 시장에 속하는 약칭을 추가한 뒤 저장소 루트에서 다음을 실행합니다.
+
+```sh
+deno run --allow-write=lib/features/order_summary/market_catalog_data.dart tool/order_ocr/sync_market_catalog.ts
+deno run --allow-read=lib/features/order_summary/market_catalog_data.dart tool/order_ocr/sync_market_catalog.ts --check
+deno test --config=supabase/functions/order-summary/deno.json supabase/functions/order-summary/market_catalog_test.ts
+flutter test --no-pub test/market_catalog_test.dart
+```
+
+- `orderMarketAliases`의 키가 주문서 표시명입니다. 공백 및 영문 대소문자를 무시했을 때 같은 이름이 겹치면 생성이 중단됩니다. 원본과 생성 파일을 함께 커밋합니다.
+- `orderReviewAliases`는 사용자가 구분할 후보입니다. 예를 들어 ‘디’에는 디오트와 디자이너클럽이 있으며, ‘DDP’처럼 후보가 한 곳일 때도 자동 결정하지 않습니다. ‘뉴’처럼 하나로 정한 한 글자 약칭도 주소 근거가 있어야 적용합니다.
+- `retailMarkets`의 소매 시설 7곳에는 검토 표시를 붙입니다. 사전으로 팀 구역 ID나 점포를 생성하지 않습니다. 사용자 개인 용어나 원문 캡처는 공용 사전에 넣지 않습니다.
+- 카톡 근거 줄에서 모델이 도매처를 생략한 경우, 상가와 주소가 확인되고 뒤에 짧은 단독 이름만 있을 때 검토 후보로 복구합니다. 인사·요청, 다른 행의 이름, 상품이나 금액이 함께 있는 행은 복구 대상에서 제외합니다. 표 캡처에 적용한 정규화는 원본 엑셀 파일의 셀 값을 바꾸지 않습니다.
+- 사전과 서버 테스트는 문자열 및 합성 응답을 검사합니다. 실제 사진에서 상가·도매처·층·호수 네 값이 동시에 맞는 비율은 별도로 측정합니다.
+
+## 합성 캡처 OCR
+
 macOS에서 저장소 루트 기준으로 실행합니다.
 
 ```sh

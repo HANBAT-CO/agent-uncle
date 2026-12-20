@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
@@ -7,6 +9,7 @@ import '../../features/order_summary/summary_service.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
+import 'capture_review.dart';
 import 'requests.dart';
 
 class OrderImport extends StatelessWidget {
@@ -24,6 +27,7 @@ class OrderImport extends StatelessWidget {
       context,
       OrderSummaryApp(
         history: history,
+        terms: app.personalTerms,
         picker: app.orderPicker,
         transport: access,
         autoOpen: false,
@@ -43,10 +47,11 @@ class OrderImport extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final user = app.session.current;
+    final local = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
     if (user == null ||
         !user.complete ||
         user.b('deletionPending') ||
-        app.summaryFor == null) {
+        (app.summaryFor == null && !local)) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -74,20 +79,36 @@ class OrderImport extends StatelessWidget {
             fontWeight: TdsFontWeight.bold,
             padding: EdgeInsets.fromLTRB(12, 10, 12, 4),
           ),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(12, 0, 12, 12),
-            child: Text('주문서 요약에서 사진과 엑셀을 추가하세요.'),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-            child: TdsButton(
-              key: const ValueKey('order-ai-workspace'),
-              size: TdsButtonSize.large,
-              display: TdsButtonDisplay.block,
-              onPressed: () => open(context, app, user),
-              child: const Text('주문서 요약 열기'),
+          if (app.summaryFor != null)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(12, 0, 12, 12),
+              child: Text('주문서 요약에서 사진과 엑셀을 추가하세요.'),
             ),
-          ),
+          if (local)
+            Item(
+              '이 기기에서 캡처 읽기',
+              key: const ValueKey('order-local-screen'),
+              subtitle: '카톡·엑셀 캡처의 상가, 도매처명, 층수, 호수 검토',
+              onTap: () => openPage(
+                context,
+                CaptureReview(
+                  picker: app.orderPicker,
+                  store: app.personalTerms,
+                  session: app.summaryHistory,
+                ),
+              ),
+            ),
+          if (app.summaryFor != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: TdsButton(
+                key: const ValueKey('order-ai-workspace'),
+                size: TdsButtonSize.large,
+                display: TdsButtonDisplay.block,
+                onPressed: () => open(context, app, user),
+                child: const Text('주문서 요약 열기'),
+              ),
+            ),
         ],
       ),
     );

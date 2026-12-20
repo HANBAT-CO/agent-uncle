@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:sembast/sembast.dart';
 
+import '../../features/order_summary/personal_term_store.dart';
 import '../domain/models.dart';
 import '../domain/profile_validation.dart';
 import 'local_store.dart';
@@ -96,6 +97,7 @@ class LocalSessionRepository extends SessionRepository {
         await store.table(collection).record(id).delete(txn);
       }
       await store.table('settings').record('roleOnboarding:$id').delete(txn);
+      await PersonalTermStore.clearFor(txn, owner: id, remote: false);
       for (final collection in [
         'drafts',
         'notices',

@@ -11,3 +11,7 @@ Stardive 공개 README 참고: https://github.com/DanielOu1208/stardive (Apache-
 - 모델 키를 소스·앱 번들에 하드코딩하지 않는다. 배포 검토 시 공급자 키는 서버/운영 보안 저장소, 개인 테스트 키는 OS 보안 저장소에 보관한다. 실제 키나 기기 식별자는 현재 필요하지 않다.
 
 검증: `flutter test --no-pub test/selected_order_text_test.dart`. 합성 텍스트만 사용한다.
+
+## 기존 주문 검토 계약 연결 실험
+
+명시적 항목 (예: 품명, 주소, 수량, 거래 구분)으로 제공된 합성 텍스트만 실제 `OrderSummary.parse` 및 `SummaryHistory` 후보로 변환한다. 원문 행 단서와 불확실한 값은 유지하며 자유 형식 또는 접힌 메시지를 추측하지 않는다. 앱 화면·실제 서버·주문 생성은 연결하지 않았다. 별도 테스트 `test/selected_order_review_test.dart`.

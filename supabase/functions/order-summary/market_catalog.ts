@@ -2,7 +2,7 @@
 // 기존 저장된 표시명을 유지한다. 구역 ID·점포·팀 배정 정보는 만들지 않는다.
 export const orderMarketAliases = {
   "디오트": ["THE OT", "디오뜨"],
-  "청평화": ["청평화시장", "청평화패션몰", "CPH", "CPH(청평화)", "청"],
+  "청평화": ["청평화시장", "청평화패션몰", "CPH", "CPH(청평화)", "청평", "청"],
   "테크노": ["테크노상가"],
   "서평화상가": ["서평화"],
   "동대문종합시장": [],
@@ -71,6 +71,9 @@ export const orderReviewAliases = {
   "종합": ["동대문종합시장"],
   "청계": ["청계6가 지하쇼핑센터"],
   "테": ["테크노"],
+  "퀸즈": ["광희"],
+  "디자이너": ["디자이너클럽"],
+  "팀": ["팀204"],
 } as const satisfies Record<string, readonly Market[]>;
 
 export const orderMarketKey = (raw: string) =>

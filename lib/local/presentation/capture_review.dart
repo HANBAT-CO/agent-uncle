@@ -5,6 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
 import '../../features/order_summary/capture/local_reader.dart';
+import '../../features/order_summary/capture/screens.dart'
+    show flagOverlappingScreens;
 import '../../features/order_summary/capture/document_reader.dart';
 import '../../features/order_summary/order_candidate.dart';
 import '../../features/order_summary/order_text_input.dart';
@@ -29,7 +31,7 @@ const _columns = {
 String _address(Json row) => [
   row['market'] ?? row['rawMarket'] ?? '시장 미확인',
   row['building'],
-  row['floor'] ?? '층수 미확인',
+  row['floor'] ?? row['floorHint'] ?? '층수 미확인',
   row['unit'] ?? '호수 미확인',
 ].whereType<String>().join(' ');
 
@@ -104,7 +106,11 @@ class _CaptureReviewState extends State<CaptureReview> {
   }
 
   void append(Json result, String source) {
-    rows.addAll((result['rows'] as List).cast<Json>());
+    final incoming = (result['rows'] as List).cast<Json>();
+    if (const {'kakao', 'preview', 'excel'}.contains(result['kind'])) {
+      flagOverlappingScreens(rows, incoming);
+    }
+    rows.addAll(incoming);
     for (final note in result['notes']) {
       notes.add('$source · $note');
     }
@@ -220,16 +226,22 @@ class _CaptureReviewState extends State<CaptureReview> {
         .where((r) => r['confirmed'] != true && !_flagged(r))
         .toList();
     if (batch.isEmpty || !current) return;
-    final accepted = await openPage<List<Json>>(
+    final accepted = await openPage<_BatchApproval>(
       context,
       _BatchCheck(batch, widget.session),
     );
-    if (!current || accepted == null || accepted.isEmpty) return;
+    if (!current || accepted == null || accepted.orders.isEmpty) return;
     setState(() {
-      for (final r in accepted) {
-        if (!_flagged(r)) r['confirmed'] = true;
+      for (final r in accepted.orders) {
+        if (_flagged(r)) continue;
+        if (accepted.useTitles &&
+            r['retailer'] == null &&
+            r['suggestedRetailer'] != null) {
+          r['retailer'] = r.remove('suggestedRetailer');
+        }
+        r['confirmed'] = true;
       }
-      notice = '${accepted.length}건을 확인했어요. 전송된 주문은 없어요.';
+      notice = '${accepted.orders.length}건을 확인했어요. 전송된 주문은 없어요.';
     });
   }
 
@@ -418,6 +430,8 @@ class _CaptureReviewState extends State<CaptureReview> {
           final attention = !isDone && _flagged(row);
           final state = isDone
               ? '확인함'
+              : row['overlap'] == true
+              ? '중복 확인'
               : suggested != null
               ? '호수 확인'
               : attention
@@ -434,6 +448,8 @@ class _CaptureReviewState extends State<CaptureReview> {
               _address(row),
               if (suggested != null) '· 수정 후보 $suggested',
               if (row['retailer'] case final String n when n.isNotEmpty) '· $n',
+              if (!isDone && row['suggestedRetailer'] is String)
+                '· 소매처 후보 ${row["suggestedRetailer"]}',
               '· ${row["source_id"]}',
             ].join(' '),
             onTap: () => edit(index),
@@ -469,6 +485,8 @@ class _CaptureReviewState extends State<CaptureReview> {
   }
 }
 
+typedef _BatchApproval = ({List<Json> orders, bool useTitles});
+
 class _BatchCheck extends StatefulWidget {
   const _BatchCheck(this.batch, this.session);
   final List<Json> batch;
@@ -479,6 +497,7 @@ class _BatchCheck extends StatefulWidget {
 
 class _BatchCheckState extends State<_BatchCheck> {
   late final selected = widget.batch.toSet();
+  bool useTitles = false;
   @override
   Widget build(BuildContext context) {
     final batch = widget.batch;
@@ -494,8 +513,24 @@ class _BatchCheckState extends State<_BatchCheck> {
         itemCount: batch.length + 1,
         itemBuilder: (_, i) {
           if (i == 0) {
-            return const Info(
-              '수정 후보나 누락이 있는 주문은 제외했어요. 확인하지 않을 항목은 선택을 해제하세요. 주문은 전송되지 않아요.',
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Info(
+                  '주소나 상호를 확인해야 하는 주문은 제외했어요. 확인할 주문만 선택하세요. 주문은 전송되지 않아요.',
+                ),
+                if (batch.any((r) => r['suggestedRetailer'] != null))
+                  Item(
+                    '소매처 후보도 적용',
+                    subtitle: '선택한 주문에만 목록에 표시된 소매처를 넣어요.',
+                    leading: TdsCheckbox(
+                      key: const ValueKey('batch-retailers'),
+                      semanticLabel: '소매처 후보도 적용',
+                      checked: useTitles,
+                      onChanged: (v) => setState(() => useTitles = v),
+                    ),
+                  ),
+              ],
             );
           }
           final row = batch[i - 1];
@@ -514,6 +549,7 @@ class _BatchCheckState extends State<_BatchCheck> {
               }),
             ),
             subtitle: [
+              if (row['suggestedRetailer'] case final String n) '소매처 후보 $n',
               row['source_id'],
               row['location'],
             ].whereType<String>().join(' · '),
@@ -524,8 +560,10 @@ class _BatchCheckState extends State<_BatchCheck> {
         '${selected.length}건 일괄 확인',
         enabled: selected.isNotEmpty,
         bottom: true,
-        onPressed: () =>
-            Navigator.of(context).pop(batch.where(selected.contains).toList()),
+        onPressed: () => Navigator.of(context).pop<_BatchApproval>((
+          orders: batch.where(selected.contains).toList(),
+          useTitles: useTitles,
+        )),
       ),
       children: const [],
     );
@@ -574,6 +612,7 @@ class _CorrectState extends State<_Correct> {
     Navigator.of(context).pop(
       <String, dynamic>{...widget.row, ...values, 'confirmed': true}
         ..remove('suggestedUnit')
+        ..remove('suggestedRetailer')
         ..remove('suggestedVendor'),
     );
   }
@@ -632,6 +671,15 @@ class _CorrectState extends State<_Correct> {
           ),
         for (final entry in fields.entries) ...[
           Field(_columns[entry.key]!, controller: entry.value),
+          if (entry.key == 'retailer' && r['suggestedRetailer'] is String)
+            Item(
+              '소매처 후보 ${r["suggestedRetailer"]}',
+              key: const ValueKey('accept-retailer'),
+              subtitle: '대화 제목이나 첫 줄에서 읽었어요. 눌러서 입력하세요.',
+              onTap: () => setState(() {
+                entry.value.text = r['suggestedRetailer'];
+              }),
+            ),
           if (entry.key == 'market' && choices.isNotEmpty)
             Choices(
               options: choices,

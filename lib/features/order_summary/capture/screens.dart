@@ -4,6 +4,7 @@ import '../market_catalog.dart';
 import '../personal_terms.dart';
 import 'address.dart';
 import 'excel_screen.dart';
+import 'retailer_heading.dart';
 
 /// All boxes use a top-left origin, normalized to the visible selection.
 /// Small screenshots have additional readings. Never create new rows from these.
@@ -102,6 +103,70 @@ String screenAddress(Json row) =>
   return (row['market'] as String, row['vendor'] as String, screenAddress(row));
 }
 
+// 사진이 겹치면 뒤 사진의 해당 행만 검토 대상으로 남긴다.
+// 한 줄만 같거나 소매처가 다른 주문은 묶지 않는다. 원본을 지우거나 합치지 않는다.
+void flagOverlappingScreens(List<Json> previous, List<Json> incoming) {
+  if (previous.length < 2 || incoming.length < 2) return;
+  String? location(Json row) {
+    final floor = row['floor'] ?? row['floorHint'];
+    if (floor == null ||
+        row['vendor'] == null ||
+        row['market'] == null ||
+        row['unit'] == null) {
+      return null;
+    }
+    return [
+      row['market'],
+      row['building'] ?? '',
+      floor,
+      row['unit'],
+      row['vendor'],
+    ].map((v) => _fold(v as String)).join('\u0000');
+  }
+
+  bool compatible(Json a, Json b) {
+    final left = a['retailer'] ?? a['suggestedRetailer'];
+    final right = b['retailer'] ?? b['suggestedRetailer'];
+    return left == null || right == null || _fold(left) == _fold(right);
+  }
+
+  final pairs = <(String, String), List<int>>{};
+  void scan(List<Json> rows, void Function(int, (String, String)) visit) {
+    String? last;
+    for (final (i, row) in rows.indexed) {
+      final current = location(row);
+      if (last != null &&
+          current != null &&
+          last != current &&
+          rows[i - 1]['source_id'] == row['source_id']) {
+        visit(i, (last, current));
+      }
+      last = current;
+    }
+  }
+
+  scan(previous, (i, pair) => (pairs[pair] ??= []).add(i));
+  scan(incoming, (i, pair) {
+    for (final j in pairs[pair] ?? const <int>[]) {
+      if (previous[j]['source_id'] == incoming[i]['source_id'] ||
+          !compatible(previous[j - 1], incoming[i - 1]) ||
+          !compatible(previous[j], incoming[i])) {
+        continue;
+      }
+      for (final row in [incoming[i - 1], incoming[i]]) {
+        if (row['overlap'] == true) continue;
+        row['overlap'] = true;
+        _flag(
+          row,
+          'source',
+          '${previous[j]["source_id"]}와 연속된 주문이 겹쳐요. 같은 주문인지 확인해 주세요.',
+        );
+      }
+      break;
+    }
+  });
+}
+
 // Use just one adjacent, non-overlapping box. A dense row with multiple
 // candidates, a second bubble or another line must not supply a vendor.
 Json? _nameBox(List<Json> lines, int start) {
@@ -184,6 +249,7 @@ Json normalizeOrderFields(Json row, PersonalTerms terms, {String? heading}) {
       row['floor'] = '${match[1] == null ? "" : "지하"}${match[2]}층';
     } else {
       _flag(row, 'address', '층 번호가 명확하지 않습니다. 원문 $f');
+      if (f == '외곽' || f == '지하') row['floorHint'] = f;
       row['floor'] = null;
     }
   }
@@ -220,7 +286,14 @@ Json normalizeOrderFields(Json row, PersonalTerms terms, {String? heading}) {
     final choices = marketCandidates(token);
     final context = choices.contains(heading) ? heading : null;
     row['rawMarket'] = token;
-    row['market'] = common ?? custom ?? context;
+    // 단축명은 전체 주소가 뒤따를 때만 한 개의 별칭 후보를 표시한다.
+    // 사용자 사전과 같은 말풍선의 근거를 우선하며 자동 일괄 확인은 막는다.
+    final shortcut =
+        hasAddress &&
+        const {'퀸즈', '디자이너'}.contains(orderMarketKey(token)) &&
+        choices.length == 1;
+    row['market'] =
+        common ?? custom ?? context ?? (shortcut ? choices.single : null);
     if (custom != null && context != null && custom != context) {
       row['market'] = null;
       _flag(row, 'market', '사전과 원문 상가명이 다릅니다.');
@@ -238,6 +311,8 @@ Json normalizeOrderFields(Json row, PersonalTerms terms, {String? heading}) {
             ? '상가명을 확인해 주세요.'
             : '상가를 골라 주세요. ${choices.join(" · ")}',
       );
+    } else if (shortcut) {
+      _flag(row, 'market', '원문 $token · 상가 약칭을 확인해 주세요.');
     } else if (isReviewOnlyMarket(row['market'])) {
       _flag(row, 'market', '소매·별도 시설입니다. 방문 대상인지 확인해 주세요.');
     }
@@ -472,5 +547,6 @@ Json parseScreen(
     }
     rows.add(normalizeOrderFields(r, terms, heading: heading));
   }
+  if (!preview) suggestRetailerHeadings(lines, rows);
   return result(preview ? 'preview' : 'kakao');
 }

@@ -4,7 +4,12 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter/material.dart';
 
-import '../../local/presentation/common.dart' show FigmaSurface;
+import 'package:tds_mobile_flutter/tds_mobile_flutter.dart'
+    show TdsTextButton, TdsTextButtonSize;
+import '../../core/theme/app_theme.dart' show AppTheme;
+import '../../local/presentation/common.dart'
+    show FigmaSurface, StatusBadge, openPage;
+import 'summary_review.dart';
 import 'summary_statement.dart';
 import '../auth/data/summary_account.dart';
 import 'account_settings.dart';
@@ -37,7 +42,7 @@ class OrderSummaryApp extends StatelessWidget {
   final OrderInputSource? initialSource;
   final bool autoOpen;
   final String? retailerLabel;
-  final ValueChanged<List<OrderSummary>>? onReview;
+  final Future<void> Function(List<OrderSummary>)? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
   final SummaryTransport transport;
@@ -62,6 +67,8 @@ class OrderSummaryApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '사입삼춘',
     debugShowCheckedModeBanner: false,
+    // 중첩 Navigator의 검토·입력 화면도 앱 글꼴과 색상을 상속한다.
+    builder: (context, navigator) => AppTheme(child: navigator!),
     theme: ThemeData(
       fontFamily: 'Paperlogy',
       scaffoldBackgroundColor: paper,
@@ -103,7 +110,7 @@ class _SummaryHome extends StatefulWidget {
   final OrderInputSource? initialSource;
   final bool autoOpen;
   final String? retailerLabel;
-  final ValueChanged<List<OrderSummary>>? onReview;
+  final Future<void> Function(List<OrderSummary>)? onReview;
   final SummaryAccount? account;
   final Future<void> Function()? signOut;
   final SummaryTransport transport;
@@ -112,13 +119,81 @@ class _SummaryHome extends StatefulWidget {
   State<_SummaryHome> createState() => _SummaryHomeState();
 }
 
+typedef _AddressGroup = ({
+  String market,
+  String vendor,
+  String address,
+  String? isolated,
+});
+
+String _vendorCaption(List<Json> rows) {
+  final vendors = rows.map((row) => row['vendor'] ?? '도매처 미확인').toSet();
+  return vendors.length == 1
+      ? vendors.first
+      : '${vendors.first} 외 ${vendors.length - 1}곳';
+}
+
 class _SummaryHomeState extends State<_SummaryHome> {
   late final service = widget.transport;
   late final history = widget.history ?? SummaryHistory();
   DateTime day = DateUtils.dateOnly(DateTime.now());
   final closedMarkets = <String>{};
-  final expandedVendors = <({String market, String vendor, String address})>{};
+  final expandedVendors = <_AddressGroup>{};
   bool showing = false;
+  final _list = ScrollController();
+  String? notice;
+
+  @override
+  void dispose() {
+    _list.dispose();
+    super.dispose();
+  }
+
+  Future<void> _review(List<OrderSummary> daily) async {
+    await widget.onReview?.call(daily);
+    if (mounted) setState(() => notice = null);
+  }
+
+  Future<void> _queue(List<OrderCandidate> items, {required bool bulk}) async {
+    await openPage<void>(
+      context,
+      SummaryReviewPage(
+        items: items,
+        bulk: bulk,
+        retailerLabel: widget.retailerLabel,
+      ),
+    );
+    if (mounted) setState(() => notice = null);
+  }
+
+  Future<void> _edit(OrderCandidate item) async {
+    final changed = await editSummaryNames(
+      context,
+      item,
+      retailerLabel: widget.retailerLabel,
+    );
+    if (mounted && changed) {
+      setState(() {
+        closedMarkets.remove(item.row['market']);
+        notice = item.confirmed ? '주문을 확인했어요.' : '이 주문의 정보를 수정했어요.';
+      });
+    }
+  }
+
+  Future<void> _copy(List<OrderCandidate> items) async {
+    final lines = items
+        .map((item) => item.confirmedLine(widget.retailerLabel))
+        .whereType<String>()
+        .toList();
+    if (lines.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+      if (mounted) setState(() => notice = '확인한 ${lines.length}건을 복사했어요.');
+    } catch (_) {
+      if (mounted) setState(() => notice = '복사하지 못했어요. 다시 시도해 주세요.');
+    }
+  }
+
   Object? _editingAmount;
   ValueChanged<int>? _addAmount;
 
@@ -174,34 +249,59 @@ class _SummaryHomeState extends State<_SummaryHome> {
       }
       if (!mounted) return;
       applySummaryTerms(summary, terms);
-      setState(() => history.record(submittedDay, summary, DateTime.now()));
-      if (summary.rows.isNotEmpty) widget.onReview?.call([summary]);
+      setState(() {
+        notice = null;
+        history.record(submittedDay, summary, DateTime.now());
+      });
+      if (_list.hasClients) _list.jumpTo(0);
+      if (summary.rows.isNotEmpty && widget.onReview != null) {
+        await _review([summary]);
+      }
     }
     showing = false;
   }
 
   void changeDay(DateTime next) => setState(() {
     day = DateUtils.dateOnly(next);
+    notice = null;
+    if (_list.hasClients) _list.jumpTo(0);
     closedMarkets.clear();
     expandedVendors.clear();
   });
   @override
   Widget build(BuildContext context) {
     final daily = history.results[day] ?? [];
-    final groups =
-        <
-          String,
-          Map<({String market, String vendor, String address}), List<Json>>
-        >{};
+    final items = history.candidates(daily);
+    final byRow = {for (final item in items) item.row: item};
+    final flagged = <OrderCandidate>[];
+    final ordinary = <OrderCandidate>[];
+    final confirmed = <OrderCandidate>[];
+    for (final item in items) {
+      if (item.confirmed) {
+        confirmed.add(item);
+      } else if (item.batchEligible) {
+        ordinary.add(item);
+      } else {
+        flagged.add(item);
+      }
+    }
+    final flaggedRows = {for (final item in flagged) item.row};
+    final groups = <String, Map<_AddressGroup, List<Json>>>{};
     for (final summary in daily) {
       for (final row in summary.rows) {
         final market = row['market'] as String? ?? '시장 미확인';
         final group = (
           market: market,
-          vendor: row['address'] == null
+          vendor: row['address'] == null || row['market'] == null
               ? (row['vendor'] as String? ?? '도매처 미확인').trim()
               : '',
           address: (row['address'] as String? ?? '').trim(),
+          // 미확인 상가끼리는 같은 호수여도 하나의 방문지로 합치지 않는다.
+          isolated:
+              row['market'] == null ||
+                  (row['vendor'] == null && row['address'] == null)
+              ? byRow[row]!.id
+              : null,
         );
         ((groups[market] ??= {})[group] ??= []).add(row);
       }
@@ -288,44 +388,10 @@ class _SummaryHomeState extends State<_SummaryHome> {
             ),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 24, 19, 30),
+                controller: _list,
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
                 children: [
-                  Text('사진 주문서 작업실', style: type(27, bold: true, height: 1.15)),
-                  const SizedBox(height: 8),
-                  Text(
-                    '원본을 추가하면 도매처별로 품목을 정리해 드려요.',
-                    style: type(15, color: muted),
-                  ),
-                  const SizedBox(height: 16),
-                  Visibility(
-                    visible: _addAmount == null,
-                    child: FigmaSurface(
-                      margin: 0,
-                      radius: 16,
-                      padding: const EdgeInsets.all(12),
-                      children: [
-                        SummaryButton(
-                          daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
-                          icon: artwork('result_add'),
-                          fill: true,
-                          onTap: () => open(OrderInputSource.photos),
-                        ),
-                        const SizedBox(height: 6),
-                        SummaryButton(
-                          '엑셀 파일 추가',
-                          onTap: () => open(OrderInputSource.workbook),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text('분석 기록', style: type(20, bold: true)),
-                  if (time != null)
-                    Text(
-                      '마지막 분석 ${two(time.hour)}:${two(time.minute)}',
-                      style: type(13, color: muted),
-                    ),
-                  const SizedBox(height: 12),
+                  if (daily.isEmpty) Text('분석 기록', style: type(20, bold: true)),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
@@ -377,7 +443,44 @@ class _SummaryHomeState extends State<_SummaryHome> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  if (time != null)
+                    Text(
+                      '전체 ${items.length}건 · 확인 ${confirmed.length}건 · ${two(time.hour)}:${two(time.minute)} 분석',
+                      textAlign: TextAlign.center,
+                      style: type(14, color: muted),
+                    ),
+                  if (items.isNotEmpty)
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 14,
+                      children: [
+                        if (flagged.isNotEmpty)
+                          TdsTextButton(
+                            size: TdsTextButtonSize.small,
+                            colorToken: 'red600',
+                            onPressed: () => _queue(flagged, bulk: false),
+                            child: Text('확인 필요 ${flagged.length}건'),
+                          ),
+                        if (ordinary.isNotEmpty)
+                          TdsTextButton(
+                            size: TdsTextButtonSize.small,
+                            onPressed: () => _queue(ordinary, bulk: true),
+                            child: Text('일괄 확인 ${ordinary.length}건'),
+                          ),
+                        if (confirmed.isNotEmpty)
+                          TdsTextButton(
+                            size: TdsTextButtonSize.small,
+                            onPressed: () => _copy(confirmed),
+                            child: Text('확인한 ${confirmed.length}건 복사'),
+                          ),
+                      ],
+                    ),
+                  if (notice != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(notice!, style: type(14, color: muted)),
+                    ),
+                  const SizedBox(height: 6),
                   if (daily.isEmpty)
                     FigmaSurface(
                       margin: 0,
@@ -390,51 +493,11 @@ class _SummaryHomeState extends State<_SummaryHome> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '사진이나 엑셀을 추가하면 품목별로 볼 수 있어요.',
+                          '사진, 텍스트 또는 엑셀을 추가하면 도매처별로 정리해 드려요.',
                           style: type(14, color: muted),
                         ),
                       ],
                     ),
-                  Visibility(
-                    visible:
-                        _addAmount == null &&
-                        widget.onReview != null &&
-                        groups.isNotEmpty,
-                    child: FigmaSurface(
-                      margin: 0,
-                      padding: const EdgeInsets.all(12),
-                      children: [
-                        SummaryButton(
-                          '사입 요청 검토',
-                          fill: true,
-                          onTap: () => widget.onReview?.call(daily),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Visibility(
-                    visible: _addAmount == null && daily.isNotEmpty,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const SizedBox(height: 8),
-                        SummaryButton(
-                          '정산 내역서 발급',
-                          outline: true,
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => SummaryStatement(
-                                history: history,
-                                initialDay: day,
-                                retailer: widget.retailerLabel,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (groups.isNotEmpty) const SizedBox(height: 12),
                   for (final entry in groups.entries) ...[
                     InkWell(
                       onTap: () => setState(() {
@@ -498,24 +561,42 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                   child: Row(
                                     children: [
                                       Expanded(
-                                        child: Text(
-                                          '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
-                                          style: type(
-                                            16,
-                                            bold: true,
-                                            color:
-                                                v.value.every(
-                                                      history
-                                                          .hasSettlementAmount,
-                                                    ) &&
-                                                    !expandedVendors.contains(
-                                                      v.key,
-                                                    )
-                                                ? muted
-                                                : ink,
-                                          ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              '${v.key.address.isEmpty ? v.key.vendor : v.key.address} (${v.value.length})',
+                                              style: type(
+                                                16,
+                                                bold: true,
+                                                color:
+                                                    v.value.every(
+                                                          history
+                                                              .hasSettlementAmount,
+                                                        ) &&
+                                                        !expandedVendors
+                                                            .contains(v.key)
+                                                    ? muted
+                                                    : ink,
+                                              ),
+                                            ),
+                                            if (v.key.address.isNotEmpty &&
+                                                !expandedVendors.contains(
+                                                  v.key,
+                                                ))
+                                              Text(
+                                                _vendorCaption(v.value),
+                                                style: type(14, color: muted),
+                                              ),
+                                          ],
                                         ),
                                       ),
+                                      if (v.value.any(flaggedRows.contains))
+                                        const StatusBadge(
+                                          '확인 필요',
+                                          attention: true,
+                                        ),
                                       artwork(
                                         expandedVendors.contains(v.key)
                                             ? 'group_open'
@@ -528,7 +609,33 @@ class _SummaryHomeState extends State<_SummaryHome> {
                               ),
                               if (expandedVendors.contains(v.key)) ...[
                                 const SizedBox(height: 6),
-                                for (final (index, row) in v.value.indexed)
+                                for (final (index, row) in v.value.indexed) ...[
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            row['vendor'] ?? '도매처 미확인',
+                                            style: type(15, bold: true),
+                                          ),
+                                        ),
+                                        if (byRow[row]!.confirmed)
+                                          const StatusBadge('확인함'),
+                                        const SizedBox(width: 10),
+                                        TdsTextButton(
+                                          size: TdsTextButtonSize.small,
+                                          key: ValueKey(
+                                            'summary-edit-${byRow[row]!.id}',
+                                          ),
+                                          onPressed: () => _edit(byRow[row]!),
+                                          child: const Text('정보 수정'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                   _AmountRow(
                                     key: ObjectKey(row),
                                     index: index + 1,
@@ -540,23 +647,16 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                           builder: (_) => SafeArea(
                                             child: SingleChildScrollView(
                                               child: _ResultLine(
-                                                row: row,
-                                                source: daily
-                                                    .firstWhere(
-                                                      (s) =>
-                                                          s.rows.contains(row),
-                                                    )
-                                                    .sourceLabel(
-                                                      row['source_id'],
-                                                    ),
+                                                item: byRow[row]!,
+                                                retailer: widget.retailerLabel,
                                               ),
                                             ),
                                           ),
                                         ),
                                     onFocus: (add) => _amountFocus(row, add),
-                                    label:
-                                        OrderCandidate.retailerContext(row) ??
-                                        widget.retailerLabel,
+                                    label: byRow[row]!.displayRetailer(
+                                      widget.retailerLabel,
+                                    ),
                                     amount: history.settlementAmount(row),
                                     onAmount: (value) => setState(
                                       () => history.setSettlementAmount(
@@ -565,6 +665,7 @@ class _SummaryHomeState extends State<_SummaryHome> {
                                       ),
                                     ),
                                   ),
+                                ],
                               ],
                             ],
                           ),
@@ -593,6 +694,53 @@ class _SummaryHomeState extends State<_SummaryHome> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
                 child: SummaryAmountSteps(onAdd: add),
+              )
+            else if (MediaQuery.viewInsetsOf(context).bottom == 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SummaryButton(
+                      daily.isEmpty ? '사입 주문서 가져오기' : '추가하기',
+                      icon: artwork('result_add'),
+                      fill: true,
+                      onTap: () => open(),
+                    ),
+                    if (daily.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          if (widget.onReview != null && items.isNotEmpty) ...[
+                            Expanded(
+                              child: SummaryButton(
+                                '사입 요청 검토',
+                                onTap: () => _review(daily),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: SummaryButton(
+                              '정산 내역서 발급',
+                              outline: true,
+                              onTap: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => SummaryStatement(
+                                    history: history,
+                                    initialDay: day,
+                                    retailer: widget.retailerLabel,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
               ),
           ],
         ),
@@ -776,52 +924,32 @@ class _AmountRowState extends State<_AmountRow> {
 }
 
 class _ResultLine extends StatelessWidget {
-  const _ResultLine({required this.row, required this.source});
-  final Json row;
-  final String source;
+  const _ResultLine({required this.item, required this.retailer});
+  final OrderCandidate item;
+  final String? retailer;
   @override
   Widget build(BuildContext context) {
-    final variants = [
-      row['color'],
-      row['size'],
-    ].whereType<String>().join(' · ');
-    final checks = OrderCandidate.reviewLabels(row);
-    final evidence = [
-      source,
-      if (OrderCandidate.evidenceLocation(row) case final at?) at,
-      '원본 대조 전',
-    ].join(' · ');
-    final action = OrderCandidate.operationLabel(row);
-    final vendor = row['vendor'] as String?;
-    final locality = [
-      row['market'],
-      row['address'],
-    ].whereType<String>().join(' ');
-    final fields = [
-      if (OrderCandidate.retailerContext(row) case final retailer?)
-        '소매처: $retailer',
-      if (vendor != null) vendor,
-      OrderCandidate.kindLabel(row),
-      if (row['quantity'] != null) "수량 ${row['quantity']}",
-    ];
-    final prices = [
-      if (row['unit_price'] is int) '단가 ${won(row['unit_price'] as int)}',
-      if (row['amount'] is int) '금액 ${won(row['amount'] as int)}',
-    ];
+    final row = item.row;
+    final name = item.displayRetailer(retailer);
+    final checks = item.summaryChecks;
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${row['product'] ?? (action != null ? (locality.isEmpty ? action : locality) : '품명 미확인')}${variants.isEmpty ? '' : ' · $variants'}',
+            [
+              row['market'] ?? '시장 미확인',
+              row['address'] ?? '주소 미확인',
+              row['vendor'] ?? '도매처 미확인',
+            ].join(' · '),
             style: type(16, bold: true),
           ),
-          Text(fields.join(' · '), style: type(14)),
-          if (prices.isNotEmpty) Text(prices.join(' · '), style: type(14)),
-          Text(evidence, style: type(12, color: muted)),
-          if (checks.isNotEmpty)
-            Text(checks.join(' · '), style: type(12, color: muted)),
+          Text(name == null ? '소매처 미확인' : '소매처: $name', style: type(14)),
+          Text(item.evidence, style: type(14, color: muted)),
+          if (!item.confirmed)
+            for (final check in checks)
+              Text(check, style: type(14, color: muted)),
         ],
       ),
     );

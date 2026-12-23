@@ -68,8 +68,7 @@ class _SummaryStatementState extends State<SummaryStatement> {
           (
             vendor: row['vendor'] as String? ?? '도매처 미확인',
             retailer:
-                OrderCandidate.retailerContext(row) ??
-                widget.retailer ??
+                widget.history.retailerFor(row, fallback: widget.retailer) ??
                 '소매처 미확인',
             amount: value,
             time: widget.history.receivedAt(row),

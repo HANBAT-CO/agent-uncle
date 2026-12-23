@@ -1,6 +1,7 @@
 {
   "comment": "Legacy violations of docs/tds-ui-policy.md. Counts may only go down: run `dart tool/tds_guard/tds_guard.dart baseline` after removing violations.",
   "dependencies": [
+    "archive",
     "cupertino_icons",
     "file_selector",
     "file_selector_platform_interface",
@@ -15,7 +16,8 @@
     "sembast",
     "sembast_web",
     "supabase_flutter",
-    "tds_mobile_flutter"
+    "tds_mobile_flutter",
+    "xml"
   ],
   "files": {
     "lib/core/theme/app_theme.dart": {

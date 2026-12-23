@@ -23,7 +23,8 @@ import 'app_flow_test.dart' show drainClose, enter, settle, tapButton;
 import 'workspace_test.dart' show Fixture;
 
 class Launch {
-  Launch({this.operation});
+  Launch({this.operation, this.expectedText});
+  final String? expectedText;
   final String? operation;
   final data = Fixture();
   final _capture = GlobalKey();
@@ -72,8 +73,10 @@ class Launch {
           final file = body['files'].single;
           expect(file, {
             'id': 'b1-1',
-            'mime': 'image/png',
-            'data': base64Encode(bytes),
+            'mime': expectedText == null ? 'image/png' : 'text/plain',
+            'data': base64Encode(
+              expectedText == null ? bytes : utf8.encode(expectedText!),
+            ),
           });
           final result =
               jsonDecode(
@@ -136,7 +139,9 @@ class Launch {
     await t.tap(find.byKey(const ValueKey('order-ai-workspace')));
     await settle(t);
     expect(picks, 0);
-    await t.tap(find.text('사입 주문서 가져오기'));
+    expect(find.byKey(const ValueKey('import-text')), findsOneWidget);
+    expect(find.byKey(const ValueKey('import-workbook')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('import-photos')));
     await settle(t);
     expect(picks, 1);
     expect(find.text('sample.png'), findsOneWidget);
@@ -220,6 +225,48 @@ void main() {
         throwsA(isA<AppFailure>()),
       );
     }
+  });
+
+  testWidgets('AI 텍스트는 전송 확인 이후에만 보내고 시장·도매처·소매처 수정을 같은 결과에 반영한다', (t) async {
+    const text = '소매처 봄날\n디오트 3층 D09 드루와';
+    final launch = Launch(expectedText: text);
+    await launch.start(t);
+    await t.tap(find.byKey(const ValueKey('order-ai-workspace')));
+    await settle(t);
+    await t.tap(find.byKey(const ValueKey('import-text')));
+    await settle(t);
+    await tapButton(t, '주문서에 첨부');
+    expect(find.text('주문 내용을 입력해 주세요.'), findsWidgets);
+    await enter(t, '주문 내용', text);
+    await tapButton(t, '주문서에 첨부');
+    expect(launch.picks, 0);
+    expect(find.textContaining('붙여넣은 주문'), findsOneWidget);
+    await t.tap(find.text('추가 완료'));
+    await settle(t);
+    expect(launch.calls, 0);
+    expect(find.textContaining('OpenAI'), findsOneWidget);
+    await t.tap(find.text('분석 요청'));
+    for (int i = 0; i < 12 && find.text('주문서 검토').evaluate().isEmpty; i++) {
+      await settle(t);
+    }
+    expect(launch.calls, 1);
+    expect(find.text('주문서 검토'), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('order-names-1')));
+    await settle(t);
+    await enter(t, '시장명', '청평화');
+    await enter(t, '도매처명', '수정가게');
+    await enter(t, '소매처명', '겨울상점');
+    await enter(t, '주소 (층수·호수)', '3층 나15');
+    await tapButton(t, '이 주문 확인');
+    expect(find.textContaining('청평화 · 수정가게 · 겨울상점'), findsOneWidget);
+    final history = launch.services.summaryHistory;
+    final rows = history.results.values.first.first.rows;
+    expect(rows.first['market'], '청평화');
+    expect(rows.first['vendor'], '수정가게');
+    expect(history.retailerFor(rows.first), '겨울상점');
+    expect(rows[1]['vendor'], '합성 도매처');
+    launch.noWrites();
+    await launch.close(t);
   });
 
   testWidgets('앱 시작 → 캡처 → 주소 보완·옵션/수량/금액 수정 → 취소 후 확인한 한 행만 요청', (t) async {
@@ -365,9 +412,9 @@ void main() {
   testWidgets('홈에 주문서 영역이 바로 보이고 작업실은 사진 선택 없이 열린다', (t) async {
     final launch = Launch();
     await launch.start(t);
-    expect(find.text('사진으로 사입 시작'), findsOneWidget);
+    expect(find.text('사진 · 텍스트 · 엑셀'), findsOneWidget);
     expect(find.text('주문서 사진 선택'), findsNothing);
-    expect(find.text('주문서 요약 열기'), findsOneWidget);
+    expect(find.text('주문서 가져오기'), findsOneWidget);
     expect(
       t.getTopLeft(find.text('내 사입 현황')).dy,
       lessThan(t.getTopLeft(find.text('AI 주문서')).dy),
@@ -375,8 +422,8 @@ void main() {
     await launch.captureScreen(t, '11-home');
     await t.tap(find.byKey(const ValueKey('order-ai-workspace')));
     await settle(t);
-    expect(find.text('사진 주문서 작업실'), findsOneWidget);
-    expect(find.text('분석 기록'), findsOneWidget);
+    expect(find.text('주문서 가져오기'), findsOneWidget);
+    expect(find.text('AI 분석 기록'), findsOneWidget);
     await launch.captureScreen(t, '12-workspace');
     expect(find.byKey(const ValueKey('summary-profile')), findsNothing);
     expect(launch.picks, 0);
@@ -417,6 +464,8 @@ void main() {
     expect(launch.services.summaryHistory.results, isNotEmpty);
     expect(find.byKey(const ValueKey('summary-profile')), findsNothing);
     await t.tap(find.byTooltip('돌아가기'));
+    await settle(t);
+    await t.tap(find.byType(TdsTopNavigationBackButton).first);
     await settle(t);
     await t.tap(find.widgetWithText(TdsTextButton, '내 정보').last);
     await settle(t);

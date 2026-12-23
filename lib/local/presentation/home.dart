@@ -16,7 +16,6 @@ import 'foreground_notices.dart';
 import 'retailer_home.dart';
 import 'retailer_orders.dart';
 import 'retailer_purchase.dart';
-import 'requests.dart';
 import 'social.dart';
 import 'team_work.dart';
 import 'uncle_home.dart';

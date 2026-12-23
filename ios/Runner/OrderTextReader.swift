@@ -11,6 +11,8 @@ enum OrderTextReader {
         let text: String
         let confidence: Float
         var bubbleId: Int?
+        // 소매처 제목 전용. -1은 말풍선이 없는 흰 목록이고 nil은 근거 없음.
+        var messageId: Int?
     }
     struct Page: Encodable {
         let bubble: Bool
@@ -63,6 +65,9 @@ enum OrderTextReader {
             }
         }
         let chat = yellow*100 > n && blue*50 > n || blue*10 > n && white*20 > n
+        if !chat, upright, white * 4 > n * 3, blue * 100 < n, yellow * 100 < n {
+            for index in lines.indices { lines[index].messageId = -1 }
+        }
         guard chat, upright, !lines.isEmpty else { return chat }
         // 같은 왼쪽 여백 색이 두 줄 사이에서 끊어지지 않을 때만 이어 읽을 수 있다.
         func background(_ x:Int,_ y:Int) -> Int {
@@ -79,9 +84,18 @@ enum OrderTextReader {
             let y0 = Int((a.y+a.h/2)*Double(ctx.height))
             let y1 = Int((b.y+b.h/2)*Double(ctx.height))
             guard x >= 0, x < ctx.width, y0 >= 0, y0 < y1, y1 < ctx.height,
-                  abs(a.x-b.x) < 0.04, b.y-a.y < 2*max(a.h,b.h),
+                  abs(a.x-b.x) < 0.04, b.y-a.y < 3*max(a.h,b.h),
                   background(x,y0) != 0,
                   (y0...y1).allSatisfy({ background(x,$0) == background(x,y0) }) else {
+                group += 1
+                continue
+            }
+            // 소매처 제목 뒤에 빈 줄이 있어도 같은 말풍선 색이 이어질 때만 묶는다.
+            // 상호를 다음 줄에서 찾는 기존 bubbleId의 거리 제한은 그대로 둔다.
+            let scope = a.messageId ?? (i - 1)
+            lines[i-1].messageId = scope
+            lines[i].messageId = scope
+            guard b.y-a.y < 2*max(a.h,b.h) else {
                 group += 1
                 continue
             }

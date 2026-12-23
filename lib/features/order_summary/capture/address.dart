@@ -20,9 +20,9 @@ RegExp _pattern(Iterable<String> custom) {
       )
       .join('|');
   return RegExp(
-    r'(?<market>MARKET)\s*/?\s*(?:(?<building>[A-Z]동|본관|신관|구관)\s*)?'
+    r'(?<market>MARKET)\s*/?\s*(?:(?<building>[A-Z]동|본관|신관|구관)\s*/?\s*)?'
             r'(?:(?<floor>FLOOR)\s*(?<unit>UNIT)|(?<short>B|\d{1,2})(?:\s*-\s*(?<bare>UNIT)|(?<section>[가-힣A-Z])\s*-\s*(?<room>\d{1,4}))|(?<compact>[1-9])\s*(?<sectionUnit>[A-Z]-?\d{2,4})|(?<weak>[1-9])\s+(?<roomOnly>\d{2,4})(?=\s+(?:샘플|픽업|수거|방문|대납)))'
-            r'(?:\s*호)?(?![A-Z0-9])'
+            r'(?:호|\s+호(?![가-힣]))?(?![A-Z0-9])'
         .replaceAll('FLOOR', _floor)
         .replaceAll('UNIT', _unit)
         .replaceAll('MARKET', pattern),
@@ -31,11 +31,43 @@ RegExp _pattern(Iterable<String> custom) {
   );
 }
 
+// 같은 상가 패턴으로 시작하는 주소만 처리한다. 날짜와 호수를 혼동하지 않도록
+// 슬래시 축약은 괄호 안에 상호가 있거나 호수가 명시된 경우에만 푼다.
+final _slashAddress = RegExp(
+  r'(?<!\d)(지하\s*|지|B)?([1-9]\d?)\s*/\s*([가-힣A-Za-z]?-?\d{1,4})'
+  r'(?=\s*호(?:\s|$)|\s*\((?![월화수목금토일](?:요일)?\s*\))[^()\n]*[가-힣A-Za-z])',
+  caseSensitive: false,
+);
+
+String _expandAddress(String line) {
+  final s = line
+      .replaceFirstMapped(
+        RegExp(r'^(\d{1,3})(?=[가-힣A-Za-z][^/]*\s*/\s*(?:지하|외곽|\d{1,2}\s*층))'),
+        (m) => '${m[1]}. ',
+      )
+      .replaceFirstMapped(
+        RegExp(r'^([가-힣A-Za-z ]+)\s*-\s*(?=[1-9]\d?\s*-\s*[가-힣A-Za-z]?-?\d)'),
+        (m) => '${m[1]} ',
+      )
+      .replaceAllMapped(
+        RegExp(r'지하\s*(\d{1,2})(?=[A-Za-z]-?\d)'),
+        (m) => '지하${m[1]}층 ',
+      )
+      .replaceAllMapped(
+        RegExp(r'(층|지하)\s*([가-힣A-Za-z])\s+(?=\d{1,4}(?:호|\s|$))'),
+        (m) => '${m[1]} ${m[2]}',
+      );
+  return s.replaceAllMapped(
+    _slashAddress,
+    (m) => '${m[1] ?? ""}${m[2]}층 ${m[3]}',
+  );
+}
+
 final _shared = _pattern(const []);
 const _unit =
     r'(?:신관|본관|구관)?(?:[A-Z]-?[0-9O]{1,4}|[가-힣]-?\d{1,4}|\d{1,4})(?:-\d{1,3})?';
 const _floor =
-    r'(?:(?:지하\s*|지\s*|B)?\d{1,2}|지하)\s*(?:층|F(?=\s))|외곽|지하(?=\s)|B\d+(?=\s)|지\d+(?=\s)';
+    r'(?:(?:지하\s*|지\s*|B)?\d{1,2}|지하)\s*(?:층|F(?=\s))|외곽|지하(?=\s|[가-힣]\d)|B\d+(?=\s)|지\d+(?=\s)';
 final _ignore = RegExp(
   r'계좌|은행|연락처|전화번호|주민등록|소매명\s*[:：]|소매처\s*[:：]|입금자|문의사항|\d{3}[- ]\d{3,4}[- ]\d{4}|\d{9,}',
 );
@@ -107,6 +139,18 @@ class AddressReader {
     // 명시적으로 저장한 이름은 일반적인 인사말 규칙보다 우선한다.
     if (terms.vendor(name) != null) return name;
     if (terms.ignores(name)) return null;
+    // 괄호가 업무 메모를 감싼 경우와 상호 자체를 감싼 경우를 구분한다.
+    name = name
+        .replaceFirst(
+          RegExp(r'\s*\(\s*(?:픽업|대납|교환|미송|샘플|수거)(?:\s|[):]|$).*'),
+          '',
+        )
+        .replaceFirst(RegExp(r'(?:^|\s)교환\s*$'), '')
+        .trim();
+    final wrapped = RegExp(r'^\(\s*([^()]+?)\s*\)?$').firstMatch(name);
+    if (wrapped != null) name = wrapped[1]!.trim();
+    if (terms.ignores(name)) return null;
+    if (terms.vendor(name) != null) return name;
     final root = stripClosing(name);
     if (terms.vendor(root) != null) return root;
     name = root
@@ -130,12 +174,58 @@ class AddressReader {
   bool _near(Json a, Json b) =>
       _number(b, 'y') - _number(a, 'y') < 0.047 &&
       (_number(a, 'x') - _number(b, 'x')).abs() < 0.16;
+  // 층이 없는 번호를 임의로 층/호수로 쪼개지 않는다. 주소가 생략된 주문은
+  // 같은 상가의 번호가 연속되거나 도로명과 호수가 분명할 때만 제안한다.
+  static final _numberOnly = RegExp(
+    r'^([가-힣A-Za-z][가-힣A-Za-z ]{1,30}?)\s+(\d{2,4})$',
+  );
+  static final _road = RegExp(
+    r'^(.{2,20}?)\s+([A-Za-z]동)\s+((?:뒷건물\s+)?[가-힣0-9]+(?:로|길)\s+\d+(?:-\d+)?)\s+(\d{1,4})호\s+(.+)$',
+  );
+
+  Json? _partial(String s, int i, String source, List<Json> lines) {
+    final road = _road.firstMatch(s);
+    final short = _numberOnly.firstMatch(s);
+    if (road == null && short == null) return null;
+    final market = (road ?? short)![1]!;
+    if (resolveOrderMarket(market, hasAddress: false) == null) return null;
+    if (short != null &&
+        ![i - 1, i + 1].any((j) {
+          if (j < 0 || j >= lines.length) return false;
+          if (lines[i]['messageId'] != lines[j]['messageId']) return false;
+          final other = _numberOnly.firstMatch(
+            _clean(lines[j]['text'] as String),
+          );
+          return other != null &&
+              orderMarketKey(other[1]!) == orderMarketKey(market);
+        })) {
+      return null;
+    }
+    return <String, dynamic>{
+      'index': i,
+      'source_id': source,
+      'location': '사진 ${i + 1}행',
+      'market': market,
+      'vendor': road == null ? null : _vendor(road[5]!),
+      if (road != null) 'building': road[2]!.toUpperCase(),
+      'address': road?[4] ?? '',
+      'review': <Json>[
+        {
+          'field': 'address',
+          'reason': road == null
+              ? '원문 $s · 층과 호수가 나뉘어 있지 않아요. 직접 확인해 주세요.'
+              : '도로명 주소 ${road[3]} · 층수를 확인해 주세요.',
+        },
+      ],
+    };
+  }
+
   ({List<Json> rows, List<String> notes}) parseLines(
     List<Json> lines,
     String source,
   ) {
     final rows = <Json>[], notes = <String>{};
-    String text(int n) => _clean(lines[n]['text'] as String);
+    String text(int n) => _expandAddress(_clean(lines[n]['text'] as String));
     bool reference = false;
     for (int i = 0; i < lines.length; i++) {
       final start = i;
@@ -157,6 +247,8 @@ class AddressReader {
         while (i + 1 < lines.length && i - start < 3 && !_endCard.hasMatch(s)) {
           final next = text(i + 1);
           if (!_near(lines[i], lines[i + 1]) ||
+              (lines[i]['messageId'] != null &&
+                  lines[i]['messageId'] != lines[i + 1]['messageId']) ||
               next.isEmpty ||
               next.length > 64 ||
               _prefix.hasMatch(next) ||
@@ -180,6 +272,16 @@ class AddressReader {
                 RegExp(r'(?:오늘|그리고|삼촌|사장님)$').hasMatch(s.substring(0, m.start)),
           )
           .toList();
+      if (hits.isEmpty) {
+        final partial = _partial(s, start, source, lines);
+        if (partial != null) {
+          rows.add(partial);
+          continue;
+        }
+        if (RegExp(r'(?:한\s*번|다시)\s*(?:더\s*)?(?:들려|들러|방문)').hasMatch(s)) {
+          notes.add('주소가 없는 재방문 요청이 있어요. 원문을 확인해 주세요.');
+        }
+      }
       if (hits.isEmpty &&
           RegExp(
             r'\d+\s*층|지하\s*\d+|[가-힣]\s*\d+\s*호|재주문|[가-힣]층\s*.+호',
@@ -235,11 +337,16 @@ class AddressReader {
           if ((ambiguous || prefix != null) && vendor != null) {
             flag('vendor', '숫자 다음에 나온 이름을 원본에서 확인해 주세요.');
           }
+          if (RegExp(r'^\s*\([^()]+$').hasMatch(tail) && vendor != null) {
+            flag('vendor', '닫는 괄호가 없어 상호가 잘렸을 수 있어요.');
+          }
           if (vendor == null) flag('vendor', '상호가 보이지 않아요.');
           if (vendor != null && attachedNumber(tail)) {
             flag('vendor', '상호에 붙은 숫자가 상호의 일부인지 확인해 주세요.');
           }
-          if (level == null || level == '지하') flag('address', '층수를 확인해 주세요.');
+          if (level == null || level == '지하' || level == '외곽') {
+            flag('address', '층수를 확인해 주세요.');
+          }
           // 영문 구역 뒤 숫자 자리에서만 O와 0이 혼동되는 경우를 제안한다.
           // 원문은 검토 사유에 함께 표시한다. 1-10과 I-10은 자동 치환하지 않는다.
           if (RegExp(r'^[A-Za-z]-?[0-9O]*O[0-9O]*$').hasMatch(unit) &&

@@ -57,7 +57,10 @@ class UncleWorkTab extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      UncleOrdersSection(key: ordersKey, afterSearch: const OrderImport()),
+      UncleOrdersSection(
+        key: ordersKey,
+        afterSearch: const OrderImport(compact: true),
+      ),
       const WorkflowSyncNotice(),
       const TdsSpacing(32),
     ],

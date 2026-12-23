@@ -2,7 +2,7 @@
 // dart format off
 const orderMarketAliases = <String, List<String>>{
   "디오트": ["THE OT", "디오뜨"],
-  "청평화": ["청평화시장", "청평화패션몰", "CPH", "CPH(청평화)", "청"],
+  "청평화": ["청평화시장", "청평화패션몰", "CPH", "CPH(청평화)", "청평", "청"],
   "테크노": ["테크노상가"],
   "서평화상가": ["서평화"],
   "동대문종합시장": [],
@@ -48,6 +48,9 @@ const orderReviewAliases = <String, List<String>>{
   "종합": ["동대문종합시장"],
   "청계": ["청계6가 지하쇼핑센터"],
   "테": ["테크노"],
+  "퀸즈": ["광희"],
+  "디자이너": ["디자이너클럽"],
+  "팀": ["팀204"],
 };
 
 const retailMarkets = <String>{

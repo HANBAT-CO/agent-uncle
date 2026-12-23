@@ -14,7 +14,7 @@ import 'package:http/http.dart' as http;
 
 typedef Json = Map<String, dynamic>;
 
-enum OrderInputSource { photos, workbook }
+enum OrderInputSource { photos, workbook, text }
 
 typedef FilePicker =
     Future<List<XFile>> Function(
@@ -25,6 +25,14 @@ typedef FilePicker =
 const maxFileBytes = 10 * 1024 * 1024;
 const maxBatchBytes = 20 * 1024 * 1024;
 const maxFiles = orderAttachmentLimit;
+// 서버와 동일하게 UTF-16 코드 단위로 센다. 줄바꿈·탭은 표의 근거로 남긴다.
+const maxOrderTextLength = 20000;
+const _textRejected = '서버에서 텍스트 첨부를 받지 못했어요. 주문 내용과 서버의 텍스트 지원 여부를 확인해 주세요.';
+final _invalidOrderControl = RegExp(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]');
+bool _validOrderText(String value) =>
+    value.length <= maxOrderTextLength &&
+    value.trim().isNotEmpty &&
+    !_invalidOrderControl.hasMatch(value);
 const _formatTypes = {
   'jpg': 'image/jpeg',
   'jpeg': 'image/jpeg',
@@ -37,6 +45,9 @@ Future<List<XFile>> pickOrderFiles(
   int limit,
   int remainingBytes,
 ) async {
+  if (source == OrderInputSource.text) {
+    throw const SummaryFailure('텍스트는 주문서 입력란에 붙여넣어 주세요.');
+  }
   if (limit < 1 || limit > maxFiles) {
     throw const SummaryFailure('파일은 한 번에 $maxFiles개까지 첨부할 수 있어요.');
   }
@@ -100,9 +111,39 @@ class SummaryFailure implements Exception {
 
 class OrderFile {
   const OrderFile(this.id, this.name, this.mime, this.bytes, [this.error]);
+  factory OrderFile.fromText(String text, String id) {
+    const name = '붙여넣은 주문.txt';
+    const mime = 'text/plain';
+    if (!_validOrderText(text)) {
+      final reason = text.length > maxOrderTextLength
+          ? '텍스트는 한 번에 $maxOrderTextLength자까지 입력할 수 있어요.'
+          : text.trim().isEmpty
+          ? '주문 내용을 입력해 주세요.'
+          : '텍스트에 읽을 수 없는 문자가 있어요.';
+      return OrderFile(id, name, mime, null, reason);
+    }
+    return OrderFile(id, name, mime, utf8.encode(text));
+  }
   final String id, name, mime;
   final Uint8List? bytes;
   final String? error;
+
+  bool get _canSubmit {
+    final data = bytes;
+    if (data == null ||
+        error != null ||
+        data.isEmpty ||
+        data.length > maxFileBytes) {
+      return false;
+    }
+    if (mime != 'text/plain') return true;
+    if (data.length > maxOrderTextLength * 3) return false;
+    try {
+      return _validOrderText(utf8.decode(data));
+    } on FormatException {
+      return false;
+    }
+  }
 
   static Future<OrderFile> read(XFile file, String id, int remaining) async {
     final mime = _formatTypes[file.name.split('.').last.toLowerCase()];
@@ -130,6 +171,20 @@ class OrderFile {
     } catch (_) {
       return invalid('파일을 읽을 수 없어요. 다시 선택해 주세요.');
     }
+  }
+}
+
+// 파일 선택기를 통하지 않는 붙여넣기와 재시도에도 같은 합산 한도를 적용한다.
+void _validateAttachments(List<OrderFile> files, {bool resume = false}) {
+  if ((!resume && files.isEmpty) ||
+      files.length > maxFiles ||
+      files.map((file) => file.id).toSet().length != files.length ||
+      files.any((file) => !file._canSubmit)) {
+    throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
+  }
+  if (files.fold<int>(0, (sum, file) => sum + file.bytes!.length) >
+      maxBatchBytes) {
+    throw const SummaryFailure('첨부 파일의 합계는 20MB까지예요.');
   }
 }
 
@@ -256,8 +311,11 @@ class ProjectSummaryTransport implements SummaryTransport {
   Uri get _jobUri => project.resolve('/functions/v1/order-summary');
 
   Future<bool> supportsJobs() async {
-    if (!enableJobs || project.scheme != 'https' || project.userInfo.isNotEmpty)
+    if (!enableJobs ||
+        project.scheme != 'https' ||
+        project.userInfo.isNotEmpty) {
       return false;
+    }
     final client = clientFactory();
     try {
       final req = http.Request('OPTIONS', _jobUri)..followRedirects = false;
@@ -279,10 +337,7 @@ class ProjectSummaryTransport implements SummaryTransport {
     String? retryJobId,
   }) async {
     // Existing receipts are resumed by ID, without resubmitting attachments.
-    if (files.length > maxFiles ||
-        files.any((f) => f.bytes == null || f.error != null)) {
-      throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
-    }
+    _validateAttachments(files, resume: true);
     _stopRequest();
     final attempt = _generation;
     final client = clientFactory();
@@ -321,8 +376,9 @@ class ProjectSummaryTransport implements SummaryTransport {
       final bytes = BytesBuilder();
       await for (final chunk in r.stream.timeout(const Duration(seconds: 30))) {
         _checkActive(attempt);
-        if (bytes.length + chunk.length > 2000000)
+        if (bytes.length + chunk.length > 2000000) {
           throw const SummaryFailure('저장된 분석 결과가 너무 커요.');
+        }
         bytes.add(chunk);
       }
       _checkActive(attempt);
@@ -331,6 +387,11 @@ class ProjectSummaryTransport implements SummaryTransport {
       }
       _checkActive(attempt);
       if (r.statusCode == 404 && packet['job_op'] == 'latest') return null;
+      if (r.statusCode == 400 &&
+          packet['job_op'] == 'start' &&
+          files.any((file) => file.mime == 'text/plain')) {
+        throw const SummaryFailure(_textRejected);
+      }
       if (r.statusCode == 401 || r.statusCode == 403) {
         throw SummaryFailure(
           '로그인 상태를 확인하지 못했어요. 같은 계정으로 다시 로그인해 주세요.',
@@ -416,8 +477,9 @@ class ProjectSummaryTransport implements SummaryTransport {
             completed is! int ||
             completed < 0 ||
             completed > total ||
-            ids.length != total)
+            ids.length != total) {
           break;
+        }
         knownJobId = id;
         if (files.isNotEmpty) _jobUploadsId = id;
         onProgress?.call(completed, total);
@@ -537,12 +599,7 @@ class ProjectSummaryTransport implements SummaryTransport {
         publishableKey.isEmpty) {
       throw const SummaryFailure('요약 서버 설정을 확인해 주세요.');
     }
-    if (files.isEmpty ||
-        files.length > maxFiles ||
-        files.map((file) => file.id).toSet().length != files.length ||
-        files.any((file) => file.bytes == null || file.error != null)) {
-      throw const SummaryFailure('분석할 첨부 파일을 확인해 주세요.');
-    }
+    _validateAttachments(files);
     final token = await accessToken();
     _checkActive(attempt);
     if (token == null || token.isEmpty) {
@@ -834,11 +891,13 @@ class ProjectSummaryTransport implements SummaryTransport {
       if (response.statusCode != 200) {
         final code = body is Map ? body['error'] ?? body['code'] : null;
         final message = switch ((response.statusCode, code)) {
+          (400, 'input') when files.any((file) => file.mime == 'text/plain') =>
+            _textRejected,
           (401, _) || (403, _) => '로그인 세션이 만료됐어요. 다시 로그인해 주세요.',
           (404, 'NOT_FOUND') => '서버에서 주문서 분석 기능을 찾을 수 없어요. 관리자에게 문의해 주세요.',
           (429, _) => '요청이 많아요. 잠시 후 다시 시도해 주세요.',
           (504, _) || (_, 'timeout') => '분석 시간이 초과됐어요.',
-          (413, _) => '첨부 파일이나 엑셀 내용이 너무 커요.',
+          (413, _) => '첨부 파일이나 입력한 내용이 너무 커요.',
           (_, 'version_mismatch') || (409, _) => '앱과 서버의 주문서 규격이 달라요.',
           (_, 'refused') => '모델이 이 자료의 분석을 거절했어요.',
           (_, 'incomplete') => '분석 결과가 끝까지 도착하지 않았어요.',

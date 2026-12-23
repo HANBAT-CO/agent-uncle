@@ -24,6 +24,11 @@ class SummaryHistory {
     }
   }
 
+  String? retailerFor(Json row, {String? fallback}) =>
+      _candidates.containsKey(row)
+      ? _candidates[row]!.displayRetailer(fallback)
+      : OrderCandidate.retailerContext(row) ?? fallback;
+
   final _settlementAmounts = Map<Json, int>.identity();
 
   int? settlementAmount(Json row) => _settlementAmounts[row];
@@ -68,6 +73,118 @@ class OrderCandidate {
   final id = newId();
   final operation = newId();
   bool sent = false;
+
+  // 주문서 복사 확인은 사입 요청 전송, 거래처 등록이나 정산과 별개다.
+  bool _confirmed = false;
+  String? _retailer;
+  bool get confirmed => _confirmed;
+  String? get retailerName => _edited ? _retailer : retailerContext(row);
+  // 사용자가 직접 지운 소매처명에 계정 이름을 다시 채우지 않는다.
+  String? displayRetailer(String? fallback) =>
+      _edited ? _retailer : retailerName ?? fallback;
+  bool get isVisit => row['kind'] == null && operationLabel(row) == '점포 방문';
+  bool get canConfirm => isVisit || (canOrder && row['kind'] == 'order');
+
+  static final _address = RegExp(
+    r'(?:^|[동관\s])(?:(?:지하\s*|지\s*|B)?\d{1,2}\s*(?:층|F)|B\d{1,2})'
+    r'\s*[/ ]?\s*[가-힣A-Z]?-?\d{1,4}(?:-\d{1,4})?호?$',
+    caseSensitive: false,
+  );
+  static final _ambiguous = RegExp(r'(?:층|F|\s)\s*[1iIl]-\d+호?$');
+  static bool _valid(String? name) =>
+      name != null &&
+      name.trim().isNotEmpty &&
+      !name.contains(RegExp(r'[\x00-\x1f\x7f\u2028\u2029]'));
+
+  static bool validAddress(String address) => _address.hasMatch(address);
+
+  bool get complete =>
+      _valid(row['market']) &&
+      _valid(row['vendor']) &&
+      _valid(row['address']) &&
+      _address.hasMatch(row['address']) &&
+      (retailerName == null || _valid(retailerName));
+
+  /// 원본의 위험 신호는 고치지 않는다. 다른 이름을 저장하면 다시 개별 확인한다.
+  bool _edited = false;
+
+  /// 위치 요약에서는 품목·단가 관련 확인 사유를 노출하지 않는다.
+  Set<String> get summaryChecks => {
+    if (notes.isNotEmpty) '원본 확인 필요',
+    if (!complete) '시장·도매처·주소 확인 필요',
+    if (row['address'] != null && _ambiguous.hasMatch(row['address']))
+      '숫자 1과 영문 I, i, l을 구별해 주세요.',
+    for (final issue in row['review'] as List)
+      if (issue['field'] == 'overlap')
+        '겹치는 캡처 확인'
+      else if (issue['field'] == 'source' &&
+          issue['reason'] != '소매처: ${retailerContext(row)}')
+        '원본 확인 필요'
+      else if (const {'market', 'vendor', 'address'}.contains(issue['field']))
+        "${labels[issue['field']]} 확인 필요",
+  };
+
+  bool get batchEligible {
+    if (_confirmed ||
+        _edited ||
+        !canConfirm ||
+        !complete ||
+        notes.isNotEmpty ||
+        _ambiguous.hasMatch(row['address'])) {
+      return false;
+    }
+    final recognizedRetailer = retailerContext(row);
+    for (final issue in row['review'] as List) {
+      final field = issue['field'];
+      if (field == 'kind' && isVisit && issue['reason'] == '점포 방문') continue;
+      if (field == 'source' &&
+          recognizedRetailer != null &&
+          issue['reason'] == '소매처: $recognizedRetailer') {
+        continue;
+      }
+      if (const {
+        'market',
+        'vendor',
+        'address',
+        'source',
+        'kind',
+        'overlap',
+      }.contains(field)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void saveNames({
+    required String market,
+    required String vendor,
+    required String address,
+    required String retailer,
+    required bool confirm,
+  }) {
+    row['market'] = market.isEmpty ? null : market;
+    row['vendor'] = vendor.isEmpty ? null : vendor;
+    row['address'] = address.isEmpty ? null : address;
+    _retailer = retailer.isEmpty ? null : retailer;
+    _edited = true;
+    _confirmed = confirm && canConfirm && complete;
+  }
+
+  void confirmOrdinary() {
+    if (batchEligible) _confirmed = true;
+  }
+
+  String? confirmedLine(String? fallbackRetailer) {
+    if (!_confirmed || !canConfirm || !complete) return null;
+    final retailer = displayRetailer(fallbackRetailer);
+    return [
+      row['market'],
+      row['address'],
+      row['vendor'],
+      if (_valid(retailer)) '소매처 $retailer',
+    ].join(' ');
+  }
 
   static const kinds = {
     'order': '주문',
@@ -138,8 +255,9 @@ class OrderCandidate {
         final label = reason.substring(marker.length);
         if (label.length >= 2 &&
             label.length <= 28 &&
-            !label.contains(RegExp(r'[\r\n]')))
+            !label.contains(RegExp(r'[\r\n]'))) {
           return label;
+        }
       }
     }
     return null;
@@ -150,13 +268,13 @@ class OrderCandidate {
     if (location == null ||
         location.isEmpty ||
         location.length > 70 ||
-        location.contains(RegExp(r'[\r\n]')))
+        location.contains(RegExp(r'[\r\n]'))) {
       return null;
+    }
     return location;
   }
 
-  String get evidence =>
-      [source, if (evidenceLocation(row) case final at?) at].join(' · ');
+  String get evidence => [source, ?evidenceLocation(row)].join(' · ');
   String get option => [
     row['color'],
     row['size'],

@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../local/domain/models.dart' show AppFailure;
+import '../../local/presentation/common.dart' show openPage;
+import 'order_text_input.dart';
 import 'summary_service.dart';
 import 'summary_style.dart';
 
@@ -111,8 +113,13 @@ class _ImportDialogState extends State<ImportDialog> {
                 children: [
                   ListTile(
                     title: const Text('사진 보관함'),
-                    subtitle: const Text('사진과 엑셀 합계 최대 $maxFiles개'),
+                    subtitle: const Text('사진·텍스트·엑셀 합계 최대 $maxFiles개'),
                     onTap: () => Navigator.pop(sheet, OrderInputSource.photos),
+                  ),
+                  ListTile(
+                    title: const Text('텍스트 붙여넣기'),
+                    subtitle: const Text('카톡 대화와 복사한 표'),
+                    onTap: () => Navigator.pop(sheet, OrderInputSource.text),
                   ),
                   ListTile(
                     title: const Text('엑셀 파일'),
@@ -129,6 +136,23 @@ class _ImportDialogState extends State<ImportDialog> {
             ),
           );
       if (!mounted || source == null) return;
+      if (source == OrderInputSource.text) {
+        final text = await openPage<String>(
+          context,
+          const OrderTextInput(server: true),
+        );
+        if (!mounted || text == null) return;
+        final file = OrderFile.fromText(text, 'b${widget.batch}-${++nextFile}');
+        if (file.bytes == null ||
+            usedBytes + file.bytes!.length > maxBatchBytes) {
+          setState(() => notice = file.error ?? '첨부 합계는 20MB까지예요.');
+          return;
+        }
+        final service = widget.service;
+        if (service is ProjectSummaryTransport) service.discardCheckedGroups();
+        setState(() => files.add(file));
+        return;
+      }
       final selected = await widget.pick(
         source,
         remaining,
@@ -215,8 +239,8 @@ class _ImportDialogState extends State<ImportDialog> {
                   const SizedBox(height: 12),
                   Text(
                     _jobs
-                        ? '선택한 자료를 분석하는 동안 서버에 임시 보관하고 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.'
-                        : '선택한 사진과 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
+                        ? '선택한 사진과 텍스트, 엑셀을 분석하는 동안 서버에 임시 보관하고 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.'
+                        : '선택한 사진, 붙여넣은 텍스트와 엑셀의 표시된 셀을 사입삼춘 서버를 통해 OpenAI로 보냅니다. 전송해도 되는 주문서만 선택해 주세요.',
                     style: type(14, color: muted, height: 1.55),
                   ),
                   const SizedBox(height: 24),
@@ -260,8 +284,9 @@ class _ImportDialogState extends State<ImportDialog> {
       final attachments = List<OrderFile>.unmodifiable(files);
       if (service is ProjectSummaryTransport &&
           await (_jobCapability ?? Future<bool>.value(false))) {
-        if (mounted && generation == attempt)
+        if (mounted && generation == attempt) {
           await _runDurable(service, attachments, attempt);
+        }
         return;
       }
       if (!mounted || generation != attempt) return;
@@ -346,7 +371,7 @@ class _ImportDialogState extends State<ImportDialog> {
       summary.filenames.addEntries(inputs.map((f) => MapEntry(f.id, f.name)));
       Navigator.pop(context, summary);
     } catch (e) {
-      if (mounted && attempt == generation)
+      if (mounted && attempt == generation) {
         setState(() {
           loading = _durable = false;
           _retryable = e is SummaryFailure && e.jobRetryable;
@@ -358,6 +383,7 @@ class _ImportDialogState extends State<ImportDialog> {
               ? '분석을 시작하지 못했어요. 첨부를 그대로 두고 다시 시도해 주세요.'
               : '이전 분석을 불러오지 못했어요. 다시 시도해 주세요.';
         });
+      }
     }
   }
 
@@ -486,7 +512,7 @@ class _ImportDialogState extends State<ImportDialog> {
         alignment: Alignment.centerLeft,
         child: Text(
           files.isEmpty
-              ? '사진과 엑셀을 합쳐 최대 $maxFiles개까지 첨부해 주세요.'
+              ? '사진·텍스트·엑셀을 합쳐 최대 $maxFiles개까지 첨부해 주세요.'
               : '첨부 ${files.length}개 · 분석 전에 원본을 확인해 주세요.',
           style: type(14, color: muted),
         ),
@@ -541,7 +567,7 @@ class _ImportDialogState extends State<ImportDialog> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '눌러서 캡처본이나 엑셀 파일 첨부',
+                  '눌러서 사진·텍스트·엑셀 추가',
                   textAlign: TextAlign.center,
                   style: type(12, color: muted),
                 ),

@@ -328,9 +328,8 @@ export function summaryHandler(
       ) {
         throw new SummaryError(400, "input");
       }
-      const { ids: allIds, content: modelContent, ocr } = await modelInput(
-        packet.files,
-      );
+      const { ids: allIds, content: modelContent, ocr, textIds } =
+        await modelInput(packet.files);
       const selected: unknown[] = sourceMode
         ? packet.source_targets as unknown[]
         : allIds;
@@ -351,7 +350,7 @@ export function summaryHandler(
           ids.includes(id) && modelContent[i * 2 + 1].type === "input_image"
         ),
       );
-      async function extract(
+      const extract = async (
         ids: string[],
         content: typeof modelContent,
         requestSignal = signal,
@@ -359,7 +358,7 @@ export function summaryHandler(
         verifyOcr = false,
         contextFormat: "regular" | "compact" | "sparse" = "regular",
         repairSources: readonly string[] = [],
-      ) {
+      ) => {
         requestSignal.throwIfAborted();
         const photoContext = ids.some((id) => photoIds.has(id));
         const modelStarted = performance.now();
@@ -481,11 +480,11 @@ export function summaryHandler(
         try {
           const verified = photoContext
             ? contextFormat === "sparse"
-              ? validatedSparsePhotoContext(result, ids, photoIds)
+              ? validatedSparsePhotoContext(result, ids, photoIds, textIds)
               : contextFormat === "compact"
-              ? validatedCompactPhotoContext(result, ids, photoIds)
-              : validatedPhotoContext(result, ids, photoIds)
-            : validated(result, ids, photoIds);
+              ? validatedCompactPhotoContext(result, ids, photoIds, textIds)
+              : validatedPhotoContext(result, ids, photoIds, textIds)
+            : validated(result, ids, textIds);
           return selective ? reviewedSourceRows(verified) : verified;
         } catch (error) {
           if (
@@ -503,6 +502,7 @@ export function summaryHandler(
               ids,
               photoIds,
               contextFormat,
+              textIds,
             );
             if (outcomes?.some((item) => item.status === "confirmed")) {
               throw new PartialSources(outcomes);
@@ -512,7 +512,7 @@ export function summaryHandler(
         } finally {
           checkpoint("check", checking);
         }
-      }
+      };
 
       const truncated = (error: unknown) =>
         error instanceof UpstreamFailure && error.code === "incomplete" &&

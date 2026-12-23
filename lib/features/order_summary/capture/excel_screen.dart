@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
+import 'address.dart' show stripClosing;
+
 const _labels = {'market': '상가', 'floor': '층', 'unit': '호수', 'vendor': '상호'};
-const _fields = {
+const orderColumnHeaders = {
   '상가': 'market',
   '상가명': 'market',
   '시장': 'market',
@@ -23,6 +25,12 @@ const _fields = {
   '매장명': 'vendor',
   '거래처명': 'vendor',
   '업체명': 'vendor',
+  '소매명': 'retailer',
+  '소매처': 'retailer',
+  '소매처명': 'retailer',
+  '소매상호': 'retailer',
+  '소매상호명': 'retailer',
+  '소매가게명': 'retailer',
 };
 final _other = RegExp(
   r'^(결제|결재|결제방법|결제수단|결제금액|금액|합계|수량|상품명|품명|단가|비고|메모|번호|순번|내용|주문|전화번호|색상|사이즈|no)$',
@@ -38,6 +46,29 @@ final _payment = RegExp(
   r'^(현금|카드|선결제|후결제|계좌이체|이체|송금|입금|완납|미결제|미수|완료|외상|선불|후불|[₩]?[\d,]+원)$',
 );
 
+/// 소매처로 표시된 칸만 허용한다. 연락처·계좌나 인사말은 이름에 붙이지 않는다.
+String? orderRetailerName(String? raw) {
+  if (raw == null ||
+      raw.length > 100 ||
+      raw.contains(
+        RegExp(
+          r'[\x00-\x1f\u2028\u2029@=]|계좌|입금자|연락처|전화번호|주민등록|\d{3}[- ]\d{3,4}[- ]\d{4}|\d{9,}',
+        ),
+      )) {
+    return null;
+  }
+  final name = stripClosing(raw);
+  final key = name.toLowerCase().replaceAll(RegExp(r'\s'), '');
+  if (_blank.hasMatch(key) ||
+      _payment.hasMatch(key) ||
+      _skip.hasMatch(key) ||
+      RegExp(r'^[₩\d,]+(?:만)?원?$').hasMatch(key) ||
+      !name.contains(RegExp(r'\p{L}', unicode: true))) {
+    return null;
+  }
+  return name;
+}
+
 class _Cell {
   final String text;
   final int? scanIndex;
@@ -50,7 +81,7 @@ class _Cell {
       y = _num(line['y']) + _num(line['h']) / 2;
   static double _num(dynamic v) => v is num ? v.toDouble() : 0.0;
   String get key => text.toLowerCase().replaceAll(RegExp(r'[\s.:：▼▽▾↑↓]'), '');
-  String? get field => _fields[key];
+  String? get field => orderColumnHeaders[key];
   bool get header => field != null || _other.hasMatch(key);
 }
 
@@ -133,7 +164,7 @@ bool isExcelScreen(List<Map<String, dynamic>> lines) {
 
       for (final c in headers) {
         final field = c.field;
-        if (field == null) continue;
+        if (field == null || field == 'retailer') continue;
         if (block.containsKey(field)) finish();
         block[field] = c;
         if (block.length == 4) finish();
@@ -191,6 +222,22 @@ bool isExcelScreen(List<Map<String, dynamic>> lines) {
       if (result['vendor'] == '' &&
           result.values.where((v) => v != '').length < 2) {
         continue;
+      }
+      // 여러 표가 한 줄에 있으면 어떤 소매처가 어느 표에 속하는지 단정하지 않는다.
+      final retailers = headers.where((h) => h.field == 'retailer').toList();
+      if (retailers.isNotEmpty) {
+        final values = blocks.length == 1 && retailers.length == 1
+            ? cells[retailers.single]
+            : null;
+        final seller =
+            values != null && values.length == 1 && !values.single.header
+            ? orderRetailerName(values.single.text)
+            : null;
+        if (seller == null) {
+          review.add({'field': 'retailer', 'reason': '소매처 열을 원문에서 확인해 주세요.'});
+        } else {
+          result['retailer'] = seller;
+        }
       }
       rows.add({
         ...result,

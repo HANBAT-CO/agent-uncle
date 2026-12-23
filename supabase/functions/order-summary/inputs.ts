@@ -5,6 +5,9 @@ import { visibleCells } from "./workbook.ts";
 
 export const newFileLimit = 10;
 export const batchLimit = 20 * 1024 * 1024;
+// Flutter의 String.length와 같은 UTF-16 단위. 디코딩 전에도 크기를 제한한다.
+export const maxOrderTextLength = 20_000;
+const textMime = "text/plain";
 const xlsx =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 type Item = { type: "input_text"; text: string } | {
@@ -130,7 +133,8 @@ export async function modelInput(files: unknown) {
     throw new SummaryError(400, "input");
   }
   const ids: string[] = [], content: Item[] = [];
-  let total = 0, cellChars = 0;
+  const textIds = new Set<string>();
+  let total = 0, documentChars = 0;
   const ocr = new Map<string, PhotoHint[]>();
   for (const f of files) {
     if (
@@ -140,12 +144,16 @@ export async function modelInput(files: unknown) {
       !/^[\w-]{1,64}$/.test(f.id) || ids.includes(f.id) ||
       typeof f.data !== "string" ||
       typeof f.mime !== "string" ||
-      ![xlsx, "image/jpeg", "image/png"].includes(f.mime)
+      ![xlsx, textMime, "image/jpeg", "image/png"].includes(f.mime) ||
+      (f.mime === textMime && "ocr" in f)
     ) {
       throw new SummaryError(400, "input");
     }
     const id = f.id;
-    if (f.data.length > Math.ceil(10 * 1024 * 1024 / 3) * 4) {
+    const sizeLimit = f.mime === textMime
+      ? maxOrderTextLength * 3
+      : 10 * 1024 * 1024;
+    if (f.data.length > Math.ceil(sizeLimit / 3) * 4) {
       throw new SummaryError(413, "too_large", id);
     }
     const bytes = Buffer.from(f.data, "base64");
@@ -157,7 +165,7 @@ export async function modelInput(files: unknown) {
       throw new SummaryError(400, "input", id);
     }
     ids.push(id);
-    const hints = f.mime === xlsx ? [] : opticalHints(f.ocr);
+    const hints = f.mime.startsWith("image/") ? opticalHints(f.ocr) : [];
     if (hints.length) {
       ocr.set(id, hints);
     }
@@ -168,14 +176,27 @@ export async function modelInput(files: unknown) {
         : ""),
     });
     try {
-      if (f.mime === xlsx) {
-        if (bytes.readUInt32BE(0) !== 0x504b0304) {
-          throw Error("workbook");
+      if (f.mime === xlsx || f.mime === textMime) {
+        let text: string;
+        if (f.mime === textMime) {
+          const raw = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          if (raw.length > maxOrderTextLength) {
+            throw new SummaryError(413, "too_large", id);
+          }
+          if (!raw.trim() || /\p{Cc}/u.test(raw.replace(/[\t\r\n]/gu, ""))) {
+            throw new SummaryError(422, "input", id);
+          }
+          // 원문 안의 줄바꿈·따옴표·source_id 표기를 원본 경계와 분리한다.
+          textIds.add(id);
+          text = JSON.stringify({ order_text: raw });
+        } else {
+          if (bytes.readUInt32BE(0) !== 0x504b0304) {
+            throw Error("workbook");
+          }
+          text = JSON.stringify({ cells: await visibleCells(bytes) });
         }
-        const cells = await visibleCells(bytes);
-        const text = JSON.stringify({ cells });
-        cellChars += text.length;
-        if (cellChars > 160000) {
+        documentChars += text.length;
+        if (documentChars > 160000) {
           throw new SummaryError(413, "too_large", id);
         }
         content.push({ type: "input_text", text });
@@ -194,5 +215,5 @@ export async function modelInput(files: unknown) {
       throw new SummaryError(422, f.mime === xlsx ? "workbook" : "input", id);
     }
   }
-  return { ids, content, ocr };
+  return { ids, content, ocr, textIds };
 }

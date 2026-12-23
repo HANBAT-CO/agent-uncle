@@ -54,7 +54,7 @@ export const photoContextSchema = {
           ...legacySource.properties,
           layout: {
             type: "string",
-            enum: ["chat", "invoice", "unknown", "workbook"],
+            enum: ["chat", "invoice", "unknown", "workbook", "text"],
           },
         },
         required: [...legacySource.required, "layout"],
@@ -162,10 +162,11 @@ export function validatedCompactPhotoContext(
   raw: unknown,
   ids: string[],
   photoIds: ReadonlySet<string>,
+  textIds?: ReadonlySet<string>,
 ) {
   validateShape(compactPhotoContextSchema as Shape, raw, "$");
   if (!record(raw)) throw new InvalidResult("schema", "type", "$");
-  return validatedPhotoContext(expandCompressed(raw), ids, photoIds);
+  return validatedPhotoContext(expandCompressed(raw), ids, photoIds, textIds);
 }
 
 // Dense rereads keep evidence topology, while absent attributes cost no
@@ -291,11 +292,13 @@ export function validatedSparsePhotoContext(
   raw: unknown,
   ids: string[],
   photoIds: ReadonlySet<string>,
+  textIds?: ReadonlySet<string>,
 ) {
   return validatedCompactPhotoContext(
     expandSparsePhotoContext(raw),
     ids,
     photoIds,
+    textIds,
   );
 }
 
@@ -331,6 +334,7 @@ export function validatedPhotoContext(
   value: unknown,
   ids: string[],
   photoIds: ReadonlySet<string>,
+  textIds: ReadonlySet<string> = new Set(),
 ) {
   validateShape(photoContextSchema as Shape, value, "$");
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
@@ -344,7 +348,16 @@ export function validatedPhotoContext(
       s,
     ) => [s.id, s.layout]),
   );
-  if ([...photoLayouts.values()].includes("workbook")) {
+  if (
+    originalSources.some((s) => textIds.has(s.id) !== (s.layout === "text"))
+  ) {
+    throw new InvalidResult("domain", "text_layout", "$.sources[].layout");
+  }
+  if (
+    [...photoLayouts.values()].some((layout) =>
+      layout === "workbook" || layout === "text"
+    )
+  ) {
     throw new InvalidResult("domain", "photo_layout", "$.sources[].layout");
   }
   const chatIds = new Set(
@@ -387,8 +400,9 @@ export function validatedPhotoContext(
   const excluded = resolved.consumed;
   const { messages: _, ...legacy } = value;
   const kept = (legacy.rows as Row[]).filter((r) => !excluded.has(r.source_id));
-  const legacyOnlyPhotoIds = new Set(
-    [...photoIds].filter((id) => !excluded.has(id)),
+  // 붙여넣은 주소 역시 상가 별칭과 인사말을 검토한다. 엑셀 원본 셀은 그대로 둔다.
+  const addressSourceIds = new Set(
+    [...photoIds, ...textIds].filter((id) => !excluded.has(id)),
   );
   const sources = originalSources.map(({ id, notes, layout }) => ({
     id,
@@ -399,7 +413,7 @@ export function validatedPhotoContext(
   const old = validated(
     { ...legacy, rows: kept, sources },
     ids,
-    legacyOnlyPhotoIds,
+    addressSourceIds,
   );
   const oldRows = old.rows as Row[];
   const final = ids.flatMap((id) =>
@@ -458,6 +472,7 @@ export function inspectSourceOutcomes(
   ids: string[],
   photoIds: ReadonlySet<string>,
   format: "regular" | "compact" | "sparse",
+  textIds?: ReadonlySet<string>,
 ): SourceOutcome[] | null {
   if (!photoIds.size) return null;
   const blocked = new Set<string>();
@@ -524,6 +539,7 @@ export function inspectSourceOutcomes(
         }),
         [id],
         photoIds.has(id) ? new Set([id]) : new Set(),
+        textIds,
       );
       // A different image could be a later change/cancel. This immutable
       // checkpoint is not permission to execute individually validated rows.
@@ -651,7 +667,7 @@ const optionalFields = new Set([
 export function validated(
   value: unknown,
   ids: string[],
-  photoIds: ReadonlySet<string> = new Set(),
+  addressSourceIds: ReadonlySet<string> = new Set(),
 ) {
   if (!record(value)) throw new InvalidResult("schema", "type", "$");
   validateShape(schema, value, "$");
@@ -666,23 +682,21 @@ export function validated(
   // Fix only a mechanically separable malformed operational row. Preserve the
   // source location and never split/copy a commercial product or price.
   const expanded = rows.flatMap((row) => {
-    if (photoIds.has(row.source_id)) {
-      // v1 compatibility: typed source context in existing source review slot.
-      // Only validated business labels; never preserve sender names or body text.
-      row.review = row.review.filter(({ field, reason }) =>
-        field !== "source" || !reason.startsWith("소매처: ") ||
-        businessLabel(reason.slice("소매처: ".length)) !== null
-      ).map((issue) =>
-        issue.field === "source" && issue.reason.startsWith("소매처: ")
-          ? {
-            ...issue,
-            reason: "소매처: " +
-              businessLabel(issue.reason.slice("소매처: ".length)),
-          }
-          : issue
-      );
-    }
-    if (!photoIds.has(row.source_id)) return [row];
+    // 사진·엑셀·텍스트 모두 기존 v1 소매처 표기를 사용한다.
+    // 모델이 돌려준 연락처나 대화 본문을 소매처로 저장하지 않는다.
+    row.review = row.review.filter(({ field, reason }) =>
+      field !== "source" || !reason.startsWith("소매처: ") ||
+      businessLabel(reason.slice("소매처: ".length)) !== null
+    ).map((issue) =>
+      issue.field === "source" && issue.reason.startsWith("소매처: ")
+        ? {
+          ...issue,
+          reason: "소매처: " +
+            businessLabel(issue.reason.slice("소매처: ".length)),
+        }
+        : issue
+    );
+    if (!addressSourceIds.has(row.source_id)) return [row];
     const retailer = row.review.find(({ field, reason }) =>
       field === "source" && reason.startsWith("소매처: ")
     )?.reason.slice("소매처: ".length);
@@ -780,7 +794,7 @@ export function validated(
     if (!ids.includes(row.source_id)) {
       throw new InvalidResult("domain", "unknown_source", "$.rows[].source_id");
     }
-    if (photoIds.has(row.source_id)) {
+    if (addressSourceIds.has(row.source_id)) {
       const hadMarket = typeof row.market === "string";
       // Some model rows put an entire compact address into the market field.
       if (row.address === null && typeof row.market === "string") {

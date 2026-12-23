@@ -282,7 +282,8 @@ void main() {
             ),
           ),
         );
-        await tapButton(t, '캡처 선택');
+        await t.tap(find.byKey(const ValueKey('import-photos')));
+        await settle(t);
         expect(calls, ['screenText', 'rereadUnits']);
         expect(find.textContaining('1-10 · 수정 후보 i-10'), findsOneWidget);
         final row = find.byKey(const ValueKey('capture-row-0'));
@@ -373,7 +374,8 @@ void main() {
         ),
       ),
     );
-    await tapButton(t, '캡처 선택');
+    await t.tap(find.byKey(const ValueKey('import-photos')));
+    await settle(t);
     await settle(t);
     expect(find.textContaining('사진 1/2장'), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('capture-row-0')));

@@ -186,7 +186,8 @@ void main() {
     await capture(t, '07-expanded');
     await t.tap(find.byKey(const ValueKey('summary-evidence-1')).first);
     await t.pumpAndSettle();
-    expect(find.text('시험용 물품 · 파랑 · 작음'), findsOneWidget);
+    expect(find.text('합성 상가 · 가상 위치 가 · 합성 도매처'), findsOneWidget);
+    expect(find.textContaining('시험용 물품'), findsNothing);
     expect(find.textContaining('가상 시트'), findsOneWidget);
     expect(find.text('겹치는 캡처 확인'), findsOneWidget);
     expect(find.textContaining('소매처: 가상갤러리'), findsOneWidget);

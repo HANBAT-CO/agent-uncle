@@ -20,7 +20,7 @@ class RetailerPurchaseTab extends StatelessWidget {
         afterSearch: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const OrderImport(),
+            const OrderImport(compact: true),
             ActionButton(
               '직접 사입 입력',
               weak: true,

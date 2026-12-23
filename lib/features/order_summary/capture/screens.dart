@@ -172,7 +172,8 @@ void _sameLineName(
   );
 }
 
-Json _finish(Json row, PersonalTerms terms, {String? heading}) {
+/// 캡처·본문·엑셀에서 열을 구분한 뒤 같은 상가 사전과 검토 기준을 적용한다.
+Json normalizeOrderFields(Json row, PersonalTerms terms, {String? heading}) {
   for (final k in ['market', 'vendor', 'floor', 'unit']) {
     row[k] = _nonBlank(row[k]);
   }
@@ -352,7 +353,7 @@ Json parseScreen(
       if (page['small'] == true || lines.any((l) => l['disagree'] == true)) {
         _flag(r, 'source', '작은 표이거나 확대 결과가 달라 원문을 확인해 주세요.');
       }
-      rows.add(_finish(r, terms));
+      rows.add(normalizeOrderFields(r, terms));
     }
     return result('excel');
   }
@@ -469,7 +470,7 @@ Json parseScreen(
     if (page['small'] == true && r['vendor'] != null) {
       _flag(r, 'source', '작은 글자입니다. 상호와 호수를 확인해 주세요.');
     }
-    rows.add(_finish(r, terms, heading: heading));
+    rows.add(normalizeOrderFields(r, terms, heading: heading));
   }
   return result(preview ? 'preview' : 'kakao');
 }

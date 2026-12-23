@@ -1,11 +1,10 @@
-import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:tds_mobile_flutter/tds_mobile_flutter.dart';
 
 import '../../features/order_summary/order_candidate.dart';
 import '../../features/order_summary/summary_app.dart';
 import '../../features/order_summary/summary_service.dart';
+import '../../features/order_summary/summary_review.dart';
 import '../app_services.dart';
 import '../domain/models.dart';
 import 'common.dart';
@@ -13,32 +12,49 @@ import 'capture_review.dart';
 import 'requests.dart';
 
 class OrderImport extends StatelessWidget {
-  const OrderImport({super.key});
+  const OrderImport({this.compact = false, super.key});
+  final bool compact;
   Future<void> open(BuildContext context, AppServices app, Account user) async {
-    final access = app.summaryFor!(user.id);
     final history = app.summaryHistory;
-    void review(List<OrderSummary> summaries) {
-      if (!context.mounted || history != app.summaryHistory) return;
+    final access = app.summaryFor;
+    bool current() => context.mounted && identical(history, app.summaryHistory);
+    Future<void> review(List<OrderSummary> summaries) async {
+      if (!current()) return;
       final items = history.candidates(summaries);
-      if (items.isNotEmpty) openPage(context, _ReviewList(items));
+      if (items.isNotEmpty) {
+        await openPage(context, _ReviewList(items, history));
+      }
+    }
+
+    Future<void> analyze(OrderInputSource? source) async {
+      if (!current() || access == null) return;
+      await openPage(
+        context,
+        OrderSummaryApp(
+          history: history,
+          terms: app.personalTerms,
+          picker: app.orderPicker,
+          transport: access(user.id),
+          autoOpen: source != null,
+          initialSource: source,
+          retailerLabel:
+              user.role == AppRole.retailer && user.name.trim().isNotEmpty
+              ? user.name.trim()
+              : null,
+          onClose: () => Navigator.of(context).pop(),
+          onReview: user.role == AppRole.retailer ? review : null,
+        ),
+      );
     }
 
     await openPage(
       context,
-      OrderSummaryApp(
-        history: history,
-        terms: app.personalTerms,
+      CaptureReview(
         picker: app.orderPicker,
-        transport: access,
-        autoOpen: false,
-        retailerLabel:
-            user.role == AppRole.retailer && user.name.trim().isNotEmpty
-            ? user.name.trim()
-            : null,
-        onClose: () => Navigator.of(context).pop(),
-        onReview: user.complete && user.role == AppRole.retailer
-            ? review
-            : null,
+        store: app.personalTerms,
+        session: history,
+        onAnalyze: access == null ? null : analyze,
+        allowPhotos: canReadCapturePhotos,
       ),
     );
   }
@@ -47,81 +63,82 @@ class OrderImport extends StatelessWidget {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final user = app.session.current;
-    final local = !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
-    if (user == null ||
-        !user.complete ||
-        user.b('deletionPending') ||
-        (app.summaryFor == null && !local)) {
+    if (user == null || !user.complete || user.b('deletionPending')) {
       return const SizedBox.shrink();
     }
-    return Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 12),
-      child: FigmaSurface(
-        radius: 20,
-        tinted: true,
-        padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
-        children: [
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TdsBadge(
-                size: TdsBadgeSize.medium,
-                color: TdsBadgeColor.teal,
-                variant: TdsBadgeVariant.weak,
-                child: Text('AI 주문서'),
-              ),
-            ),
+    final routeKey = ValueKey(
+      app.summaryFor == null ? 'order-local-screen' : 'order-ai-workspace',
+    );
+    if (compact) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+        child: TdsButton(
+          key: routeKey,
+          size: TdsButtonSize.medium,
+          display: TdsButtonDisplay.block,
+          onPressed: () => open(context, app, user),
+          child: const Text('AI 주문서'),
+        ),
+      );
+    }
+    final large = TdsTheme.of(context).platform.fontScale > 130;
+    const title = TdsText(
+      'AI 주문서',
+      typography: TdsTypography.t5,
+      fontWeight: TdsFontWeight.bold,
+    );
+    final button = TdsButton(
+      key: routeKey,
+      size: TdsButtonSize.medium,
+      display: large ? TdsButtonDisplay.block : TdsButtonDisplay.inline,
+      onPressed: () => open(context, app, user),
+      child: const Text('주문서 가져오기'),
+    );
+    return FigmaSurface(
+      radius: 20,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      children: [
+        if (large)
+          title
+        else
+          Row(
+            children: [
+              const Expanded(child: title),
+              button,
+            ],
           ),
-          const Section(
-            '사진으로 사입 시작',
-            typography: TdsTypography.t3,
-            fontWeight: TdsFontWeight.bold,
-            padding: EdgeInsets.fromLTRB(12, 10, 12, 4),
-          ),
-          if (app.summaryFor != null)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(12, 0, 12, 12),
-              child: Text('주문서 요약에서 사진과 엑셀을 추가하세요.'),
-            ),
-          if (local)
-            Item(
-              '이 기기에서 캡처 읽기',
-              key: const ValueKey('order-local-screen'),
-              subtitle: '카톡·엑셀 캡처의 상가, 도매처명, 층수, 호수 검토',
-              onTap: () => openPage(
-                context,
-                CaptureReview(
-                  picker: app.orderPicker,
-                  store: app.personalTerms,
-                  session: app.summaryHistory,
-                ),
-              ),
-            ),
-          if (app.summaryFor != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-              child: TdsButton(
-                key: const ValueKey('order-ai-workspace'),
-                size: TdsButtonSize.large,
-                display: TdsButtonDisplay.block,
-                onPressed: () => open(context, app, user),
-                child: const Text('주문서 요약 열기'),
-              ),
-            ),
-        ],
-      ),
+        const TdsSpacing(4),
+        Text(
+          app.summaryFor != null || canReadCapturePhotos
+              ? '사진 · 텍스트 · 엑셀'
+              : '텍스트 · 엑셀',
+        ),
+        if (large) ...[const TdsSpacing(8), button],
+      ],
     );
   }
 }
 
-class _ReviewList extends StatelessWidget {
-  const _ReviewList(this.items);
+class _ReviewList extends StatefulWidget {
+  const _ReviewList(this.items, this.session);
+  final SummaryHistory session;
   final List<OrderCandidate> items;
+  @override
+  State<_ReviewList> createState() => _ReviewListState();
+}
 
+class _ReviewListState extends State<_ReviewList> {
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
+    if (!identical(app.summaryHistory, widget.session)) {
+      return const PageFrame(
+        title: '주문서 검토',
+        children: [Info('계정이 바뀌었어요. 다시 열어 주세요.')],
+      );
+    }
+    final items = widget.items;
+    final user = app.session.current;
     return PageFrame(
       title: '주문서 검토',
       body: ListView.builder(
@@ -136,21 +153,48 @@ class _ReviewList extends StatelessWidget {
           final row = candidate.row;
           final sent =
               candidate.sent || app.workspace.request(candidate.id) != null;
-          return Item(
-            "$index. ${candidate.title} · ${sent ? '요청 완료' : candidate.kind}",
-            key: ValueKey('order-row-$index'),
-            subtitle: [
-              row['vendor'] ?? '도매처 미확인',
-              if (candidate.option.isNotEmpty) candidate.option,
-              row['quantity'] == null ? '수량 확인 필요' : "${row['quantity']}개",
-              row['address'] ?? '주소 확인 필요',
-              candidate.evidence,
-            ].join(' · '),
-            onTap: sent
-                ? () => openPage(context, RequestDetailPage(candidate.id))
-                : candidate.canOrder
-                ? () => openPage(context, RequestEditor(candidate: candidate))
-                : null,
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Item(
+                "$index. ${candidate.title} · ${sent ? '요청 완료' : candidate.kind}",
+                key: ValueKey('order-row-$index'),
+                subtitle: [
+                  row['market'] ?? '시장 미확인',
+                  row['vendor'] ?? '도매처 미확인',
+                  candidate.displayRetailer(user?.name) ?? '소매처 미확인',
+                  if (candidate.option.isNotEmpty) candidate.option,
+                  row['quantity'] == null ? '수량 확인 필요' : "${row['quantity']}개",
+                  row['address'] ?? '주소 확인 필요',
+                  candidate.evidence,
+                ].join(' · '),
+                onTap: sent
+                    ? () => openPage(context, RequestDetailPage(candidate.id))
+                    : candidate.canOrder
+                    ? () =>
+                          openPage(context, RequestEditor(candidate: candidate))
+                    : null,
+              ),
+              if (!sent)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Inset(
+                    child: TdsTextButton(
+                      key: ValueKey('order-names-$index'),
+                      size: TdsTextButtonSize.medium,
+                      onPressed: () async {
+                        final saved = await editSummaryNames(
+                          context,
+                          candidate,
+                          retailerLabel: user?.name,
+                        );
+                        if (saved && mounted) setState(() {});
+                      },
+                      child: const Text('시장·도매처·소매처 수정'),
+                    ),
+                  ),
+                ),
+            ],
           );
         },
       ),
